@@ -147,7 +147,7 @@ Other errors are not caught: your framework logs them and answers 500.
 | `tracker` | none | Where cards go. Without one, operators publish and move cards |
 | `source` | none | Label for weight snapshots; required when the tracker pushes weight |
 | `syncSecret` | none | Enables `POST /sync` (at least 16 characters) |
-| `waitUntil` | none | e.g. Next's `after`, for hooks after the response |
+| `waitUntil` | none | e.g. Next's `after`, for lazy sync and hooks after the response |
 | `visibility` | `{ feature: "public", bug: "public" }` | Per kind: `public`, `resolved` or `private` |
 | `kinds` | `["feature", "bug"]` | Kinds users may create |
 | `tabs` | `["feature", "bug", "changelog"]` | Tabs the client shows |
@@ -159,7 +159,7 @@ Other errors are not caught: your framework logs them and answers 500.
 | `limits.votesPerMinute` | 30 | Vote toggles per user |
 | `limits.titleMax` / `bodyMax` | 120 / 4000 | Characters |
 | `onCardCreated` | none | `(card) => void`, after commit; gets `space`, `authorId` and `context` |
-| `onError` | `console.error` | `(error, { where, cardId? })` for hook failures |
+| `onError` | `console.error` | `(error, { where, cardId? })` for hook and sync failures |
 | `settings` | none | `(space) => { visibility?, kinds?, tabs?, showAuthors?, updateStages?, limits?: { cardsPerSpacePerDay? } }` |
 
 `createBoard` checks the config at startup and throws a `feedback-board: ...` error for missing or unknown keys and bad values.
@@ -170,7 +170,31 @@ Six stages: `received`, `reviewing`, `planned`, `in_progress`, `done`, `closed`.
 
 ## Trackers
 
-The tracker interface, sync and the Exponential adapter are being rebuilt on this core; until then `sync()` with a tracker throws. See `src/trackers/exponential.ts`.
+A tracker gets new cards and decides their stage. Exponential is built in:
+
+```ts
+import { exponential } from "feedback-board/exponential";
+
+createBoard({
+  // ...
+  tracker: exponential({
+    baseUrl: "https://www.exponential.im",
+    // A public form whose insight destination has "Let the submitter follow the
+    // insight's status" on. `kind` is the form field mapped to the insight's category.
+    formSlug: "my-board",
+    fields: { title: "title", body: "details", kind: "category" },
+  }),
+  source: "my-app",              // label for weight snapshots in Exponential
+  waitUntil: after,              // lazy sync after board reads
+  syncSecret: process.env.FEEDBACK_SYNC_SECRET, // optional: POST /sync from cron
+});
+```
+
+**Sync** files new cards, reads stage and publication back and pushes changed weight snapshots. It starts by itself after a board read when the last sync is older than 60 seconds (through `waitUntil`; without it the sync runs detached), and from `POST /sync` with `Authorization: Bearer <syncSecret>` for boards nobody opens. One sync runs at a time across all instances (advisory lock plus a 5-minute lease); a sync within 60 seconds of the last returns `{ ran: false, reason: "recent" }`. `api.sync({ force: true })` skips the gap, for tests and scripts. Failures go to `onError` and `sync_state.last_error`, never into a user's request.
+
+Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed; a card that fails 5 times is left with its last error. Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change (Exponential stores the voter count per insight; weight stays in the board for now). A duplicate in Exponential shows on the board with the canonical's stage and stays unpublished unless it was published itself. Refs never leave the server.
+
+**Writing your own adapter:** implement `Tracker` (`submit`, `statuses`, `weightCapability`, optional `pushWeights` and `withdraw`) and send card text through `formatCardForTracker(card, { maxLength })`, which marks it as untrusted user input for AI agents in the tracker. Throw `TrackerBusyError` when the tracker rate-limits. `OutgoingCard.key` is stable per card; send it as an idempotency key if the tracker has one.
 
 ## Development
 

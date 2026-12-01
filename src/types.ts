@@ -153,6 +153,12 @@ export interface SpaceSettings {
 
 /** What the board hands a tracker. No user id, name, space or ref. */
 export interface OutgoingCard {
+  /**
+   * Stable per card and the same on every retry (the card id). An adapter whose
+   * tracker accepts an idempotency key should send it, so a retry after a lost
+   * answer does not file the card twice.
+   */
+  key: string;
   kind: CardKind;
   title: string;
   body: string;

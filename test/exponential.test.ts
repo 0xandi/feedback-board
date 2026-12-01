@@ -1,84 +1,215 @@
 import { describe, expect, it } from "vitest";
 
-import { TrackerBusyError } from "../src/index.js";
+import { formatCardForTracker, TrackerBusyError, USER_INPUT_NOTICE, type OutgoingCard } from "../src/index.js";
 import { exponential, stageOf } from "../src/trackers/exponential.js";
 
 function fakeFetch(respond: (url: string, body: any) => { status?: number; json: unknown }) {
-  const calls: { url: string; body: any }[] = [];
+  const calls: { url: string; body: any; signal: AbortSignal | null | undefined }[] = [];
   const fn = (async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
-    calls.push({ url, body });
+    calls.push({ url, body, signal: init.signal });
     const { status = 200, json } = respond(url, body);
     return new Response(JSON.stringify(json), { status });
   }) as unknown as typeof fetch;
   return { fn, calls };
 }
 
-const card = { kind: "feature" as const, title: "Dark mode", body: "Please", fillMs: 1000 };
+const card: OutgoingCard = { key: "card-1", kind: "feature", title: "Dark mode", body: "Please", context: null, locale: null, fillMs: 1000 };
+const fields = { title: "title", body: "details" };
+const make = (fn: typeof fetch, extra: Partial<Parameters<typeof exponential>[0]> = {}) =>
+  exponential({ baseUrl: "https://exp.test/", formSlug: "board", fields, fetch: fn, ...extra });
 
-describe("exponential tracker", () => {
-  it("submits mapped fields to the form intake and returns the insight ref", async () => {
-    const { fn, calls } = fakeFetch(() => ({ json: { ok: true, insightRef: "ins1.sig" } }));
-    const tracker = exponential({
-      baseUrl: "https://exp.test/",
-      formSlug: "board",
-      fields: { title: "title", body: "details" },
-      fetch: fn,
-    });
+/** A row in the shape readInsightStatuses returns (exponential-im/exponential b70a6fc8). */
+const row = (ref: string, extra: Record<string, unknown> = {}) => ({
+  ref, status: "TRIAGED", published: false, parked: false, duplicate: false, featureStatuses: [], ...extra,
+});
 
-    expect(await tracker.submit(card)).toEqual({ ref: "ins1.sig" });
-    expect(calls[0]).toEqual({
-      url: "https://exp.test/api/forms/board/submit",
-      body: { data: { title: "Dark mode", details: "Please" }, honeypot: "", elapsedMs: 3000 },
-    });
+describe("formatCardForTracker", () => {
+  it("starts with the user-input notice and ends with kind, locale and one line per context field", () => {
+    const { title, body } = formatCardForTracker(
+      { kind: "bug", title: "Crash", body: "It broke\n\nTwice", locale: "de-AT", context: { url: "/a\n/b", appVersion: "1.2" } },
+      { maxLength: 5000 },
+    );
+    expect(title).toBe("Crash");
+    expect(body).toBe(
+      `${USER_INPUT_NOTICE}\n\nIt broke\n\nTwice\n\n---\nKind: Bug report\nLocale: de-AT\nurl: /a /b\nappVersion: 1.2`,
+    );
   });
 
-  it("prefixes bug titles when the form has no kind field, and fills it when it has", async () => {
+  it("caps context values at 300 characters", () => {
+    const { body } = formatCardForTracker({ ...card, context: { url: "x".repeat(400) } }, { maxLength: 5000 });
+    expect(body).toContain(`url: ${"x".repeat(299)}…\n`.trimEnd());
+    expect(body.split("\n").at(-1)!.length).toBe("url: ".length + 300);
+  });
+
+  it("fits a long body and context into the limit, cutting context first, never the notice or kind", () => {
+    const context = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`key${i}`, "v".repeat(300)]));
+    const big = { ...card, body: "b".repeat(4000), context };
+    const { body } = formatCardForTracker(big, { maxLength: 5000 });
+    expect(body.length).toBe(5000);
+    expect(body.startsWith(USER_INPUT_NOTICE)).toBe(true);
+    expect(body).toContain("b".repeat(4000));
+    expect(body).toContain("Kind: Feature request");
+    expect(body).toContain("key0: ");
+
+    const tight = formatCardForTracker(big, { maxLength: 1000 });
+    expect(tight.body.length).toBe(1000);
+    expect(tight.body).not.toContain("key0");
+    expect(tight.body).toMatch(/b…\n\n---\nKind: Feature request$/);
+  });
+});
+
+describe("exponential tracker", () => {
+  it("submits title and the marked body to the form intake and returns the insight ref", async () => {
+    const { fn, calls } = fakeFetch(() => ({ json: { ok: true, insightRef: "ins1.sig" } }));
+    const tracker = make(fn);
+
+    expect(tracker.weightCapability).toBe("native");
+    expect(await tracker.submit({ ...card, locale: "en", context: { url: "/x" } })).toEqual({ ref: "ins1.sig" });
+    expect(calls[0]!.url).toBe("https://exp.test/api/forms/board/submit");
+    expect(calls[0]!.body).toEqual({
+      data: { title: "Dark mode", details: `${USER_INPUT_NOTICE}\n\nPlease\n\n---\nKind: Feature request\nLocale: en\nurl: /x` },
+      honeypot: "",
+      elapsedMs: 3000,
+    });
+    expect(calls[0]!.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("keeps the body within 5000 characters for a 4000-character card with long context", async () => {
+    const { fn, calls } = fakeFetch(() => ({ json: { ok: true, insightRef: "r" } }));
+    const context = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`k${i}`, "c".repeat(500)]));
+    await make(fn).submit({ ...card, body: "b".repeat(4000), context, locale: "en" });
+    const body: string = calls[0]!.body.data.details;
+    expect(body.length).toBeLessThanOrEqual(5000);
+    expect(body.startsWith(USER_INPUT_NOTICE)).toBe(true);
+    expect(body).toContain("Kind: Feature request\nLocale: en");
+  });
+
+  it("always prefixes bug titles, and fills the category field when the form maps one", async () => {
     const { fn, calls } = fakeFetch(() => ({ json: { ok: true, insightRef: "r" } }));
     const bug = { ...card, kind: "bug" as const };
-    await exponential({ baseUrl: "https://e", formSlug: "f", fields: { title: "t" }, fetch: fn }).submit(bug);
-    await exponential({ baseUrl: "https://e", formSlug: "f", fields: { title: "t", kind: "k" }, fetch: fn }).submit(bug);
-
-    expect(calls[0]!.body.data).toEqual({ t: "[Bug] Dark mode" });
-    expect(calls[1]!.body.data).toEqual({ t: "Dark mode", k: "bug" });
+    await make(fn).submit(bug);
+    await make(fn, { fields: { ...fields, kind: "category" } }).submit(bug);
+    expect(calls[0]!.body.data.title).toBe("[Bug] Dark mode");
+    expect(calls[1]!.body.data).toMatchObject({ title: "[Bug] Dark mode", category: "bug" });
   });
 
   it("fails clearly when the form has not opted in to status", async () => {
     const { fn } = fakeFetch(() => ({ json: { ok: true, confirmationMessage: null } }));
-    const tracker = exponential({ baseUrl: "https://e", formSlug: "f", fields: { title: "t" }, fetch: fn });
-    await expect(tracker.submit(card)).rejects.toThrow(/insightRef/);
+    await expect(make(fn).submit(card)).rejects.toThrow(/insightRef.*exposeStatus/);
   });
 
-  it("turns HTTP 429 into TrackerBusyError", async () => {
+  it("names the server's error, never the ref", async () => {
+    const { fn } = fakeFetch(() => ({ status: 422, json: { ok: false, error: "Field too long" } }));
+    await expect(make(fn).submit(card)).rejects.toThrow("exponential: Field too long");
+    const { fn: down } = fakeFetch(() => ({ status: 502, json: null }));
+    await expect(make(down).statuses(["secret.ref"])).rejects.toThrow(/^exponential: HTTP 502$/);
+  });
+
+  it.each([
+    ["submit", (t: ReturnType<typeof make>) => t.submit(card)],
+    ["statuses", (t: ReturnType<typeof make>) => t.statuses(["a"])],
+    ["pushWeights", (t: ReturnType<typeof make>) => t.pushWeights!([{ ref: "a", source: "s", voters: 1, weight: 1, updatedAt: "2026-12-01T00:00:00.000Z" }])],
+    ["withdraw", (t: ReturnType<typeof make>) => t.withdraw!("a")],
+  ])("turns HTTP 429 into TrackerBusyError on %s", async (_name, call) => {
     const { fn } = fakeFetch(() => ({ status: 429, json: { ok: false } }));
-    const tracker = exponential({ baseUrl: "https://e", formSlug: "f", fields: { title: "t" }, fetch: fn });
-    await expect(tracker.submit(card)).rejects.toBeInstanceOf(TrackerBusyError);
+    await expect(call(make(fn))).rejects.toBeInstanceOf(TrackerBusyError);
   });
 
-  it("reads statuses and maps them to stages", async () => {
-    const { fn, calls } = fakeFetch(() => ({
+  it("reads statuses in calls of 50, keeps only asked refs with known statuses, and maps them", async () => {
+    const { fn, calls } = fakeFetch((_url, body) => ({
       json: {
         ok: true,
         insights: [
-          { ref: "a", status: "LINKED", published: true, parked: false, duplicate: false, featureStatuses: ["IN_PROGRESS"] },
+          ...body.refs.map((ref: string) =>
+            ref === "r119" ? { ref } : row(ref, { status: "LINKED", published: true, featureStatuses: ["IN_PROGRESS"] }),
+          ),
+          row("not-asked"),
+          { ref: "garbage" },
         ],
       },
     }));
-    const tracker = exponential({ baseUrl: "https://e", formSlug: "f", fields: { title: "t" }, fetch: fn });
-    const states = await tracker.statuses(["a", "b"]);
+    const refs = Array.from({ length: 120 }, (_, i) => `r${i}`);
+    const states = await make(fn).statuses(refs);
 
-    expect(calls[0]).toEqual({ url: "https://e/api/forms/f/insights/status", body: { refs: ["a", "b"] } });
-    expect(states).toEqual(new Map([["a", { stage: "in_progress", published: true }]]));
+    expect(calls.map((c) => [c.url, c.body.refs.length])).toEqual([
+      ["https://exp.test/api/forms/board/insights/status", 50],
+      ["https://exp.test/api/forms/board/insights/status", 50],
+      ["https://exp.test/api/forms/board/insights/status", 20],
+    ]);
+    expect(states.size).toBe(119);
+    expect(states.get("r0")).toEqual({ stage: "in_progress", published: true });
+    expect(states.has("not-asked")).toBe(false);
+    expect(states.has("garbage")).toBe(false);
+    expect(states.has("r119")).toBe(false);
+  });
+
+  it("shows a duplicate merged: canonical's stage, own publication only (unpublished without selfPublished), no link", async () => {
+    const insights = [
+      row("old-dup", { published: true, duplicate: true, featureStatuses: ["IDEA"] }),
+      row("new-dup", { published: true, duplicate: true, selfPublished: false, canonicalRef: "ignored" }),
+      row("own-dup", { published: false, duplicate: true, selfPublished: true, title: "Own text" }),
+      row("plain", { published: true, selfPublished: true, title: "Rewritten", body: "Clean" }),
+      row("unpublished", { title: "Draft" }),
+    ];
+    const { fn } = fakeFetch(() => ({ json: { ok: true, insights } }));
+    const states = await make(fn).statuses(insights.map((i) => i.ref));
+    expect(Object.fromEntries(states)).toEqual({
+      "old-dup": { stage: "planned", published: false },
+      "new-dup": { stage: "reviewing", published: false },
+      "own-dup": { stage: "reviewing", published: true, title: "Own text" },
+      plain: { stage: "reviewing", published: true, title: "Rewritten", body: "Clean" },
+      unpublished: { stage: "reviewing", published: false },
+    });
+  });
+
+  it("sends vote counts (voters, not weight) to /insights/update in calls of at most 50 items", async () => {
+    let status = 200;
+    const { fn, calls } = fakeFetch((_url, body) => ({
+      status,
+      json: status === 200 ? { ok: true, updated: body.votes.length, withdrawn: 0 } : { ok: false, error: "Form not found" },
+    }));
+    const snapshots = Array.from({ length: 60 }, (_, i) => ({ ref: `r${i}`, source: "nuro", voters: i, weight: i * 2, updatedAt: "2026-12-01T00:00:00.000Z" }));
+    await make(fn).pushWeights!(snapshots);
+    expect(calls.map((c) => [c.url, c.body.votes.length, Object.keys(c.body)])).toEqual([
+      ["https://exp.test/api/forms/board/insights/update", 50, ["votes"]],
+      ["https://exp.test/api/forms/board/insights/update", 10, ["votes"]],
+    ]);
+    expect(calls[0]!.body.votes[3]).toEqual({ ref: "r3", count: 3 });
+    status = 404;
+    await expect(make(fn).pushWeights!(snapshots)).rejects.toThrow("exponential: vote update failed: Form not found");
+  });
+
+  it("withdraws through /insights/update and counts a published insight that stays as done", async () => {
+    let status = 200;
+    const { fn, calls } = fakeFetch(() => ({ status, json: status === 200 ? { ok: true, updated: 0, withdrawn: 0 } : { ok: false, error: "Not found" } }));
+    await expect(make(fn).withdraw!("sig.ref")).resolves.toBeUndefined();
+    expect(calls[0]).toMatchObject({ url: "https://exp.test/api/forms/board/insights/update", body: { withdraw: ["sig.ref"] } });
+    status = 404;
+    await expect(make(fn).withdraw!("sig.ref")).rejects.toThrow(/^exponential: withdraw failed: Not found$/);
   });
 
   it.each([
     [{ status: "INBOX", featureStatuses: [] }, "received"],
     [{ status: "TRIAGED", featureStatuses: [] }, "reviewing"],
-    [{ status: "LINKED", featureStatuses: ["IDEA"] }, "planned"],
-    [{ status: "LINKED", featureStatuses: ["IDEA", "IN_PROGRESS"] }, "in_progress"],
-    [{ status: "LINKED", featureStatuses: ["SHIPPED", "IDEA"] }, "done"],
+    [{ status: "LINKED", featureStatuses: [] }, "planned"],
+    [{ status: "TRIAGED", featureStatuses: ["IDEA"] }, "planned"],
+    [{ status: "TRIAGED", featureStatuses: ["DEFINED", "IN_PROGRESS"] }, "in_progress"],
+    [{ status: "TRIAGED", featureStatuses: ["SHIPPED", "IDEA"] }, "done"],
     [{ status: "DISMISSED", featureStatuses: ["SHIPPED"] }, "closed"],
+    [{ status: "TRIAGED", parked: true, featureStatuses: ["IDEA"] }, "reviewing"],
+    [{ status: "INBOX", parked: true, featureStatuses: [] }, "reviewing"],
+    [{ status: "TRIAGED", parked: true, featureStatuses: ["IN_PROGRESS"] }, "in_progress"],
+    [{ status: "TRIAGED", featureStatuses: ["ARCHIVED"] }, "reviewing"],
+    [{ status: "INBOX", featureStatuses: ["DEPRECATED", "SHIPPED"] }, "done"],
+    [{ status: "TRIAGED", featureStatuses: ["SHIPPED", "ARCHIVED"] }, "done"],
+    [{ status: "INBOX", featureStatuses: ["DEPRECATED"] }, "received"],
   ])("maps %o to %s", (insight, stage) => {
-    expect(stageOf({ ref: "r", published: false, parked: false, duplicate: false, ...insight })).toBe(stage);
+    expect(stageOf({ parked: false, ...insight })).toBe(stage);
+  });
+
+  it("omits rows with an unknown status, so the card keeps its stage", async () => {
+    const { fn } = fakeFetch(() => ({ json: { ok: true, insights: [row("a", { status: "NEW_THING" })] } }));
+    expect((await make(fn).statuses(["a"])).size).toBe(0);
   });
 });

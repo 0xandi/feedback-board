@@ -1,21 +1,464 @@
 /**
- * Seam for the Tracker interface feature: `sync()` (filing, status read-back,
- * weight push under one lease) and the lazy trigger `afterRead()` that `list`
- * calls. Server core only wires them; the behaviour lands with that feature.
+ * Sync (FB-0006): one run at a time across instances and triggers, claimed in
+ * a short transaction (advisory lock plus a 5-minute lease in `sync_state`),
+ * then run outside any transaction so no connection is held during tracker
+ * calls. A run files new cards, reads stage, publication and duplicates back,
+ * pushes changed weight snapshots and retries withdrawals. Each phase stops on
+ * its own TrackerBusyError or error and never undoes another phase's writes.
+ * Refs never leave the server: not in results, `sync_error` or `last_error`.
  */
 import type { ResolvedConfig } from "./config.js";
+import { searchText } from "./search.js";
 import type { Storage } from "./storage.js";
-import type { SyncResult } from "./types.js";
+import { recordStageChange } from "./updates.js";
+import {
+  STAGES,
+  type CardContext,
+  type CardKind,
+  type OutgoingCard,
+  type Sql,
+  type Stage,
+  type SyncResult,
+  type Tracker,
+  type TrackerStatus,
+  type WeightSnapshot,
+} from "./types.js";
 
-export function createSync(config: ResolvedConfig, _storage: Storage) {
-  return {
-    async sync(_options?: { force?: boolean }): Promise<SyncResult> {
-      if (!config.raw.tracker) {
-        return { ran: false, reason: "no_tracker", filed: 0, failed: 0, read: 0, changed: 0, weights: 0, throttled: false };
+export const FILE_PER_RUN = 4;
+export const REFS_PER_CALL = 50;
+export const READ_CALLS_PER_RUN = 10;
+export const COLD_READ_CALLS_PER_RUN = 1;
+export const WEIGHT_CALLS_PER_RUN = 4;
+export const WITHDRAW_PER_RUN = 4;
+export const MAX_FILE_ATTEMPTS = 5;
+/** The author's edit window: a card is filed only once it is this old. */
+const FILE_AFTER = "5 minutes";
+const SYNC_GAP = "60 seconds";
+const LEASE = "5 minutes";
+const COLD_AFTER = "30 days";
+const COLD_READ_EVERY = "24 hours";
+const WITHDRAW_RETRY_EVERY = "1 hour";
+/** No new phase starts after this long. */
+const RUN_BUDGET_MS = 2 * 60_000;
+const LAZY_CHECK_EVERY_MS = 60_000;
+/** Advisory lock keys under hashtext(schema): 0 migrate, 1 create, 2 sync. */
+const SYNC_LOCK_KEY = 2;
+const ERROR_MAX = 500;
+
+const num = (v: unknown) => Number(String(v ?? 0));
+const json = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
+
+/** By name too, so an adapter built against another copy of the package still counts. */
+const isBusy = (error: unknown) => error instanceof Error && error.name === "TrackerBusyError";
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The error's message with every ref replaced, cut for storage. */
+function safeMessage(error: unknown, refs: readonly string[]): string {
+  let message = messageOf(error);
+  for (const ref of refs) if (ref) message = message.split(ref).join("<ref>");
+  return message.slice(0, ERROR_MAX);
+}
+
+/** Rethrows with refs removed from the message (busy errors pass unchanged). */
+function scrubbed(error: unknown, refs: readonly string[]): unknown {
+  if (isBusy(error)) return error;
+  const message = messageOf(error);
+  return refs.some((ref) => ref && message.includes(ref)) ? new Error(safeMessage(error, refs)) : error;
+}
+
+const emptyResult = (): SyncResult => ({
+  ran: false, filed: 0, failed: 0, read: 0, changed: 0, weights: 0, throttled: false,
+});
+
+interface ReadRow {
+  id: string;
+  ref: string;
+  space: string;
+}
+
+export function createSync(config: ResolvedConfig, storage: Storage) {
+  const { sql, transaction } = storage;
+  const s = storage.schema;
+  const tracker = config.raw.tracker;
+  let lastLazyCheck = -Infinity;
+
+  function report(error: unknown, where: string, cardId?: string) {
+    try {
+      config.onError(error, cardId ? { where, cardId } : { where });
+    } catch {
+      // a throwing onError must not break sync
+    }
+  }
+
+  async function claim(force: boolean): Promise<"ok" | "running" | "recent"> {
+    return transaction(async (q) => {
+      const [lock] = await q(`SELECT pg_try_advisory_xact_lock(hashtext($1), ${SYNC_LOCK_KEY}) AS ok`, [s]);
+      if (!lock?.ok) return "running";
+      const claimed = await q(
+        `UPDATE ${s}.sync_state SET last_synced_at = now(), running_until = now() + interval '${LEASE}'
+         WHERE (running_until IS NULL OR running_until < now())
+           AND ($1::boolean OR last_synced_at IS NULL OR last_synced_at < now() - interval '${SYNC_GAP}')
+         RETURNING 1`,
+        [force],
+      );
+      if (claimed.length > 0) return "ok";
+      const [state] = await q(`SELECT coalesce(running_until >= now(), false) AS running FROM ${s}.sync_state`, []);
+      return state?.running ? "running" : "recent";
+    });
+  }
+
+  async function release(error: string | undefined) {
+    await sql(`UPDATE ${s}.sync_state SET running_until = NULL, last_error = $1`, [error ?? null]);
+  }
+
+  /** Queues refs for withdrawal inside the caller's transaction (forgetUser, or a card deleted while filing). */
+  async function queueWithdrawals(q: Sql, refs: string[]) {
+    if (!tracker?.withdraw || refs.length === 0) return;
+    await q(`INSERT INTO ${s}.withdrawals (ref) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING`, [refs]);
+  }
+
+  /** One withdraw attempt: success drops the queued ref, failure is recorded and rethrown. */
+  async function withdraw(t: Tracker, ref: string) {
+    try {
+      await t.withdraw!(ref);
+    } catch (error) {
+      await sql(
+        `UPDATE ${s}.withdrawals SET attempts = attempts + 1, attempted_at = now(), last_error = $2 WHERE ref = $1`,
+        [ref, isBusy(error) ? "tracker is rate limiting" : safeMessage(error, [ref])],
+      );
+      throw scrubbed(error, [ref]);
+    }
+    await sql(`DELETE FROM ${s}.withdrawals WHERE ref = $1`, [ref]);
+  }
+
+  async function run(t: Tracker): Promise<SyncResult> {
+    const result: SyncResult = { ...emptyResult(), ran: true };
+    const deadline = Date.now() + RUN_BUDGET_MS;
+    const note = (error: unknown, where: string, cardId?: string) => {
+      result.error ??= safeMessage(error, []);
+      report(error, where, cardId);
+    };
+
+    async function phase(name: string, fn: () => Promise<void>) {
+      if (Date.now() > deadline) return;
+      try {
+        await fn();
+      } catch (error) {
+        if (isBusy(error)) result.throttled = true;
+        else note(error, `sync.${name}`);
       }
-      throw new Error("feedback-board: sync with a tracker is not built yet (Tracker interface feature)");
+    }
+
+    // 1. File cards older than the edit window, oldest first. Each card is
+    // marked (filing_since) in its own statement before the tracker call, so
+    // a concurrent run skips it and a run that died after submit() but before
+    // storing the ref is seen next time: that retry counts as an attempt and
+    // carries the same key. Without tracker-side dedupe (Exponential's intake
+    // has none) a death in that gap can still file the card twice.
+    await phase("file", async () => {
+      const candidates = await sql(
+        `SELECT id FROM ${s}.cards
+         WHERE tracker_ref IS NULL AND hidden_at IS NULL AND sync_attempts < $1
+           AND created_at < now() - interval '${FILE_AFTER}'
+           AND (filing_since IS NULL OR filing_since < now() - interval '${LEASE}')
+         ORDER BY created_at, id LIMIT ${FILE_PER_RUN}`,
+        [MAX_FILE_ATTEMPTS],
+      );
+      for (const candidate of candidates) {
+        const id = String(candidate.id);
+        const [row] = await sql(
+          `UPDATE ${s}.cards SET filing_since = now(),
+             sync_attempts = sync_attempts + (filing_since IS NOT NULL)::int,
+             sync_error = CASE WHEN filing_since IS NOT NULL THEN 'interrupted while filing' ELSE sync_error END
+           WHERE id = $1 AND tracker_ref IS NULL AND hidden_at IS NULL
+             AND (filing_since IS NULL OR filing_since < now() - interval '${LEASE}')
+           RETURNING kind, title, body, context, locale, fill_ms`,
+          [id],
+        );
+        if (!row) continue;
+        const card: OutgoingCard = {
+          key: id,
+          kind: row.kind as CardKind,
+          title: String(row.title),
+          body: String(row.body),
+          context: row.context == null ? null : (json(row.context) as CardContext),
+          locale: row.locale == null ? null : String(row.locale),
+          fillMs: row.fill_ms == null ? null : num(row.fill_ms),
+        };
+        let ref: unknown;
+        try {
+          ref = (await t.submit(card))?.ref;
+          if (typeof ref !== "string" || ref.length === 0) throw new Error("tracker returned no ref");
+        } catch (error) {
+          if (isBusy(error)) {
+            await sql(`UPDATE ${s}.cards SET filing_since = NULL WHERE id = $1`, [id]);
+            throw error;
+          }
+          result.failed++;
+          await sql(
+            `UPDATE ${s}.cards SET sync_attempts = sync_attempts + 1, sync_error = $2, filing_since = NULL WHERE id = $1`,
+            [id, safeMessage(error, [])],
+          );
+          note(error, "sync.file", id);
+          continue;
+        }
+        const stored = await sql(
+          `UPDATE ${s}.cards SET tracker_ref = $2, sync_error = NULL, filing_since = NULL
+           WHERE id = $1 AND tracker_ref IS NULL RETURNING 1`,
+          [id, ref],
+        );
+        if (stored.length > 0) result.filed++;
+        else await queueWithdrawals(sql, [ref as string]); // deleted while it was being filed
+      }
+    });
+
+    // 2. Read hot cards, least recently read first; 3. cold ones (done or closed for 30 days) once a day.
+    await phase("read", async () => {
+      const rows = await sql(
+        `SELECT id, tracker_ref, space FROM ${s}.cards
+         WHERE tracker_ref IS NOT NULL AND hidden_at IS NULL
+           AND NOT (stage IN ('done','closed') AND stage_changed_at < now() - interval '${COLD_AFTER}')
+         ORDER BY status_read_at NULLS FIRST, created_at, id LIMIT ${READ_CALLS_PER_RUN * REFS_PER_CALL}`,
+        [],
+      );
+      await readAll(t, rows.map(readRow), result);
+    });
+    await phase("read", async () => {
+      const rows = await sql(
+        `SELECT id, tracker_ref, space FROM ${s}.cards
+         WHERE tracker_ref IS NOT NULL AND hidden_at IS NULL
+           AND stage IN ('done','closed') AND stage_changed_at < now() - interval '${COLD_AFTER}'
+           AND (status_read_at IS NULL OR status_read_at < now() - interval '${COLD_READ_EVERY}')
+         ORDER BY status_read_at NULLS FIRST, created_at, id LIMIT ${COLD_READ_CALLS_PER_RUN * REFS_PER_CALL}`,
+        [],
+      );
+      await readAll(t, rows.map(readRow), result);
+    });
+
+    // 5. Push changed weight snapshots, oldest change first.
+    if (t.weightCapability !== "none" && t.pushWeights) {
+      await phase("weights", () => pushWeights(t, result));
+    }
+
+    // Retry withdrawals that failed before (FB-0011).
+    if (t.withdraw) {
+      await phase("withdraw", async () => {
+        const rows = await sql(
+          `SELECT ref FROM ${s}.withdrawals
+           WHERE attempted_at IS NULL OR attempted_at < now() - interval '${WITHDRAW_RETRY_EVERY}'
+           ORDER BY attempted_at NULLS FIRST, created_at LIMIT ${WITHDRAW_PER_RUN}`,
+          [],
+        );
+        for (const row of rows) {
+          try {
+            await withdraw(t, String(row.ref));
+          } catch (error) {
+            if (isBusy(error)) throw error;
+            note(error, "sync.withdraw");
+          }
+        }
+      });
+    }
+    return result;
+  }
+
+  const readRow = (r: Record<string, unknown>): ReadRow => ({ id: String(r.id), ref: String(r.tracker_ref), space: String(r.space) });
+
+  async function readAll(t: Tracker, rows: ReadRow[], result: SyncResult) {
+    for (let i = 0; i < rows.length; i += REFS_PER_CALL) {
+      const batch = rows.slice(i, i + REFS_PER_CALL);
+      const refs = batch.map((r) => r.ref);
+      // The read's start time: a card read or moved after it keeps its newer state.
+      const [clock] = await sql(`SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`, []);
+      const startedAt = String(clock!.at); // ISO 8601 with microseconds: exact, whatever the session DateStyle
+      let statuses: Map<string, TrackerStatus>;
+      try {
+        statuses = await t.statuses(refs);
+        if (!(statuses instanceof Map)) throw new Error("tracker statuses() must return a Map");
+      } catch (error) {
+        throw scrubbed(error, refs);
+      }
+      result.read += batch.length;
+      // Omitted refs count as read too, so they rotate to the back.
+      for (const row of batch) {
+        const status = statuses.get(row.ref);
+        if (status && (await apply(row, status, startedAt))) result.changed++;
+      }
+      await sql(
+        `UPDATE ${s}.cards SET status_read_at = greatest(status_read_at, $2::timestamptz) WHERE id = ANY($1::uuid[])`,
+        [batch.map((r) => r.id), startedAt],
+      );
+    }
+  }
+
+  /**
+   * Applies one tracker status to its card in one transaction. A status read
+   * before the card was last read or moved is stale and changes nothing, so an
+   * overlapping older read never moves a card backwards. Returns whether anything changed.
+   */
+  function apply(row: ReadRow, status: TrackerStatus, startedAt: string): Promise<boolean> {
+    return transaction(async (q) => {
+      const [card] = await q(
+        `SELECT stage, published_at IS NOT NULL AS published, duplicate_of, title, body,
+           (status_read_at > $2::timestamptz OR stage_changed_at > $2::timestamptz) AS stale
+         FROM ${s}.cards WHERE id = $1 FOR UPDATE`,
+        [row.id, startedAt],
+      );
+      if (!card || card.stale) return false;
+      let changed = false;
+
+      if (STAGES.includes(status.stage as Stage) && status.stage !== card.stage) {
+        if (await recordStageChange(q, s, row.id, status.stage)) changed = true;
+      }
+
+      const published = status.published === true;
+      if (published !== Boolean(card.published)) {
+        await q(
+          `UPDATE ${s}.cards SET published_at = CASE WHEN $2::boolean THEN now() END, updated_at = now() WHERE id = $1`,
+          [row.id, published],
+        );
+        changed = true;
+      }
+
+      // Link only to a card of the same space (FB-0007); anything else unlinks.
+      let target: string | null = null;
+      if (typeof status.duplicateOf === "string" && status.duplicateOf.length > 0) {
+        const [found] = await q(
+          `SELECT id FROM ${s}.cards WHERE tracker_ref = $1 AND space = $2 AND id <> $3 ORDER BY created_at LIMIT 1`,
+          [status.duplicateOf, row.space, row.id],
+        );
+        target = found ? String(found.id) : null;
+      }
+      const current = card.duplicate_of == null ? null : String(card.duplicate_of);
+      if (target !== current) {
+        await q(`UPDATE ${s}.cards SET duplicate_of = $2::uuid, updated_at = now() WHERE id = $1`, [row.id, target]);
+        changed = true;
+      }
+
+      // Text the team rewrote in the tracker replaces the card text once published (FB-0009).
+      if (published) {
+        const title = typeof status.title === "string" ? status.title.trim().slice(0, config.limits.titleMax) : "";
+        const body = typeof status.body === "string" ? status.body.trim().slice(0, config.limits.bodyMax) : undefined;
+        const newTitle = title.length > 0 && title !== card.title ? title : undefined;
+        const newBody = body !== undefined && body !== card.body ? body : undefined;
+        if (newTitle !== undefined || newBody !== undefined) {
+          await storage.updateText(q, row.id, {
+            title: newTitle,
+            body: newBody,
+            searchText: searchText(newTitle ?? String(card.title), newBody ?? String(card.body)),
+          });
+          changed = true;
+        }
+      }
+      return changed;
+    });
+  }
+
+  async function pushWeights(t: Tracker, result: SyncResult) {
+    const source = config.raw.source as string;
+    for (let call = 0; call < WEIGHT_CALLS_PER_RUN; call++) {
+      // changed_us is the exact change time in microseconds, so weight_pushed_at gets
+      // the value that was read: a vote during the push is pushed next run.
+      const rows = await sql(
+        `SELECT c.id, c.tracker_ref, c.vote_count, c.weight, c.weight_changed_at,
+           (extract(epoch FROM c.weight_changed_at) * 1000000)::bigint::text AS changed_us,
+           (SELECT json_object_agg(g.segment, g.n) FROM (
+              SELECT segment, count(*)::int AS n FROM ${s}.votes
+              WHERE card_id = c.id AND segment IS NOT NULL GROUP BY segment) g) AS segments
+         FROM ${s}.cards c
+         WHERE c.tracker_ref IS NOT NULL AND c.weight_changed_at IS NOT NULL
+           AND (c.weight_pushed_at IS NULL OR c.weight_changed_at > c.weight_pushed_at)
+         ORDER BY c.weight_changed_at, c.id LIMIT ${REFS_PER_CALL}`,
+        [],
+      );
+      if (rows.length === 0) return;
+      const snapshots: WeightSnapshot[] = rows.map((r) => {
+        const segments = r.segments == null ? null : (json(r.segments) as Record<string, number>);
+        return {
+          ref: String(r.tracker_ref),
+          source,
+          voters: num(r.vote_count),
+          ...(segments && Object.keys(segments).length > 0 ? { segments } : {}),
+          weight: num(r.weight),
+          updatedAt: new Date(r.weight_changed_at as string).toISOString(),
+        };
+      });
+      try {
+        await t.pushWeights!(snapshots);
+      } catch (error) {
+        throw scrubbed(error, snapshots.map((x) => x.ref));
+      }
+      await sql(
+        `UPDATE ${s}.cards c SET weight_pushed_at = timestamptz 'epoch' + v.us::bigint * interval '1 microsecond'
+         FROM unnest($1::uuid[], $2::text[]) AS v(id, us) WHERE c.id = v.id`,
+        [rows.map((r) => String(r.id)), rows.map((r) => String(r.changed_us))],
+      );
+      await sql(`UPDATE ${s}.sync_state SET last_weight_push_at = now()`, []);
+      result.weights += rows.length;
+      if (rows.length < REFS_PER_CALL) return;
+    }
+  }
+
+  /**
+   * Board-wide upkeep that runs with or without a tracker. Empty for now: the
+   * Updates feed adds card event pruning here.
+   */
+  async function housekeeping() {}
+
+  async function sync(options?: { force?: boolean }): Promise<SyncResult> {
+    const force = options?.force === true;
+    const claimed = await claim(force);
+    if (claimed !== "ok") return { ...emptyResult(), reason: claimed };
+    let result: SyncResult = { ...emptyResult(), ran: true };
+    try {
+      // Without a tracker only housekeeping runs, reported as ran: false, reason "no_tracker".
+      if (tracker) result = await run(tracker);
+      else result = { ...emptyResult(), reason: "no_tracker" };
+      try {
+        await housekeeping();
+      } catch (error) {
+        result.error ??= safeMessage(error, []);
+        report(error, "sync.housekeeping");
+      }
+    } finally {
+      await release(result.error);
+    }
+    return result;
+  }
+
+  return {
+    sync,
+    queueWithdrawals,
+
+    /** Withdraws refs right after forgetUser committed; failures stay queued for sync. */
+    async withdrawNow(ref: string) {
+      if (tracker?.withdraw) await withdraw(tracker, ref);
     },
-    /** Called after a list read; never delays it. */
-    afterRead(): void {},
+
+    /**
+     * Called after a board read; returns at once. At most once a minute per
+     * process it checks `last_synced_at` and, when older than the gap, starts
+     * a sync handed to `waitUntil` (or left running). Errors go to onError.
+     */
+    afterRead(): void {
+      const now = Date.now();
+      if (now - lastLazyCheck < LAZY_CHECK_EVERY_MS) return;
+      lastLazyCheck = now;
+      const promise = (async () => {
+        const [state] = await sql(
+          `SELECT last_synced_at IS NULL OR last_synced_at < now() - interval '${SYNC_GAP}' AS due FROM ${s}.sync_state`,
+          [],
+        );
+        if (state?.due) await sync();
+      })().catch((error) => report(error, "sync"));
+      try {
+        config.raw.waitUntil?.(promise);
+      } catch (error) {
+        report(error, "waitUntil");
+      }
+    },
   };
 }

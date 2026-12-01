@@ -11,13 +11,25 @@ export interface ExponentialOptions {
     fetch?: typeof fetch;
     fields: {
         title: string;
-        body?: string;
+        body: string;
         kind?: string;
     };
     formSlug: string;
 }
 
-export function stageOf(insight: InsightStatus): Stage;
+export interface InsightStatus {
+    body?: string;
+    duplicate: boolean;
+    featureStatuses: string[];
+    parked: boolean;
+    published: boolean;
+    ref: string;
+    selfPublished?: boolean;
+    status: string;
+    title?: string;
+}
+
+export function stageOf(insight: Pick<InsightStatus, "status" | "parked" | "featureStatuses">): Stage;
 
 // (No @packageDocumentation comment for this package)
 

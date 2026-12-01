@@ -20,7 +20,11 @@ beforeEach(async () => {
   S = db.schema;
 });
 
+/** Background work (lazy sync, hooks) of boards made without their own waitUntil; awaited before the database closes. */
+const pending: Promise<unknown>[] = [];
+
 afterEach(async () => {
+  await Promise.allSettled(pending.splice(0));
   await db.close();
 });
 
@@ -34,7 +38,8 @@ export const getUser: BoardConfig["getUser"] = (request) => {
 export const isOperator = (user: BoardUser) => user.id === "op" || user.id.startsWith("op-");
 
 export function make(extra: Partial<BoardConfig> = {}) {
-  return createBoard({ sql, transaction, getUser, isOperator, schema: S, ...extra } as BoardConfig);
+  const waitUntil = (promise: Promise<unknown>) => void pending.push(promise);
+  return createBoard({ sql, transaction, getUser, isOperator, schema: S, waitUntil, ...extra } as BoardConfig);
 }
 
 export async function board(extra: Partial<BoardConfig> = {}) {

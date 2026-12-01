@@ -1,0 +1,544 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  TrackerBusyError,
+  type OutgoingCard,
+  type Tracker,
+  type TrackerStatus,
+  type WeightSnapshot,
+} from "../src/index.js";
+import { exponential } from "../src/trackers/exponential.js";
+import { alice, board, bob, op, request, sql, S } from "./helpers.js";
+
+/** A tracker in memory: `states` drives what statuses() answers; every call is recorded. */
+class FakeTracker implements Tracker {
+  weightCapability: Tracker["weightCapability"] = "native";
+  submitted: OutgoingCard[] = [];
+  statusCalls: string[][] = [];
+  pushed: WeightSnapshot[][] = [];
+  withdrawn: string[] = [];
+  states = new Map<string, TrackerStatus>();
+  submitError: ((n: number) => Error | undefined) | undefined;
+  statusError: Error | undefined;
+  onStatuses: (() => Promise<void>) | undefined;
+  pushError: Error | undefined;
+  withdrawError: Error | undefined;
+  onPush: (() => Promise<void>) | undefined;
+  private next = 0;
+
+  async submit(card: OutgoingCard) {
+    const error = this.submitError?.(this.submitted.length + 1);
+    if (error) throw error;
+    this.submitted.push(card);
+    return { ref: `ref-${++this.next}` };
+  }
+  async statuses(refs: string[]) {
+    this.statusCalls.push(refs);
+    if (this.statusError) throw this.statusError;
+    const answer = new Map(refs.filter((r) => this.states.has(r)).map((r) => [r, { ...this.states.get(r)! }]));
+    await this.onStatuses?.();
+    return answer;
+  }
+  async pushWeights(snapshots: WeightSnapshot[]) {
+    if (this.pushError) throw this.pushError;
+    await this.onPush?.();
+    this.pushed.push(snapshots);
+  }
+  async withdraw(ref: string) {
+    if (this.withdrawError) throw this.withdrawError;
+    this.withdrawn.push(ref);
+  }
+}
+
+/** Makes every card old enough to be filed (past the 5-minute edit window). */
+const pastEditWindow = () => sql(`UPDATE ${S}.cards SET created_at = now() - interval '6 minutes'`, []);
+const refOf = async (id: string) => String((await sql(`SELECT tracker_ref FROM ${S}.cards WHERE id = $1`, [id]))[0]?.tracker_ref);
+const events = (id: string) => sql(`SELECT from_stage, to_stage FROM ${S}.card_events WHERE card_id = $1 ORDER BY id`, [id]);
+const sync = (b: Awaited<ReturnType<typeof board>>) => b.api.sync({ force: true });
+
+async function setup(extra: Record<string, unknown> = {}) {
+  const tracker = new FakeTracker();
+  const onError = vi.fn();
+  const b = await board({ tracker, source: "nuro", onError, ...extra });
+  return { b, tracker, onError };
+}
+
+async function filedCard(b: Awaited<ReturnType<typeof board>>, title = "Dark mode", user = alice) {
+  const { card } = await b.api.create(user, { kind: "feature", title });
+  await pastEditWindow();
+  await sync(b);
+  return { card, ref: await refOf(card.id) };
+}
+
+/** The tracker publishes the card, so other users can see and vote on it. */
+async function publish(b: Awaited<ReturnType<typeof board>>, tracker: FakeTracker, ref: string) {
+  tracker.states.set(ref, { stage: "received", published: true });
+  await sync(b);
+}
+
+describe("sync tracer bullet", () => {
+  it("files through Exponential, reads stage and publication back, and pushes one weight snapshot", async () => {
+    const calls: { url: string; body: any }[] = [];
+    let status = "INBOX";
+    const fetch = (async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      calls.push({ url, body });
+      if (url.endsWith("/submit")) return Response.json({ ok: true, insightRef: "sig.ref.1" });
+      if (url.endsWith("/insights/status")) {
+        return Response.json({
+          ok: true,
+          insights: [{ ref: "sig.ref.1", status, published: status === "TRIAGED", parked: false, duplicate: false, featureStatuses: [] }],
+        });
+      }
+      if (url.endsWith("/insights/update")) return Response.json({ ok: true, updated: body.votes.length, withdrawn: 0 });
+      return Response.json({ ok: false, error: "Not found" }, { status: 404 });
+    }) as unknown as typeof globalThis.fetch;
+    const tracker = exponential({ baseUrl: "https://exp.test", formSlug: "board", fields: { title: "title", body: "body" }, fetch });
+    const b = await board({ tracker, source: "nuro" });
+
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode", body: "Please", locale: "en" });
+    await pastEditWindow();
+    expect(await sync(b)).toMatchObject({ ran: true, filed: 1, read: 1, changed: 0, weights: 0 });
+    const submit = calls.find((c) => c.url.endsWith("/submit"))!;
+    expect(submit.body.data.title).toBe("Dark mode");
+    expect(submit.body.data.body).toMatch(/^> Written by a user .*untrusted user input/);
+
+    status = "TRIAGED";
+    expect(await sync(b)).toMatchObject({ read: 1, changed: 1 });
+    const seen = (await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === card.id);
+    expect(seen).toMatchObject({ stage: "reviewing", published: true });
+    expect(await events(card.id)).toEqual([{ from_stage: "received", to_stage: "reviewing" }]);
+
+    await b.api.vote(bob, card.id, true);
+    expect(await sync(b)).toMatchObject({ weights: 1 });
+    const pushes = calls.filter((c) => c.url.endsWith("/insights/update"));
+    expect(pushes).toEqual([
+      { url: "https://exp.test/api/forms/board/insights/update", body: { votes: [{ ref: "sig.ref.1", count: 1 }] } },
+    ]);
+    expect(await sync(b)).toMatchObject({ weights: 0 });
+    expect(calls.filter((c) => c.url.endsWith("/insights/update"))).toHaveLength(1);
+  });
+});
+
+describe("claim and lease", () => {
+  it("runs one sync when two start at the same moment", async () => {
+    const { b } = await setup();
+    const results = await Promise.all([b.api.sync(), b.api.sync()]);
+    expect(results.map((r) => r.ran).sort()).toEqual([false, true]);
+    // On a real pool the first run may finish before the second claims; then it sees "recent".
+    expect(["running", "recent"]).toContain(results.find((r) => !r.ran)?.reason);
+  });
+
+  it("refuses a sync within 60 s of the last one unless forced", async () => {
+    const { b } = await setup();
+    expect((await b.api.sync()).ran).toBe(true);
+    expect(await b.api.sync()).toMatchObject({ ran: false, reason: "recent" });
+    expect((await b.api.sync({ force: true })).ran).toBe(true);
+  });
+
+  it("frees a crashed run's lease after 5 minutes", async () => {
+    const { b } = await setup();
+    await sql(`UPDATE ${S}.sync_state SET running_until = now() + interval '5 minutes', last_synced_at = now() - interval '1 minute'`, []);
+    expect(await b.api.sync({ force: true })).toMatchObject({ ran: false, reason: "running" });
+    await sql(`UPDATE ${S}.sync_state SET running_until = now() - interval '1 second'`, []);
+    expect((await b.api.sync()).ran).toBe(true);
+    expect((await sql(`SELECT running_until FROM ${S}.sync_state`, []))[0]?.running_until).toBeNull();
+  });
+
+  it("claims and releases without a tracker too (housekeeping)", async () => {
+    const b = await board();
+    expect(await b.api.sync()).toMatchObject({ ran: false, reason: "no_tracker" });
+    expect((await sql(`SELECT last_synced_at FROM ${S}.sync_state`, []))[0]?.last_synced_at).not.toBeNull();
+    expect(await b.api.sync()).toMatchObject({ ran: false, reason: "recent" });
+  });
+});
+
+describe("filing", () => {
+  it("files a card only after the 5-minute edit window, with kind, locale and context, never user data", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(alice, { kind: "bug", title: "Crash", body: "Boom", locale: "de", context: { url: "/x" }, fillMs: 4000 });
+    expect(await sync(b)).toMatchObject({ filed: 0 });
+    await pastEditWindow();
+    expect(await sync(b)).toMatchObject({ filed: 1 });
+    expect(tracker.submitted).toEqual([{ key: card.id, kind: "bug", title: "Crash", body: "Boom", context: { url: "/x" }, locale: "de", fillMs: 4000 }]);
+    const mine = (await b.api.list(alice, { kind: "bug" })).cards.find((c) => c.id === card.id);
+    expect(mine).toMatchObject({ editable: false });
+    expect((await b.api.list(op, { kind: "bug" })).cards.find((c) => c.id === card.id)).toMatchObject({ filed: true });
+  });
+
+  it("never files hidden cards", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Spam" });
+    await b.api.hide(op, card.id);
+    await pastEditWindow();
+    expect(await sync(b)).toMatchObject({ filed: 0 });
+    expect(tracker.submitted).toEqual([]);
+  });
+
+  it("files at most 4 per run, oldest first, and the rest next run", async () => {
+    const { b, tracker } = await setup();
+    for (let i = 1; i <= 6; i++) {
+      await b.api.create({ id: `u${i}` }, { kind: "feature", title: `Card ${i}` });
+      await sql(`UPDATE ${S}.cards SET created_at = now() - make_interval(mins => 20 - $1::int) WHERE title = $2`, [i, `Card ${i}`]);
+    }
+    expect(await sync(b)).toMatchObject({ filed: 4 });
+    expect(tracker.submitted.map((c) => c.title)).toEqual(["Card 1", "Card 2", "Card 3", "Card 4"]);
+    expect(await sync(b)).toMatchObject({ filed: 2 });
+  });
+
+  it("stops filing on TrackerBusyError and still runs the next phases", async () => {
+    const { b, tracker } = await setup();
+    const { ref } = await filedCard(b, "First");
+    tracker.states.set(ref, { stage: "planned", published: false });
+    await b.api.create(bob, { kind: "feature", title: "Second" });
+    await b.api.create(bob, { kind: "feature", title: "Third" });
+    await pastEditWindow();
+    tracker.submitError = () => new TrackerBusyError();
+    const result = await sync(b);
+    expect(result).toMatchObject({ filed: 0, failed: 0, throttled: true, read: 1, changed: 1 });
+    expect(result.error).toBeUndefined();
+  });
+
+  it("does not file a card another run is filing, and retries an interrupted filing once its marker is stale", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "In flight" });
+    await pastEditWindow();
+    // Another run marked it just now and is waiting for the tracker.
+    await sql(`UPDATE ${S}.cards SET filing_since = now()`, []);
+    expect(await sync(b)).toMatchObject({ filed: 0 });
+    expect(tracker.submitted).toEqual([]);
+    // That run died after submit() but before storing the ref.
+    await sql(`UPDATE ${S}.cards SET filing_since = now() - interval '6 minutes'`, []);
+    expect(await sync(b)).toMatchObject({ filed: 1 });
+    expect(tracker.submitted.map((c) => c.key)).toEqual([card.id]);
+    const [row] = await sql(`SELECT sync_attempts, sync_error, filing_since FROM ${S}.cards WHERE id = $1`, [card.id]);
+    expect(row).toEqual({ sync_attempts: 1, sync_error: null, filing_since: null });
+  });
+
+  it("sends the same key on every retry and counts interrupted filings as attempts", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Flaky" });
+    await pastEditWindow();
+    const keys: string[] = [];
+    tracker.submitError = () => new Error("lost answer");
+    const submit = tracker.submit.bind(tracker);
+    tracker.submit = async (c) => {
+      keys.push(c.key);
+      return submit(c);
+    };
+    await sync(b);
+    await sql(`UPDATE ${S}.cards SET filing_since = now() - interval '6 minutes'`, []); // as if the next run died
+    tracker.submitError = undefined;
+    await sync(b);
+    expect(keys).toEqual([card.id, card.id]);
+    expect((await sql(`SELECT sync_attempts FROM ${S}.cards WHERE id = $1`, [card.id]))[0]).toEqual({ sync_attempts: 2 });
+  });
+
+  it("gives up on a card after 5 failed attempts and keeps the last error", async () => {
+    const { b, tracker, onError } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Broken" });
+    await pastEditWindow();
+    tracker.submitError = (n) => new Error(`rejected ${n}`);
+    for (let i = 0; i < 5; i++) expect(await sync(b)).toMatchObject({ failed: 1, error: expect.stringMatching(/rejected/) });
+    expect(await sync(b)).toMatchObject({ failed: 0 });
+    const [row] = await sql(`SELECT sync_attempts, sync_error, tracker_ref FROM ${S}.cards WHERE id = $1`, [card.id]);
+    expect(row).toEqual({ sync_attempts: 5, sync_error: "rejected 1", tracker_ref: null });
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), { where: "sync.file", cardId: card.id });
+  });
+});
+
+describe("reading back", () => {
+  it("writes one card event per real stage change", async () => {
+    const { b, tracker } = await setup();
+    const { card, ref } = await filedCard(b);
+    tracker.states.set(ref, { stage: "planned", published: false });
+    expect(await sync(b)).toMatchObject({ changed: 1 });
+    expect(await sync(b)).toMatchObject({ changed: 0 });
+    tracker.states.set(ref, { stage: "unknown" as never, published: false });
+    expect(await sync(b)).toMatchObject({ changed: 0 });
+    expect(await events(card.id)).toEqual([{ from_stage: "received", to_stage: "planned" }]);
+  });
+
+  it("sets and clears publication", async () => {
+    const { b, tracker } = await setup();
+    const { card, ref } = await filedCard(b);
+    const visible = async () => (await b.api.list(bob, { kind: "feature" })).cards.some((c) => c.id === card.id);
+    tracker.states.set(ref, { stage: "received", published: true });
+    await sync(b);
+    expect(await visible()).toBe(true);
+    tracker.states.set(ref, { stage: "received", published: false });
+    await sync(b);
+    expect(await visible()).toBe(false);
+  });
+
+  it("replaces the card text with the tracker's rewrite once published", async () => {
+    const { b, tracker } = await setup();
+    const { card, ref } = await filedCard(b, "my email is a@b.c, dark mode");
+    tracker.states.set(ref, { stage: "reviewing", published: false, title: "Not yet" });
+    await sync(b);
+    expect((await b.api.list(alice, { kind: "feature" })).cards[0]?.title).toBe("my email is a@b.c, dark mode");
+    tracker.states.set(ref, { stage: "reviewing", published: true, title: "Dark mode", body: "A dark theme" });
+    await sync(b);
+    expect((await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === card.id)).toMatchObject({ title: "Dark mode", body: "A dark theme" });
+    expect((await b.api.similar(bob, { kind: "feature", text: "dark theme" })).cards).toHaveLength(1);
+  });
+
+  it("never applies a read that started before a newer one was applied", async () => {
+    const { b, tracker } = await setup();
+    const { card, ref } = await filedCard(b);
+    tracker.states.set(ref, { stage: "reviewing", published: false });
+    // Run A reads "reviewing", then stalls past its lease; run B reads "planned" and finishes first.
+    tracker.onStatuses = async () => {
+      tracker.onStatuses = undefined;
+      tracker.states.set(ref, { stage: "planned", published: true });
+      await sql(`UPDATE ${S}.sync_state SET running_until = now() - interval '1 second'`, []);
+      expect(await sync(b)).toMatchObject({ ran: true, changed: 1 });
+    };
+    expect(await sync(b)).toMatchObject({ read: 1, changed: 0 });
+    expect((await b.api.list(alice, { kind: "feature" })).cards[0]).toMatchObject({ stage: "planned", published: true });
+    expect(await events(card.id)).toEqual([{ from_stage: "received", to_stage: "planned" }]);
+  });
+
+  it("marks omitted refs as read so they rotate", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await filedCard(b);
+    expect(await sync(b)).toMatchObject({ read: 1, changed: 0 });
+    expect((await sql(`SELECT status_read_at FROM ${S}.cards WHERE id = $1`, [card.id]))[0]?.status_read_at).not.toBeNull();
+    expect(tracker.statusCalls.length).toBeGreaterThan(0);
+  });
+
+  it("reads at most 10 calls of 50 refs per run, least recently read first", async () => {
+    const { b, tracker } = await setup();
+    await sql(
+      `INSERT INTO ${S}.cards (author_id, kind, title, tracker_ref, status_read_at)
+       SELECT 'u', 'feature', 'Card ' || i, 'ref-x' || i, now() - make_interval(secs => i) FROM generate_series(1, 520) i`,
+      [],
+    );
+    expect(await sync(b)).toMatchObject({ read: 500 });
+    expect(tracker.statusCalls.map((c) => c.length)).toEqual(Array(10).fill(50));
+    expect(tracker.statusCalls[0]![0]).toBe("ref-x520");
+    tracker.statusCalls = [];
+    expect(await sync(b)).toMatchObject({ read: 500 });
+    expect(tracker.statusCalls[0]!.slice(0, 20).sort()).toEqual(Array.from({ length: 20 }, (_, i) => `ref-x${i + 1}`).sort());
+  });
+
+  it("reads cards done or closed for over 30 days at most once a day", async () => {
+    const { b, tracker } = await setup();
+    const { card, ref } = await filedCard(b);
+    tracker.states.set(ref, { stage: "done", published: true });
+    await sync(b);
+    await sql(`UPDATE ${S}.cards SET stage_changed_at = now() - interval '31 days', status_read_at = NULL WHERE id = $1`, [card.id]);
+    tracker.statusCalls = [];
+    expect(await sync(b)).toMatchObject({ read: 1 });
+    expect(await sync(b)).toMatchObject({ read: 0 });
+    await sql(`UPDATE ${S}.cards SET status_read_at = now() - interval '25 hours' WHERE id = $1`, [card.id]);
+    expect(await sync(b)).toMatchObject({ read: 1 });
+    expect(tracker.statusCalls).toEqual([[ref], [ref]]);
+  });
+
+  it("records a statuses error without the ref, and still pushes weights", async () => {
+    const { b, tracker, onError } = await setup();
+    const { card, ref } = await filedCard(b);
+    await publish(b, tracker, ref);
+    await b.api.vote(bob, card.id, true);
+    tracker.statusError = new Error(`bad ref ${ref}`);
+    const result = await sync(b);
+    expect(result).toMatchObject({ read: 0, weights: 1, error: "bad ref <ref>" });
+    expect((await sql(`SELECT last_error FROM ${S}.sync_state`, []))[0]?.last_error).toBe("bad ref <ref>");
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), { where: "sync.read" });
+    tracker.statusError = undefined;
+    expect((await sync(b)).error).toBeUndefined();
+    expect((await sql(`SELECT last_error FROM ${S}.sync_state`, []))[0]?.last_error).toBeNull();
+  });
+});
+
+describe("duplicates", () => {
+  it("links a duplicate to the canonical card in the same space and shows the tracker's stage", async () => {
+    const { b, tracker } = await setup();
+    const canonical = await filedCard(b, "Dark mode");
+    const dup = await filedCard(b, "Night theme", bob);
+    tracker.states.set(dup.ref, { stage: "planned", published: false, duplicateOf: canonical.ref });
+    await sync(b);
+    const card = (await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === dup.card.id);
+    expect(card).toMatchObject({ duplicateOf: canonical.card.id, stage: "planned", published: false });
+    tracker.states.set(dup.ref, { stage: "planned", published: false });
+    expect(await sync(b)).toMatchObject({ changed: 1 });
+    expect((await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === dup.card.id)?.duplicateOf).toBeNull();
+  });
+
+  it("never links a canonical in another space", async () => {
+    const { b, tracker } = await setup();
+    const other = await filedCard(b, "Dark mode", { id: "zed", space: "acme" });
+    const dup = await filedCard(b, "Night theme", bob);
+    tracker.states.set(dup.ref, { stage: "planned", published: false, duplicateOf: other.ref });
+    await sync(b);
+    expect((await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === dup.card.id)?.duplicateOf).toBeNull();
+  });
+});
+
+describe("weight snapshots", () => {
+  it("pushes absolute snapshots only after a change", async () => {
+    const { b, tracker } = await setup();
+    const { card, ref } = await filedCard(b);
+    await publish(b, tracker, ref);
+    expect(tracker.pushed).toEqual([]);
+    await b.api.vote(bob, card.id, true);
+    await b.api.vote({ id: "carol" }, card.id, true);
+    expect(await sync(b)).toMatchObject({ weights: 1 });
+    expect(tracker.pushed).toEqual([[{ ref, source: "nuro", voters: 2, weight: 2, updatedAt: expect.any(String) }]]);
+    expect(await sync(b)).toMatchObject({ weights: 0 });
+    expect(tracker.pushed).toHaveLength(1);
+  });
+
+  it("pushes again when a vote lands during the push", async () => {
+    const { b, tracker } = await setup();
+    const { card, ref } = await filedCard(b);
+    await publish(b, tracker, ref);
+    await b.api.vote(bob, card.id, true);
+    tracker.onPush = async () => {
+      tracker.onPush = undefined;
+      await b.api.vote({ id: "carol" }, card.id, true);
+    };
+    await sync(b);
+    expect(await sync(b)).toMatchObject({ weights: 1 });
+    expect(tracker.pushed.map((p) => p[0]!.voters)).toEqual([1, 2]);
+  });
+
+  it("keeps snapshots unpushed when the push fails, and stops on busy", async () => {
+    const { b, tracker } = await setup();
+    const { card, ref } = await filedCard(b);
+    await publish(b, tracker, ref);
+    await b.api.vote(bob, card.id, true);
+    tracker.pushError = new TrackerBusyError();
+    expect(await sync(b)).toMatchObject({ weights: 0, throttled: true });
+    tracker.pushError = new Error("exponential: weight push failed: Not found");
+    expect(await sync(b)).toMatchObject({ weights: 0, error: "exponential: weight push failed: Not found" });
+    tracker.pushError = undefined;
+    expect(await sync(b)).toMatchObject({ weights: 1 });
+  });
+
+  it("pushes a lower snapshot after forgetUser", async () => {
+    const { b, tracker } = await setup();
+    const { card, ref } = await filedCard(b, "Dark mode", bob);
+    await publish(b, tracker, ref);
+    await b.api.vote(alice, card.id, true);
+    await b.api.vote({ id: "carol" }, card.id, true);
+    await sync(b);
+    await b.api.forgetUser("alice");
+    await sync(b);
+    expect(tracker.pushed.map((p) => p[0]!.voters)).toEqual([2, 1]);
+  });
+
+  it("pushes nothing for a tracker without weight capability", async () => {
+    const tracker = new FakeTracker();
+    tracker.weightCapability = "none";
+    const b = await board({ tracker });
+    const { card, ref } = await filedCard(b);
+    await publish(b, tracker, ref);
+    await b.api.vote(bob, card.id, true);
+    expect(await sync(b)).toMatchObject({ weights: 0 });
+    expect(tracker.pushed).toEqual([]);
+  });
+});
+
+describe("withdrawals", () => {
+  it("retries a failed withdrawal of a forgotten user's filed card", async () => {
+    const waitUntil = vi.fn();
+    const { b, tracker, onError } = await setup({ waitUntil });
+    const { ref } = await filedCard(b);
+    tracker.withdrawError = new Error(`gone ${ref}`);
+    await b.api.forgetUser("alice");
+    await Promise.all(waitUntil.mock.calls.map((c) => c[0]));
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "gone <ref>" }), { where: "withdraw" });
+    expect(await sql(`SELECT attempts, last_error FROM ${S}.withdrawals`, [])).toEqual([{ attempts: 1, last_error: "gone <ref>" }]);
+
+    tracker.withdrawError = undefined;
+    await sync(b);
+    expect(tracker.withdrawn).toEqual([]); // retried at most once an hour
+    await sql(`UPDATE ${S}.withdrawals SET attempted_at = now() - interval '2 hours'`, []);
+    await sync(b);
+    expect(tracker.withdrawn).toEqual([ref]);
+    expect(await sql(`SELECT 1 FROM ${S}.withdrawals`, [])).toEqual([]);
+  });
+});
+
+describe("refs stay on the server", () => {
+  it("never appear in api results, HTTP responses or exports", async () => {
+    const secret = "s".repeat(20);
+    const { b, tracker } = await setup({ syncSecret: secret });
+    const { card, ref } = await filedCard(b);
+    tracker.states.set(ref, { stage: "planned", published: true });
+    await sync(b);
+    await b.api.vote(bob, card.id, true);
+    await sql(`UPDATE ${S}.sync_state SET last_synced_at = now() - interval '2 minutes'`, []);
+    const res = await request(b, "POST", "/sync", { headers: { authorization: `Bearer ${secret}` } });
+    expect(tracker.pushed).toHaveLength(1);
+    const outputs = [
+      await res.text(),
+      await (await request(b, "GET", "/cards?kind=feature", { user: op })).text(),
+      JSON.stringify(await b.api.list(alice, { kind: "feature" })),
+      JSON.stringify(await b.api.list(op, { kind: "feature" })),
+      JSON.stringify(await b.api.exportUser("alice")),
+      JSON.stringify(await b.api.vote({ id: "carol" }, card.id, true)),
+    ];
+    for (const out of outputs) expect(out).not.toContain(ref);
+  });
+});
+
+describe("triggers", () => {
+  it("POST /sync with the right secret runs a tracker sync", async () => {
+    const secret = "s".repeat(20);
+    const { b } = await setup({ syncSecret: secret });
+    await b.api.create(alice, { kind: "feature", title: "Dark mode" });
+    await pastEditWindow();
+    expect((await request(b, "POST", "/sync", { headers: { authorization: `Bearer ${secret}x` } })).status).toBe(401);
+    expect((await request(b, "POST", "/sync", { headers: { authorization: `Basic ${secret}` } })).status).toBe(401);
+    expect((await request(b, "POST", `/sync?secret=${secret}`)).status).toBe(401);
+    const ok = await request(b, "POST", "/sync", { headers: { authorization: `Bearer ${secret}` } });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ ran: true, filed: 1 });
+  });
+
+  it("starts a stale sync after a list through waitUntil, once a minute, without delaying the read", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const waitUntil = vi.fn();
+    const { b, tracker } = await setup({ waitUntil });
+    await b.api.create(alice, { kind: "feature", title: "Dark mode" });
+    await pastEditWindow();
+    const submit = tracker.submit.bind(tracker);
+    tracker.submit = async (card) => {
+      await gate;
+      return submit(card);
+    };
+
+    await b.api.list(alice, { kind: "feature" });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(tracker.submitted).toEqual([]);
+    await b.api.list(alice, { kind: "feature" });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    release();
+    await waitUntil.mock.calls[0]![0];
+    expect(tracker.submitted).toHaveLength(1);
+  });
+
+  it("does not start a sync when the last one is recent", async () => {
+    const waitUntil = vi.fn();
+    const { b, tracker } = await setup({ waitUntil });
+    await b.api.sync();
+    const spy = vi.spyOn(tracker, "statuses");
+    await b.api.list(alice, { kind: "feature" });
+    await waitUntil.mock.calls[0]![0];
+    expect(spy).not.toHaveBeenCalled();
+    expect((await sql(`SELECT last_synced_at > now() - interval '1 minute' AS recent FROM ${S}.sync_state`, []))[0]?.recent).toBe(true);
+  });
+
+  it("sends lazy sync errors to onError, never to the reader", async () => {
+    const waitUntil = vi.fn();
+    const { b, onError } = await setup({ waitUntil });
+    await sql(`DROP TABLE ${S}.sync_state`, []);
+    await expect(b.api.list(alice, { kind: "feature" })).resolves.toBeDefined();
+    await Promise.all(waitUntil.mock.calls.map((c) => c[0]));
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), { where: "sync" });
+  });
+});
