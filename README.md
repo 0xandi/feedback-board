@@ -144,11 +144,23 @@ Throw `TrackerBusyError` from either to make `sync()` stop and continue next run
 
 ## Development
 
+Node 22 or later.
+
 ```sh
 npm install
-npm run check   # typecheck + tests (tests use PGlite, an in-process Postgres)
-npm run build
+npm run check      # typecheck + tests (tests use PGlite, an in-process Postgres)
+npm run check:all  # plus build, zero-deps check and publint
+npm run contract   # regenerate contract/ after changing a public contract
+npx changeset      # describe a change that ships (see .changeset/README.md)
 ```
+
+Tests run on PGlite by default. To run the same tests on a real Postgres, set one variable (each test gets its own schema, dropped afterwards):
+
+```sh
+TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres npm test
+```
+
+Every database test gets its database from `testDb()` in `test/db.ts` and never checks which backend it runs on. CI runs the suite on PGlite (Node 22, 24, 26) and on Postgres 14, 17 and 18.
 
 ## License
 

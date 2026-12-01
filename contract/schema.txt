@@ -1,0 +1,26 @@
+column cards.author_id text not null
+column cards.body text not null default ''::text
+column cards.created_at timestamp with time zone not null default now()
+column cards.fill_ms integer
+column cards.id uuid not null default gen_random_uuid()
+column cards.is_public boolean not null default false
+column cards.kind text not null
+column cards.scope text not null
+column cards.stage text not null default 'received'::text
+column cards.sync_attempts integer not null default 0
+column cards.sync_error text
+column cards.title text not null
+column cards.tracker_ref text
+column cards.updated_at timestamp with time zone not null default now()
+column votes.card_id uuid not null
+column votes.created_at timestamp with time zone not null default now()
+column votes.user_id text not null
+constraint cards.cards_pkey PRIMARY KEY (id)
+constraint votes.votes_card_id_fkey FOREIGN KEY (card_id) REFERENCES <schema>.cards(id) ON DELETE CASCADE
+constraint votes.votes_pkey PRIMARY KEY (card_id, user_id)
+index cards.cards_pkey CREATE UNIQUE INDEX cards_pkey ON <schema>.cards USING btree (id)
+index cards.cards_scope_idx CREATE INDEX cards_scope_idx ON <schema>.cards USING btree (scope, created_at DESC)
+index cards.cards_unsynced_idx CREATE INDEX cards_unsynced_idx ON <schema>.cards USING btree (created_at) WHERE (tracker_ref IS NULL)
+index votes.votes_pkey CREATE UNIQUE INDEX votes_pkey ON <schema>.votes USING btree (card_id, user_id)
+table cards
+table votes

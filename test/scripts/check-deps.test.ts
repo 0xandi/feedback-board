@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+
+// @ts-expect-error plain .mjs pipeline script without types
+import { checkFiles, checkManifest, reactEntryFiles, specifiers } from "../../scripts/check-deps.mjs";
+
+const base = { name: "pkg", version: "0.1.0", devDependencies: { vitest: "3.2.4" } };
+
+describe("check-deps manifest", () => {
+  it("accepts a package with only devDependencies", () => {
+    expect(checkManifest(base)).toEqual([]);
+  });
+
+  it.each([
+    ["dependencies", { dependencies: { lodash: "4" } }],
+    ["optionalDependencies", { optionalDependencies: { fsevents: "2" } }],
+    ["bundleDependencies", { bundleDependencies: ["x"] }],
+    ["bundledDependencies", { bundledDependencies: true }],
+  ])("fails on a non-empty %s", (_field, extra) => {
+    expect(checkManifest({ ...base, ...extra })).toHaveLength(1);
+  });
+
+  it("allows react only as an optional peer", () => {
+    expect(checkManifest({ ...base, peerDependencies: { react: ">=19" }, peerDependenciesMeta: { react: { optional: true } } })).toEqual([]);
+    expect(checkManifest({ ...base, peerDependencies: { react: ">=19" } })).toHaveLength(1);
+    expect(checkManifest({ ...base, peerDependencies: { vue: "3" }, peerDependenciesMeta: { vue: { optional: true } } })).toHaveLength(1);
+  });
+});
+
+describe("check-deps built files", () => {
+  it("finds static, re-export, side-effect and dynamic specifiers", () => {
+    const code = [
+      `import { a,\n  b } from "./a.js";`,
+      `import "./side.js";`,
+      `export * from "../b.js";`,
+      `export { c } from "left-pad";`,
+      `const m = await import("node:fs");`,
+    ].join("\n");
+    expect(specifiers(code).sort()).toEqual(["../b.js", "./a.js", "./side.js", "left-pad", "node:fs"]);
+  });
+
+  it("allows relative imports and react in the React entry only", () => {
+    const pkg = { exports: { "./react": { types: "./dist/react.d.ts", import: "./dist/react.js" } } };
+    const react = reactEntryFiles(pkg);
+    expect(react).toEqual(["dist/react.js"]);
+    expect(checkFiles({ "dist/react.js": `import { useState } from "react";\nimport "./client.js";` }, react)).toEqual([]);
+    expect(checkFiles({ "dist/element.js": `import { useState } from "react";` }, react)).toEqual(['dist/element.js imports "react"']);
+    expect(checkFiles({ "dist/index.js": `import fs from "node:fs";` }, react)).toEqual(['dist/index.js imports "node:fs"']);
+  });
+});
