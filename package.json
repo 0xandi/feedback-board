@@ -13,6 +13,10 @@
       "types": "./dist/trackers/exponential.d.ts",
       "import": "./dist/trackers/exponential.js"
     },
+    "./github": {
+      "types": "./dist/trackers/github.d.ts",
+      "import": "./dist/trackers/github.js"
+    },
     "./element": {
       "types": "./dist/element.d.ts",
       "import": "./dist/element.js"

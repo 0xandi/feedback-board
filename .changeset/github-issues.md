@@ -1,0 +1,5 @@
+---
+"feedback-board": minor
+---
+
+GitHub Issues adapter, `feedback-board/github`: `githubIssues({ owner, repo, token })` files cards as issues in a private repo (a public, missing or read-only repo fails the startup check; missing labels are created) with the user-input notice, trailer, a hidden card marker and a `feedback:feature` or `feedback:bug` label. Stages come from labels (`planned`, `in progress`, any other team label is reviewing) and the close reason (completed is done, not planned and duplicate are closed; a duplicate of an issue in the same repo links to its card), read for 50 issues per GraphQL query. The `public` label publishes the card with the issue's current title and body. Votes go into one bot comment per issue, edited in place (`weightCapability: "comment"`). Withdraw deletes the issue when allowed, else closes it as not planned and redacts title and body. 429 and 403 rate limits throw `TrackerBusyError`. New `parseTrackerBody`, the inverse of `formatCardForTracker`.

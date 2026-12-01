@@ -284,6 +284,8 @@ export interface OutgoingCard {
     title: string;
 }
 
+export function parseTrackerBody(body: string): string;
+
 export interface RssOptions {
     fetch?: typeof fetch;
     maxBytes?: number;

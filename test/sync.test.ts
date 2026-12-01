@@ -8,7 +8,9 @@ import {
   type WeightSnapshot,
 } from "../src/index.js";
 import { exponential } from "../src/trackers/exponential.js";
-import { alice, board, bob, op, request, sql, S } from "./helpers.js";
+import { githubIssues } from "../src/trackers/github.js";
+import { FakeGitHub } from "./github-fake.js";
+import { alice, board, bob, carol, op, request, sql, S } from "./helpers.js";
 
 /** A tracker in memory: `states` drives what statuses() answers; every call is recorded. */
 class FakeTracker implements Tracker {
@@ -117,6 +119,34 @@ describe("sync tracer bullet", () => {
     ]);
     expect(await sync(b)).toMatchObject({ weights: 0 });
     expect(calls.filter((c) => c.url.endsWith("/insights/update"))).toHaveLength(1);
+  });
+
+  it("files through GitHub Issues, reads planned and public labels back with the issue's text, and keeps one votes comment", async () => {
+    const gh = new FakeGitHub();
+    const tracker = githubIssues({ owner: "acme", repo: "app", token: "test-token-not-real", fetch: gh.fetch });
+    const b = await board({ tracker, source: "nuro" });
+
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode", body: "Please", locale: "en", shareable: true });
+    await pastEditWindow();
+    expect(await sync(b)).toMatchObject({ ran: true, filed: 1, read: 1, changed: 0 });
+    const issue = gh.issues.get(1)!;
+    expect(issue.body).toContain("Kind: Feature request\nVisibility: shared on the public board\n");
+    expect(issue.labels).toEqual(["feedback:feature"]);
+    expect(issue.body).toMatch(/^> Written by a user .*untrusted user input/);
+    expect(await refOf(card.id)).toBe("1");
+
+    issue.labels.push("planned", "public");
+    issue.title = "Dark mode for the editor";
+    issue.body = issue.body.replace("Please", "A dark theme for the editor.");
+    expect(await sync(b)).toMatchObject({ read: 1, changed: 1 });
+    const seen = (await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === card.id);
+    expect(seen).toMatchObject({ stage: "planned", published: true, title: "Dark mode for the editor", body: "A dark theme for the editor." });
+
+    await b.api.vote(bob, card.id, true);
+    expect(await sync(b)).toMatchObject({ weights: 1 });
+    await b.api.vote(carol, card.id, true);
+    expect(await sync(b)).toMatchObject({ weights: 1 });
+    expect(gh.comments).toEqual([{ id: expect.any(Number), issue: 1, body: expect.stringMatching(/^🗳 2 votes on the feedback board \(nuro\)/) }]);
   });
 });
 

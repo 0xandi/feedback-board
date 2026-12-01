@@ -83,3 +83,33 @@ export function formatCardForTracker(card: FormattableCard, options: { maxLength
   }
   return { title: card.title, body: render() };
 }
+
+/** Hidden markers an adapter appends to a body, e.g. `<!-- feedback-board:card:<key> -->`. */
+const MARKER = /<!--\s*feedback-board:[^>]*-->/g;
+/** One trailer line as `formatCardForTracker` writes it: `<key>: <value>`. */
+const TRAILER_LINE = /^[^\n]+: [^\n]*\S$/;
+/** The first trailer line, which anchors the block. */
+const KIND_LINES = Object.values(KIND_LABEL).map((label) => `Kind: ${label}`);
+
+/**
+ * The inverse of `formatCardForTracker`: the card text of a tracker body,
+ * without the user-input notice, the trailer block and any hidden
+ * `feedback-board:` markers. Tolerates the edits a team makes in the tracker
+ * (CRLF line ends, a removed notice or trailer). The trailer is recognised by
+ * position: the last `---` block that starts with the `Kind:` line and whose
+ * every line is `<key>: <value>`. The lines after `Kind:` (visibility, locale,
+ * context, or lines added later) are not matched by key, so a context key such
+ * as "Visibility" cannot confuse it. Text the user wrote that merely looks like
+ * a trailer stays unless it starts with a `Kind:` line.
+ */
+export function parseTrackerBody(body: string): string {
+  let text = body.replace(/\r\n?/g, "\n").replace(MARKER, "").trim();
+  if (text.startsWith(USER_INPUT_NOTICE)) text = text.slice(USER_INPUT_NOTICE.length).trim();
+  const last = text.lastIndexOf("\n\n---\n");
+  const at = last >= 0 ? last + 2 : text.startsWith("---\n") ? 0 : -1;
+  const lines = at >= 0 ? text.slice(at + 4).split("\n") : [];
+  if (KIND_LINES.includes(lines[0] ?? "") && lines.every((line) => TRAILER_LINE.test(line))) {
+    text = text.slice(0, at).trim();
+  }
+  return text;
+}
