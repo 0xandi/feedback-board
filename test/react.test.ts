@@ -107,7 +107,10 @@ describe("react: server rendering (tracer bullet)", () => {
       await vi.waitFor(() => expect(requests).toEqual([`POST /api/feedback/cards/${c.id}/vote`]));
       await flush();
     });
-    expect((await b.api.list(bob, { kind: "feature" })).cards[0]).toMatchObject({ votedByMe: true, voters: 1 });
+    // On real Postgres the handler may still be writing after flush(): wait for the stored vote.
+    await vi.waitFor(async () =>
+      expect((await b.api.list(bob, { kind: "feature" })).cards[0]).toMatchObject({ votedByMe: true, voters: 1 }),
+    );
     expect(button.textContent).toBe("1");
   });
 
