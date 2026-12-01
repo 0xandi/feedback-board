@@ -55,7 +55,7 @@ describe("updates tracer bullet", () => {
     const body = await res.json();
     expect(body).toEqual({
       unread: 1,
-      updates: [{ cardId: card.id, kind: "feature", title: "Dark mode", from: "received", to: "planned", at: expect.any(String) }],
+      updates: [{ type: "stage", cardId: card.id, kind: "feature", title: "Dark mode", from: "received", to: "planned", at: expect.any(String) }],
     });
     expect(Number.isNaN(Date.parse(body.updates[0].at))).toBe(false);
 
@@ -246,19 +246,21 @@ describe("visibility", () => {
 });
 
 describe("operator stage changes", () => {
-  it("reach followers but not the operator who made them, duplicates included", async () => {
+  it("reach followers but not the operator who made them, merged cards included", async () => {
     const b = await board();
     const card = await published(b, alice, "Original");
     const dup = await published(b, carol, "Same thing");
     await b.api.vote(op, card.id, true);
     await b.api.vote(bob, dup.id, true);
-    await b.api.markDuplicate(op, dup.id, card.id);
+    await b.api.merge(op, dup.id, card.id);
+    await b.api.markSeen(bob);
+    await b.api.markSeen(carol);
 
     await stage(b, card.id, "planned");
     expect(await unread(b, op)).toBe(0);
-    expect((await b.api.updates(alice)).updates).toMatchObject([{ cardId: card.id, to: "planned" }]);
+    expect((await b.api.updates(alice)).updates).toMatchObject([{ type: "stage", cardId: card.id, to: "planned" }]);
     for (const user of [bob, carol]) {
-      expect((await b.api.updates(user)).updates).toMatchObject([{ cardId: dup.id, from: "received", to: "planned" }]);
+      expect((await b.api.updates(user)).updates).toMatchObject([{ type: "stage", cardId: dup.id, from: "received", to: "planned" }]);
     }
   });
 
@@ -294,7 +296,7 @@ describe("onUpdate", () => {
     expect(calls).toEqual([
       [
         {
-          cardId: card.id, kind: "feature", title: "Hooked card", from: "in_progress", to: "planned",
+          type: "stage", cardId: card.id, kind: "feature", title: "Hooked card", from: "in_progress", to: "planned",
           at: expect.any(String), eventId: expect.any(String), space: "default",
         },
         ["alice", "bob"],

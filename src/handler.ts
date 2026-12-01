@@ -71,10 +71,8 @@ export function routes(api: BoardApi, options: { changelog?: boolean } = {}): Ro
     { path: ["cards", ":id", "hide"], methods: { POST: { call: ({ user, id, body }) => api.hide(user, id, body.on as boolean | undefined) } } },
     { path: ["cards", ":id", "publish"], methods: { POST: { call: ({ user, id, body }) => api.publish(user, id, body) } } },
     { path: ["cards", ":id", "stage"], methods: { POST: { call: ({ user, id, body }) => api.setStage(user, id, body.stage as Stage) } } },
-    {
-      path: ["cards", ":id", "duplicate"],
-      methods: { POST: { call: ({ user, id, body }) => api.markDuplicate(user, id, body.of as string | null) } },
-    },
+    { path: ["cards", ":id", "merge"], methods: { POST: { call: ({ user, id, body }) => api.merge(user, id, body.into as string) } } },
+    { path: ["cards", ":id", "unmerge"], methods: { POST: { call: ({ user, id }) => api.unmerge(user, id) } } },
     { path: ["updates"], methods: { GET: { call: ({ user, url }) => api.updates(user, { limit: limitOf(url) }) } } },
     {
       path: ["updates", "seen"],

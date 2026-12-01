@@ -8,10 +8,12 @@ export type BoardErrorCode =
   | "rate";
 
 export interface BoardErrorDetail {
-  field?: "kind" | "title" | "body" | "context" | "stage" | "of" | "on" | "space" | "user" | "q" | "row" | "limit" | "cardIds" | "shareable";
+  field?: "kind" | "title" | "body" | "context" | "stage" | "into" | "on" | "space" | "user" | "q" | "row" | "limit" | "cardIds" | "shareable";
   max?: number;
   limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute" | "operatorKeyRequestsPerMinute" | "similarPerMinute";
   retryAfter?: number;
+  /** A vote on a merged card: the card to vote on instead. */
+  mergedInto?: string;
 }
 
 /** A rejected request. `code` is stable; `message` is English and safe to show. */

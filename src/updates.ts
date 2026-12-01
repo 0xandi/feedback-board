@@ -1,7 +1,10 @@
 /**
  * Follows, card events and updates (FB-0012). Every stage change is recorded
- * as a card event; which stages count as updates (`updateStages`) is applied
- * when reading and when calling `onUpdate`, so changing it needs no migration.
+ * as a card event, and so is every merge and unmerge (FB-0014); which stages
+ * count as updates (`updateStages`) is applied to stage events when reading
+ * and when calling `onUpdate`, so changing it needs no migration. Followers of
+ * a card merged into another one also follow that card: joined through
+ * `merged_into` at read time, so unmerging needs no cleanup.
  * Every SQL helper takes the query function `q`: the host `sql` or a
  * transaction handle. Card visibility is storage's predicate, never redone here.
  */
@@ -15,13 +18,28 @@ export const PRUNE_PER_RUN = 1000;
 export const UPDATES_MAX = 50;
 export const SEEN_IDS_MAX = 100;
 
+export type CardEventType = "stage" | "merged" | "unmerged";
+
 export interface CardEvent {
   id: string;
+  type: CardEventType;
   cardId: string;
   from: Stage;
   to: Stage;
+  /** Merge events: the receiving card. */
+  mergedInto: string | null;
   at: string;
 }
+
+const eventOf = (row: Record<string, unknown>): CardEvent => ({
+  id: String(row.id),
+  type: row.type as CardEventType,
+  cardId: String(row.card_id),
+  from: row.from_stage as Stage,
+  to: row.to_stage as Stage,
+  mergedInto: row.merged_into == null ? null : String(row.merged_into),
+  at: new Date(row.at as string).toISOString(),
+});
 
 export function follow(q: Sql, s: string, cardId: string, userId: string) {
   return q(
@@ -53,18 +71,28 @@ export async function recordStageChange(q: Sql, s: string, cardId: string, to: S
        RETURNING old.stage AS from_stage)
      INSERT INTO ${s}.card_events (card_id, from_stage, to_stage)
      SELECT $1::uuid, from_stage, $2 FROM upd
-     RETURNING id, card_id, from_stage, to_stage, at`,
+     RETURNING id, type, card_id, from_stage, to_stage, merged_into, at`,
     [cardId, to],
   );
-  const row = rows[0];
-  if (!row) return null;
-  return {
-    id: String(row.id),
-    cardId: String(row.card_id),
-    from: row.from_stage as Stage,
-    to: row.to_stage as Stage,
-    at: new Date(row.at as string).toISOString(),
-  };
+  return rows[0] ? eventOf(rows[0]) : null;
+}
+
+/** Records that `cardId` was merged into (or out of) `target`, showing `from` before and `to` after. */
+export async function recordMergeEvent(
+  q: Sql,
+  s: string,
+  cardId: string,
+  type: "merged" | "unmerged",
+  target: string,
+  from: Stage,
+  to: Stage,
+): Promise<CardEvent> {
+  const [row] = await q(
+    `INSERT INTO ${s}.card_events (card_id, type, merged_into, from_stage, to_stage) VALUES ($1::uuid, $2, $3::uuid, $4, $5)
+     RETURNING id, type, card_id, from_stage, to_stage, merged_into, at`,
+    [cardId, type, target, from, to],
+  );
+  return eventOf(row!);
 }
 
 /** Deletes every follow of a user (forgetUser). Returns how many. */
@@ -89,10 +117,15 @@ export async function followsOf(q: Sql, s: string, userId: string) {
   }));
 }
 
-/** The update condition on event `e` of follow `f`. */
+/**
+ * The update condition on event `e` for follow `f` of card `c`: the card's own
+ * merge events, and stage events in `stages` of the card it shows the stage
+ * of (the receiving card while merged, else itself).
+ */
 function unseenSql(p: Params, stages: readonly Stage[]): string {
-  return `e.card_id = f.card_id AND e.at > f.seen_at AND e.to_stage = ANY(${p.add(stages)}::text[])
-    AND e.at > now() - interval '${RETENTION}'`;
+  return `e.at > f.seen_at AND e.at > now() - interval '${RETENTION}'
+    AND ((e.card_id = c.id AND e.type <> 'stage')
+      OR (e.type = 'stage' AND e.card_id = coalesce(c.merged_into, c.id) AND e.to_stage = ANY(${p.add(stages)}::text[])))`;
 }
 
 /**
@@ -108,26 +141,35 @@ export async function readUpdates(q: Sql, s: string, v: Viewer, stages: readonly
     const [row] = await q(
       `SELECT count(*)::int AS n FROM ${s}.follows f JOIN ${s}.cards c ON c.id = f.card_id
        WHERE f.user_id = ${user} AND ${visible}
-         AND EXISTS (SELECT 1 FROM ${s}.card_events e WHERE ${unseenSql(p, stages)})`,
+         AND EXISTS (SELECT 1 FROM ${s}.card_events e
+                     WHERE (e.card_id = c.id OR e.card_id = c.merged_into) AND ${unseenSql(p, stages)})`,
       p.values,
     );
     return { unread: Number(row?.n ?? 0), updates: [] };
   }
   const rows = await q(
     `WITH u AS (
-       SELECT DISTINCT ON (c.id) c.id, c.kind, c.title, e.id AS event_id, e.from_stage, e.to_stage, e.at
-       FROM ${s}.follows f JOIN ${s}.cards c ON c.id = f.card_id JOIN ${s}.card_events e ON e.card_id = f.card_id
+       SELECT DISTINCT ON (c.id) c.id, c.kind, c.title, e.id AS event_id, e.type, e.from_stage, e.to_stage,
+         e.merged_into, e.at
+       FROM ${s}.follows f JOIN ${s}.cards c ON c.id = f.card_id
+         JOIN ${s}.card_events e ON e.card_id = c.id OR e.card_id = c.merged_into
        WHERE f.user_id = ${user} AND ${visible} AND ${unseenSql(p, stages)}
        ORDER BY c.id, e.at DESC, e.id DESC)
-     SELECT *, count(*) OVER ()::int AS unread FROM u ORDER BY at DESC, event_id DESC LIMIT ${p.add(limit)}`,
+     SELECT u.*, m.title AS merged_title, count(*) OVER ()::int AS unread
+     FROM u LEFT JOIN ${s}.cards m ON m.id = u.merged_into
+     ORDER BY u.at DESC, u.event_id DESC LIMIT ${p.add(limit)}`,
     p.values,
   );
   const updates: Update[] = rows.map((r) => ({
+    type: r.type as Update["type"],
     cardId: String(r.id),
     kind: r.kind as Update["kind"],
     title: String(r.title),
     from: r.from_stage as Stage,
     to: r.to_stage as Stage,
+    ...(r.type !== "stage" && r.merged_title != null
+      ? { mergedInto: { id: String(r.merged_into), title: String(r.merged_title) } }
+      : {}),
     at: new Date(r.at as string).toISOString(),
   }));
   return { unread: Number(rows[0]?.unread ?? 0), updates };
@@ -157,10 +199,13 @@ export async function pruneEvents(q: Sql, s: string): Promise<number> {
 
 /**
  * Calls `onUpdate` for committed card events, sequentially in one background
- * promise handed to `waitUntil`, never awaited by the caller. An event counts
- * when its stage is in the card space's `updateStages`, the card is not hidden
- * and at least one follower who followed before the change can see the card.
- * `exclude` is the operator who made the change.
+ * promise handed to `waitUntil`, never awaited by the caller. A stage event
+ * counts when its stage is in the card space's `updateStages` and the card is
+ * not merged (a merged card shows another card's stage); its followers are
+ * the card's and those of the cards merged into it. A merge event always
+ * counts and goes to the merged card's own followers. Either way the card is
+ * not hidden and at least one follower who followed before the event can see
+ * the card they follow. `exclude` is the operator who made the change.
  */
 export function createNotifier(config: ResolvedConfig, sql: Sql, s: string) {
   const hook = config.raw.onUpdate;
@@ -174,25 +219,35 @@ export function createNotifier(config: ResolvedConfig, sql: Sql, s: string) {
   }
 
   async function prepare(event: CardEvent, exclude: string | null): Promise<[UpdatedCard, string[]] | null> {
-    const [card] = await sql(`SELECT space, kind, title, hidden_at IS NOT NULL AS hidden FROM ${s}.cards WHERE id = $1::uuid`, [event.cardId]);
+    const [card] = await sql(
+      `SELECT c.space, c.kind, c.title, c.hidden_at IS NOT NULL AS hidden, c.merged_into IS NOT NULL AS merged, m.title AS merged_title
+       FROM ${s}.cards c LEFT JOIN ${s}.cards m ON m.id = $2::uuid WHERE c.id = $1::uuid`,
+      [event.cardId, event.mergedInto],
+    );
     if (!card || card.hidden) return null;
     const space = String(card.space);
     const sc = await configFor(config, space);
-    if (!sc.updateStages.includes(event.to)) return null;
+    const stage = event.type === "stage";
+    if (stage && (card.merged || !sc.updateStages.includes(event.to))) return null;
     const p = new Params();
     const viewer: Viewer = { userId: "", space, operator: false, visibility: sc.visibility };
+    const id = p.add(event.cardId);
     const rows = await sql(
       `SELECT f.user_id FROM ${s}.follows f JOIN ${s}.cards c ON c.id = f.card_id
-       WHERE f.card_id = ${p.add(event.cardId)}::uuid
+       WHERE (c.id = ${id}::uuid${stage ? ` OR c.merged_into = ${id}::uuid` : ""})
          AND f.created_at <= (SELECT at FROM ${s}.card_events WHERE id = ${p.add(event.id)}::bigint)
          AND f.user_id IS DISTINCT FROM ${p.add(exclude)}::text AND ${visibleSql(p, viewer, "f.user_id")}
-       ORDER BY f.created_at, f.user_id`,
+       GROUP BY f.user_id ORDER BY min(f.created_at), f.user_id`,
       p.values,
     );
     if (rows.length === 0) return null;
     const updated: UpdatedCard = {
-      cardId: event.cardId, kind: card.kind as UpdatedCard["kind"], title: String(card.title),
-      from: event.from, to: event.to, at: event.at, eventId: event.id, space,
+      type: event.type, cardId: event.cardId, kind: card.kind as UpdatedCard["kind"], title: String(card.title),
+      from: event.from, to: event.to,
+      ...(!stage && event.mergedInto && card.merged_title != null
+        ? { mergedInto: { id: event.mergedInto, title: String(card.merged_title) } }
+        : {}),
+      at: event.at, eventId: event.id, space,
     };
     return [updated, rows.map((r) => String(r.user_id))];
   }

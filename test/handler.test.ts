@@ -29,8 +29,10 @@ describe("handler", () => {
     expect(await listed.json()).toEqual(viaApi);
 
     const other = await published(b, alice, "Other card");
-    const dup = await request(b, "POST", `/cards/${other.id}/duplicate`, { user: op, body: { of: card.id } });
-    expect((await dup.json()).card).toMatchObject({ duplicateOf: card.id, stage: "planned" });
+    const merged = await request(b, "POST", `/cards/${other.id}/merge`, { user: op, body: { into: card.id } });
+    expect((await merged.json()).card).toMatchObject({ mergedInto: { id: card.id, title: "Route card 2", stage: "planned" }, stage: "planned" });
+    const unmerged = await request(b, "POST", `/cards/${other.id}/unmerge`, { user: op, body: {} });
+    expect((await unmerged.json()).card).toMatchObject({ mergedInto: null, stage: "received" });
 
     const { card: fresh } = await b.api.create(alice, { kind: "bug", title: "Delete me" });
     const deleted = await request(b, "DELETE", `/cards/${fresh.id}`, { user: alice });

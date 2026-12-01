@@ -107,10 +107,10 @@ async function manualBoard(db: Driver, schema: string) {
   await api.vote(carol, card.id, true);
 
   await api.setStage(op, card.id, "planned");
-  await api.markDuplicate(op, other.id, card.id);
-  expect((await api.list(op, { kind: "feature" })).cards.find((c) => c.id === other.id)?.duplicateOf).toBe(card.id);
+  await api.merge(op, other.id, card.id);
+  expect((await api.list(op, { kind: "feature" })).cards.find((c) => c.id === other.id)?.mergedInto?.id).toBe(card.id);
   await api.setStage(op, card.id, "in_progress");
-  await api.markDuplicate(op, other.id, null);
+  await api.unmerge(op, other.id);
   await settled();
   expect(notified.map((n) => n.to)).toContain("planned");
 
@@ -185,7 +185,7 @@ async function trackedBoard(db: Driver, schema: string) {
 
   const listed = (await api.list(carol, { kind: "feature" })).cards;
   expect(listed.find((c) => c.id === card.id)).toMatchObject({ title: "Export cards to CSV", stage: "planned" });
-  expect(listed.find((c) => c.id === twin.id)?.duplicateOf).toBe(card.id);
+  expect(listed.find((c) => c.id === twin.id)?.mergedInto?.id).toBe(card.id);
   expect(await api.updates(alice)).toMatchObject({ unread: 1 });
 
   expect((await api.forgetUser("carol")).cardsDeleted).toBe(1);

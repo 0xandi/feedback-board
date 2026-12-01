@@ -417,7 +417,7 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
           x.stage === "reviewing" && c!.stageName(kind, "reviewing"),
           s.info?.operator && !x.published && m(u.card.unpublished),
           x.hidden && m(u.card.hidden),
-          x.duplicateOf && m(u.card.duplicate, { title: c!.getCard(x.duplicateOf)?.title }),
+          x.mergedInto && m(u.card.duplicate, { title: x.mergedInto.title }),
           upd && m(u.card.updated, { stage: c!.stageName(kind, upd.to) }),
         ].filter((t): t is string => !!t);
         if (tagTexts.join("\n") !== tagKey) {

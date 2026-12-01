@@ -524,7 +524,7 @@ describe("operator mode", () => {
 
   it("publishes, sets the stage, marks duplicates and hides without a tracker, with context for the team", async () => {
     const b = await board();
-    const { card: target } = await b.api.create(bob, { kind: "feature", title: "Canonical" });
+    const target = await published(b, bob, "Canonical");
     const { card: x } = await b.api.create(alice, { kind: "feature", title: "Copy", context: { page: "/settings" } });
     const el = mountEl(clientFor(b, op));
     await vi.waitFor(() => expect(article(el, "Copy")).not.toBeNull());
@@ -552,7 +552,7 @@ describe("operator mode", () => {
     dup!.value = target.id;
     dup!.dispatchEvent(new Event("change"));
     await vi.waitFor(() => expect(log.length).toBe(3));
-    expect(log[2]!.detail).toMatchObject({ action: "duplicate", card: { duplicateOf: target.id } });
+    expect(log[2]!.detail).toMatchObject({ action: "duplicate", card: { mergedInto: { id: target.id, title: "Canonical" } } });
     await vi.waitFor(() => expect(art().textContent).toContain("Duplicate of Canonical"));
 
     button(art(), "Hide")!.click();

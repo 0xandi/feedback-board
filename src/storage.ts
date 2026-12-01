@@ -9,7 +9,7 @@
  * numerics are read with Number(String(v)); timestamps with new Date(v).
  * No statement returns a void column (Prisma cannot read one).
  */
-import { followsOf, forgetFollows, follow } from "./updates.js";
+import { followsOf, forgetFollows, follow, recordMergeEvent, type CardEvent } from "./updates.js";
 import type {
   Card,
   CardContext,
@@ -34,6 +34,8 @@ export interface Viewer {
 export interface CardRow {
   card: Card;
   authorId: string | null;
+  /** Written by the team (FB-0014): no author, always shareable. */
+  byTeam: boolean;
   space: string;
   hidden: boolean;
   filed: boolean;
@@ -41,6 +43,29 @@ export interface CardRow {
   /** Sync is sending the card to the tracker right now (its filing marker is within the lease). */
   filing: boolean;
 }
+
+/** A card as `lockCards` returns it. */
+export interface LockedCard {
+  kind: CardKind;
+  stage: Stage;
+  mergedInto: string | null;
+  mergedBy: "team" | "tracker" | null;
+  byTeam: boolean;
+  shareable: boolean;
+  published: boolean;
+  hidden: boolean;
+}
+
+const lockedOf = (r: Record<string, unknown>): LockedCard => ({
+  kind: r.kind as CardKind,
+  stage: r.stage as Stage,
+  mergedInto: r.merged_into == null ? null : String(r.merged_into),
+  mergedBy: r.merged_by == null ? null : (r.merged_by as "team" | "tracker"),
+  byTeam: Boolean(r.by_team),
+  shareable: Boolean(r.shareable),
+  published: Boolean(r.published),
+  hidden: Boolean(r.hidden),
+});
 
 export const RECENT_DAYS = 90;
 /** How long a filing marker holds; an older one belongs to a run that died. */
@@ -85,13 +110,18 @@ function recentSql(p: Params, v: Viewer): string {
     OR c.stage NOT IN ('done','closed') OR c.stage_changed_at >= now() - interval '${RECENT_DAYS} days')`;
 }
 
+/** Card columns of `c`, with the card it was merged into (`m`, joined by `FROM_CARDS`). */
 function columns(s: string, p: Params, userId: string): string {
   const user = p.add(userId);
-  return `c.id, c.space, c.author_id, c.kind, c.title, c.body, c.locale, c.context, c.stage,
+  return `c.id, c.space, c.author_id, c.by_team, c.kind, c.title, c.body, c.locale, c.context, c.stage,
     c.stage_changed_at, c.published_at IS NOT NULL AS published, c.hidden_at IS NOT NULL AS hidden,
-    c.tracker_ref, coalesce(c.filing_since >= now() - interval '${FILING_LEASE}', false) AS filing, c.duplicate_of, c.shareable, c.vote_count, c.weight, c.created_at, c.updated_at,
+    c.tracker_ref, coalesce(c.filing_since >= now() - interval '${FILING_LEASE}', false) AS filing, c.merged_into, m.title AS merged_title, m.stage AS merged_stage,
+    m.stage_changed_at AS merged_stage_changed_at, c.shareable, c.vote_count, c.weight, c.created_at, c.updated_at,
     EXISTS (SELECT 1 FROM ${s}.votes v WHERE v.card_id = c.id AND v.user_id = ${user}) AS voted`;
 }
+
+/** Cards `c` and the card each was merged into, `m` (published by invariant, FB-0014). */
+const fromCards = (s: string) => `${s}.cards c LEFT JOIN ${s}.cards m ON m.id = c.merged_into`;
 
 function toRow(r: Record<string, unknown>, userId: string, operator: boolean): CardRow {
   const authorId = r.author_id == null ? null : String(r.author_id);
@@ -100,37 +130,44 @@ function toRow(r: Record<string, unknown>, userId: string, operator: boolean): C
   const hidden = Boolean(r.hidden);
   const trackerRef = r.tracker_ref == null ? null : String(r.tracker_ref);
   const filing = Boolean(r.filing);
-  const stage = r.stage as Stage;
+  const byTeam = Boolean(r.by_team);
+  const ownStage = r.stage as Stage;
+  const merged = r.merged_into != null && r.merged_title != null;
   const card: Card = {
     id: String(r.id),
     kind: r.kind as CardKind,
     title: String(r.title),
     body: String(r.body),
     locale: r.locale == null ? null : String(r.locale),
-    stage,
-    stageChangedAt: iso(r.stage_changed_at),
+    stage: merged ? (r.merged_stage as Stage) : ownStage,
+    stageChangedAt: iso(merged ? r.merged_stage_changed_at : r.stage_changed_at),
     published,
-    duplicateOf: r.duplicate_of == null ? null : String(r.duplicate_of),
+    mergedInto: merged
+      ? { id: String(r.merged_into), title: String(r.merged_title), stage: r.merged_stage as Stage }
+      : null,
+    author: byTeam ? "team" : "user",
     voters: num(r.vote_count),
     weight: num(r.weight),
     votedByMe: Boolean(r.voted),
     mine,
-    editable: mine && stage === "received" && !published && !hidden && trackerRef === null && !filing,
+    editable: (mine && ownStage === "received" && !published && !hidden && trackerRef === null && !filing) || (operator && byTeam),
     createdAt: iso(r.created_at),
     updatedAt: iso(r.updated_at),
   };
   if (mine || operator) card.shareable = Boolean(r.shareable);
   if (operator) {
+    card.ownStage = ownStage;
     card.context = r.context == null ? null : (json(r.context) as CardContext);
     card.hidden = hidden;
     card.filed = trackerRef !== null;
   }
-  return { card, authorId, space: String(r.space), hidden, filed: trackerRef !== null, trackerRef, filing };
+  return { card, authorId, byTeam, space: String(r.space), hidden, filed: trackerRef !== null, trackerRef, filing };
 }
 
 export interface NewCardRow {
   space: string;
-  authorId: string;
+  /** Null for a card written by the team. */
+  authorId: string | null;
   kind: CardKind;
   title: string;
   body: string;
@@ -144,6 +181,8 @@ export interface NewCardRow {
   file?: boolean;
   /** From `importCards`: never counts toward `openCardsPerUser`. Default false. */
   imported?: boolean;
+  /** FB-0014: written by the team, published at once, no author follow. */
+  byTeam?: boolean;
 }
 
 export function createStorage(options: { sql: Sql; transaction: Transaction; schema: string }) {
@@ -153,9 +192,83 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
   async function select(q: Sql, v: Viewer, where: (p: Params) => string, tail = ""): Promise<CardRow[]> {
     const p = new Params();
     const cols = columns(s, p, v.userId);
-    const text = `SELECT ${cols} FROM ${s}.cards c WHERE ${visibleSql(p, v)} AND ${where(p)} ${tail}`;
+    const text = `SELECT ${cols} FROM ${fromCards(s)} WHERE ${visibleSql(p, v)} AND ${where(p)} ${tail}`;
     const rows = await q(text, p.values);
     return rows.map((r) => toRow(r, v.userId, v.operator));
+  }
+
+  /**
+   * Sets vote_count and weight of a card from the distinct people among its
+   * voters, the voters of the cards merged into it and their authors (not
+   * hidden ones), leaving out its own author (FB-0014). Weight: per person the
+   * highest factor of their votes, 1 for an author. Locks the card first, so
+   * the count statement sees every vote committed before it. `touch` marks
+   * the snapshot changed even when the numbers are the same (merge, unmerge).
+   */
+  async function recount(q: Sql, targetId: string, touch = false) {
+    await q(`SELECT 1 FROM ${s}.cards WHERE id = $1::uuid FOR UPDATE`, [targetId]);
+    await q(
+      `WITH p AS (
+         SELECT user_id AS person, factor FROM ${s}.votes WHERE card_id = $1::uuid
+         UNION ALL SELECT v.user_id, v.factor FROM ${s}.votes v JOIN ${s}.cards c ON c.id = v.card_id
+           WHERE c.merged_into = $1::uuid AND c.hidden_at IS NULL
+         UNION ALL SELECT c.author_id, 1 FROM ${s}.cards c
+           WHERE c.merged_into = $1::uuid AND c.hidden_at IS NULL AND c.author_id IS NOT NULL),
+       d AS (SELECT person, max(factor) AS f FROM p
+             WHERE person IS DISTINCT FROM (SELECT author_id FROM ${s}.cards WHERE id = $1::uuid) GROUP BY person),
+       t AS (SELECT count(*)::int AS n, coalesce(sum(f), 0) AS w FROM d)
+       UPDATE ${s}.cards c SET vote_count = t.n, weight = t.w,
+         weight_changed_at = CASE WHEN $2::boolean OR c.vote_count <> t.n OR c.weight <> t.w THEN now() ELSE c.weight_changed_at END
+       FROM t WHERE c.id = $1::uuid`,
+      [targetId, touch],
+    );
+  }
+
+  /** Stage a card shows, read under the caller's locks: the receiving card's while merged. */
+  async function shownStage(q: Sql, id: string): Promise<Stage | null> {
+    const [row] = await q(
+      `SELECT coalesce(m.stage, c.stage) AS stage FROM ${fromCards(s)} WHERE c.id = $1::uuid`,
+      [id],
+    );
+    return row ? (row.stage as Stage) : null;
+  }
+
+  /**
+   * Merges `cardId` into `target` (checked by the caller), or moves it there
+   * from another card: one transaction, one merged event. Recounts the old and
+   * the new receiving card and marks both cards' snapshots changed, so a
+   * tracker gets the distinct count and 0. Null when it was merged there already.
+   */
+  async function mergeInto(q: Sql, cardId: string, target: string, by: "team" | "tracker"): Promise<CardEvent | null> {
+    const [row] = await q(`SELECT merged_into FROM ${s}.cards WHERE id = $1::uuid FOR UPDATE`, [cardId]);
+    if (!row) return null;
+    const old = row.merged_into == null ? null : String(row.merged_into);
+    if (old === target) {
+      await q(`UPDATE ${s}.cards SET merged_by = $2 WHERE id = $1::uuid`, [cardId, by]);
+      return null;
+    }
+    const from = (await shownStage(q, cardId))!;
+    await q(
+      `UPDATE ${s}.cards SET merged_into = $2::uuid, merged_by = $3, weight_changed_at = now(), updated_at = now() WHERE id = $1::uuid`,
+      [cardId, target, by],
+    );
+    if (old) await recount(q, old, true);
+    await recount(q, target, true);
+    return recordMergeEvent(q, s, cardId, "merged", target, from, (await shownStage(q, cardId))!);
+  }
+
+  /** Undoes a merge; the card shows its own stage again. Null when it was not merged. */
+  async function unmerge(q: Sql, cardId: string): Promise<CardEvent | null> {
+    const [row] = await q(`SELECT merged_into FROM ${s}.cards WHERE id = $1::uuid FOR UPDATE`, [cardId]);
+    if (row?.merged_into == null) return null;
+    const old = String(row.merged_into);
+    const from = (await shownStage(q, cardId))!;
+    await q(
+      `UPDATE ${s}.cards SET merged_into = NULL, merged_by = NULL, weight_changed_at = now(), updated_at = now() WHERE id = $1::uuid`,
+      [cardId],
+    );
+    await recount(q, old, true);
+    return recordMergeEvent(q, s, cardId, "unmerged", old, from, (await shownStage(q, cardId))!);
   }
 
   return {
@@ -187,7 +300,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       const p = new Params();
       const cols = columns(s, p, v.userId);
       const rows = await q(
-        `SELECT ${cols}, ${visibleSql(p, v)} AS visible FROM ${s}.cards c
+        `SELECT ${cols}, ${visibleSql(p, v)} AS visible FROM ${fromCards(s)}
          WHERE c.id = ${p.add(id)}::uuid AND c.space = ${p.add(v.space)} ${lock ? "FOR UPDATE OF c" : ""}`,
         p.values,
       );
@@ -195,13 +308,13 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       return r ? { ...toRow(r, v.userId, v.operator), visible: Boolean(r.visible) } : null;
     },
 
-    /** Candidates for similar-card search: visible, not hidden, closed, a duplicate or old. */
+    /** Candidates for similar-card search: visible, not hidden, closed, merged or old. */
     similar(v: Viewer, kind: CardKind, patterns: string[]): Promise<CardRow[]> {
       return select(
         sql,
         v,
         (p) => `c.kind = ${p.add(kind)} AND c.hidden_at IS NULL AND c.stage <> 'closed'
-          AND c.duplicate_of IS NULL AND ${recentSql(p, v)}
+          AND c.merged_into IS NULL AND ${recentSql(p, v)}
           AND c.search_text LIKE ANY(${p.add(patterns)}::text[])`,
         `ORDER BY c.vote_count DESC LIMIT ${SIMILAR_CANDIDATES}`,
       );
@@ -215,7 +328,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       return select(
         sql,
         v,
-        (p) => `c.author_id IS NOT NULL AND c.hidden_at IS NULL AND c.duplicate_of IS NULL
+        (p) => `c.author_id IS NOT NULL AND c.hidden_at IS NULL AND c.merged_into IS NULL
           AND c.published_at IS NULL AND c.stage = 'received'
           AND (${p.add(kind)}::text IS NULL OR c.kind = ${p.add(kind)})`,
         `ORDER BY c.created_at, c.id LIMIT ${Math.trunc(limit)}`,
@@ -235,18 +348,16 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     },
 
     /**
-     * The cards merged into `id` in the viewer's space, oldest first. Every
-     * card is user-written today, also those with a NULL author_id (a
-     * forgotten user's text), so `author` is always "user" and the CLI wraps
-     * the title as untrusted. Team cards must bring their own marker column
-     * and map it here; a NULL author_id alone never means "team".
+     * The cards merged into `id` in the viewer's space, oldest first. `author`
+     * is "team" only for team cards (by_team); a NULL author_id alone (a
+     * forgotten user's text) stays "user", so the CLI wraps the title as untrusted.
      */
     async mergedInto(v: Viewer, id: string): Promise<{ id: string; title: string; author: "user" | "team" }[]> {
       const rows = await sql(
-        `SELECT id, title FROM ${s}.cards WHERE duplicate_of = $1::uuid AND space = $2 ORDER BY created_at, id`,
+        `SELECT id, title, by_team FROM ${s}.cards WHERE merged_into = $1::uuid AND space = $2 ORDER BY created_at, id`,
         [id, v.space],
       );
-      return rows.map((r) => ({ id: String(r.id), title: String(r.title), author: "user" as const }));
+      return rows.map((r) => ({ id: String(r.id), title: String(r.title), author: r.by_team ? ("team" as const) : ("user" as const) }));
     },
 
     /** Takes the board-wide create lock until the transaction ends. */
@@ -292,21 +403,23 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     },
 
     async insertCard(q: Sql, c: NewCardRow): Promise<string> {
+      const byTeam = c.byTeam === true;
       const [row] = await q(
         `INSERT INTO ${s}.cards (space, author_id, kind, title, body, search_text, locale, context, fill_ms,
-           shareable, created_at, updated_at, stage_changed_at, next_file_at, imported)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $11::boolean,
+           shareable, by_team, published_at, created_at, updated_at, stage_changed_at, next_file_at, imported)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $11::boolean, $12::boolean,
+           CASE WHEN $12::boolean THEN coalesce($10::timestamptz, now()) END,
            coalesce($10::timestamptz, now()), coalesce($10::timestamptz, now()), coalesce($10::timestamptz, now()),
-           CASE WHEN $12::boolean THEN NULL ELSE 'infinity'::timestamptz END, $13::boolean)
+           CASE WHEN $13::boolean THEN NULL ELSE 'infinity'::timestamptz END, $14::boolean)
          RETURNING id`,
         [
-          c.space, c.authorId, c.kind, c.title, c.body, c.searchText, c.locale,
-          c.context === null ? null : JSON.stringify(c.context), c.fillMs, c.createdAt ?? null, c.shareable, c.file !== false,
-          c.imported === true,
+          c.space, byTeam ? null : c.authorId, c.kind, c.title, c.body, c.searchText, c.locale,
+          c.context === null ? null : JSON.stringify(c.context), c.fillMs, c.createdAt ?? null,
+          byTeam || c.shareable, byTeam, c.file !== false, c.imported === true,
         ],
       );
       const id = String(row!.id);
-      await follow(q, s, id, c.authorId);
+      if (!byTeam && c.authorId !== null) await follow(q, s, id, c.authorId);
       return id;
     },
 
@@ -327,7 +440,12 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       await q(`DELETE FROM ${s}.cards WHERE id = $1::uuid`, [id]);
     },
 
-    /** Adds or removes one vote and keeps vote_count and weight in step. Returns whether anything changed. */
+    /**
+     * Adds or removes one vote and keeps vote_count and weight in step:
+     * incrementally on a card without merges; a card with merges is recounted,
+     * and a merged card keeps its own count and recounts the card it was merged
+     * into. The caller holds the card's row lock. Returns whether anything changed.
+     */
     async setVote(q: Sql, cardId: string, userId: string, on: boolean): Promise<boolean> {
       const rows = on
         ? await q(
@@ -338,13 +456,25 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
         : await q(`DELETE FROM ${s}.votes WHERE card_id = $1::uuid AND user_id = $2 RETURNING factor`, [cardId, userId]);
       const row = rows[0];
       if (!row) return false;
+      const [card] = await q(
+        `SELECT merged_into, EXISTS (SELECT 1 FROM ${s}.cards WHERE merged_into = $1::uuid) AS has_merges
+         FROM ${s}.cards WHERE id = $1::uuid`,
+        [cardId],
+      );
+      if (card?.has_merges) {
+        await recount(q, cardId);
+        return true;
+      }
       await q(
         `UPDATE ${s}.cards SET vote_count = vote_count + $2::int, weight = weight + $2::int * $3::numeric,
            weight_changed_at = now() WHERE id = $1::uuid`,
         [cardId, on ? 1 : -1, String(row.factor)],
       );
+      if (card?.merged_into != null) await recount(q, String(card.merged_into));
       return true;
     },
+
+    recount,
 
     async setHidden(q: Sql, id: string, on: boolean) {
       await q(
@@ -362,28 +492,47 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       );
     },
 
-    /** Ids of the cards marked as duplicates of this one. */
-    async duplicatesOf(q: Sql, id: string): Promise<string[]> {
-      const rows = await q(`SELECT id FROM ${s}.cards WHERE duplicate_of = $1::uuid ORDER BY id FOR UPDATE`, [id]);
+    /** Ids of the cards merged into this one. */
+    async mergedIds(q: Sql, id: string): Promise<string[]> {
+      const rows = await q(`SELECT id FROM ${s}.cards WHERE merged_into = $1::uuid ORDER BY id`, [id]);
       return rows.map((r) => String(r.id));
     },
 
-    /** Locks the given cards in id order (no deadlocks) and returns their space, stage and link. */
-    async lockCards(q: Sql, ids: string[]) {
-      const rows = await q(
-        `SELECT id, space, stage, duplicate_of FROM ${s}.cards WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
-        [ids],
-      );
-      return new Map(
-        rows.map((r) => [
-          String(r.id),
-          { space: String(r.space), stage: r.stage as Stage, duplicateOf: r.duplicate_of == null ? null : String(r.duplicate_of) },
-        ]),
-      );
+    /** Whether any card is merged into this one. */
+    async hasMerges(q: Sql, id: string): Promise<boolean> {
+      const [row] = await q(`SELECT EXISTS (SELECT 1 FROM ${s}.cards WHERE merged_into = $1::uuid) AS ok`, [id]);
+      return Boolean(row?.ok);
     },
 
-    async setDuplicateOf(q: Sql, id: string, of: string | null) {
-      await q(`UPDATE ${s}.cards SET duplicate_of = $2::uuid, updated_at = now() WHERE id = $1::uuid`, [id, of]);
+    /**
+     * Locks the given cards of one space in id order (no deadlocks) and returns
+     * them. Cards of other spaces are neither locked nor returned (FB-0007).
+     */
+    async lockCards(q: Sql, ids: string[], space: string) {
+      const rows = await q(
+        `SELECT id, kind, stage, merged_into, merged_by, by_team, shareable,
+           published_at IS NOT NULL AS published, hidden_at IS NOT NULL AS hidden
+         FROM ${s}.cards WHERE id = ANY($1::uuid[]) AND space = $2 ORDER BY id FOR UPDATE`,
+        [ids, space],
+      );
+      return new Map(rows.map((r) => [String(r.id), lockedOf(r)]));
+    },
+
+    mergeInto,
+    unmerge,
+
+    /**
+     * FB-0014: every card merged into `targetId` stands on its own again (the
+     * card stopped being visible to other users). One unmerged event each.
+     */
+    async releaseMerged(q: Sql, targetId: string): Promise<CardEvent[]> {
+      const rows = await q(`SELECT id FROM ${s}.cards WHERE merged_into = $1::uuid ORDER BY id FOR UPDATE`, [targetId]);
+      const events: CardEvent[] = [];
+      for (const r of rows) {
+        const event = await unmerge(q, String(r.id));
+        if (event) events.push(event);
+      }
+      return events;
     },
 
     /**
@@ -392,6 +541,14 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
      * cards lose their author. Returns the refs of deleted filed cards.
      */
     async forgetUser(q: Sql, userId: string): Promise<ForgetResult & { withdrawRefs: string[] }> {
+      // Cards with merges whose distinct count includes this user (as a voter or a merged card's author).
+      const targets = await q(
+        `SELECT DISTINCT x.t FROM (
+           SELECT coalesce(c.merged_into, c.id) AS t FROM ${s}.votes v JOIN ${s}.cards c ON c.id = v.card_id WHERE v.user_id = $1
+           UNION SELECT merged_into FROM ${s}.cards WHERE author_id = $1 AND merged_into IS NOT NULL) x
+         WHERE EXISTS (SELECT 1 FROM ${s}.cards m WHERE m.merged_into = x.t) ORDER BY x.t`,
+        [userId],
+      );
       const [votes] = await q(
         `WITH d AS (DELETE FROM ${s}.votes WHERE user_id = $1 RETURNING card_id, factor),
          g AS (SELECT card_id, count(*)::int AS n, sum(factor) AS w FROM d GROUP BY card_id),
@@ -411,6 +568,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
          SELECT count(*)::int AS n FROM u`,
         [userId],
       );
+      for (const t of targets) await recount(q, String(t.t));
       return {
         votes: num(votes?.n),
         follows,

@@ -98,7 +98,7 @@ describe("cli read commands", () => {
     await b.api.vote(bob, one.id, true);
     for (const id of ["dora", "erin", "finn"]) await b.api.vote({ id }, hidden.id, true);
     await b.api.hide(op, hidden.id);
-    await b.api.markDuplicate(op, dup.id, one.id);
+    await b.api.merge(op, dup.id, one.id);
 
     const { code, out } = await run(["top"]);
     expect(code).toBe(0);
@@ -152,7 +152,7 @@ describe("cli read commands", () => {
     const { b, run } = await setup();
     const main_ = await published(b, alice, "Dark mode");
     const dup = await published(b, bob, "Night theme");
-    await b.api.markDuplicate(op, dup.id, main_.id);
+    await b.api.merge(op, dup.id, main_.id);
 
     const shown = await run(["show", main_.id.slice(0, 8), "--json"]);
     expect(shown.code).toBe(0);
@@ -192,7 +192,7 @@ describe("cli read commands", () => {
   it("a merged card without an author (a forgotten user) is still wrapped as user text", async () => {
     const { b, run } = await setup();
     const main_ = await published(b, alice, "Dark mode");
-    await sql(`INSERT INTO ${S}.cards (id, author_id, kind, title, duplicate_of) VALUES ($1, NULL, 'feature', 'Night theme', $2)`, [
+    await sql(`INSERT INTO ${S}.cards (id, author_id, kind, title, merged_into, merged_by) VALUES ($1, NULL, 'feature', 'Night theme', $2, 'team')`, [
       "dddddddd-0000-4000-8000-000000000001",
       main_.id,
     ]);

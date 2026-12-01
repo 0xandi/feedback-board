@@ -77,7 +77,10 @@ describe("upgrade", () => {
     expect(await b.api.updates(alice)).toEqual({
       unread: 1,
       updates: [
-        { cardId: "00000000-0000-4000-8000-000000000001", kind: "feature", title: "Dark mode", from: "received", to: "planned", at: expect.any(String) },
+        {
+          type: "stage", cardId: "00000000-0000-4000-8000-000000000001", kind: "feature", title: "Dark mode",
+          from: "received", to: "planned", at: expect.any(String),
+        },
       ],
     });
   });

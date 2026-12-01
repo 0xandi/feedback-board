@@ -2,7 +2,7 @@
  * Sync (FB-0006): one run at a time across instances and triggers, claimed in
  * a short transaction (advisory lock plus a 5-minute lease in `sync_state`),
  * then run outside any transaction so no connection is held during tracker
- * calls. A run files new cards, reads stage, publication and duplicates back,
+ * calls. A run files new cards, reads stage, publication and duplicate links back,
  * pushes changed weight snapshots and retries withdrawals. Each phase stops on
  * its own TrackerBusyError or error and never undoes another phase's writes.
  * Refs never leave the server: not in results, `sync_error` or `last_error`.
@@ -209,7 +209,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
         const [row] = await sql(
           `UPDATE ${s}.cards SET filing_since = now()
            WHERE id = $1::uuid AND tracker_ref IS NULL AND hidden_at IS NULL AND filing_since IS NULL
-           RETURNING kind, title, body, context, locale, fill_ms, shareable`,
+           RETURNING kind, title, body, context, locale, fill_ms, shareable, by_team`,
           [id],
         );
         if (!row) continue;
@@ -222,6 +222,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
           locale: row.locale == null ? null : String(row.locale),
           fillMs: row.fill_ms == null ? null : num(row.fill_ms),
           shareable: Boolean(row.shareable),
+          byTeam: Boolean(row.by_team),
         };
         let ref: unknown;
         try {
@@ -354,51 +355,56 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
    * Applies one tracker status to its card in one transaction. A status read
    * before the card was last read or moved is stale and changes nothing, so an
    * overlapping older read never moves a card backwards. Returns whether
-   * anything changed; a card event goes to `events` once committed.
+   * anything changed; card events go to `events` once committed.
+   *
+   * FB-0014: a team card keeps its publication and text (the board owns both).
+   * A tracker duplicate link merges the card (`merged_by = 'tracker'`) unless
+   * an operator merged it; a missing link undoes only the tracker's own merge.
+   * A card that stops being published releases the cards merged into it.
    */
   async function apply(row: ReadRow, status: TrackerStatus, startedAt: string, events: CardEvent[]): Promise<boolean> {
-    let event: CardEvent | null = null;
+    const found: CardEvent[] = [];
     const changed = await transaction(async (q) => {
       const [card] = await q(
-        `SELECT stage, published_at IS NOT NULL AS published, duplicate_of, title, body,
+        `SELECT kind, stage, published_at IS NOT NULL AS published, merged_into, merged_by, by_team, title, body,
            (status_read_at > $2::timestamptz OR stage_changed_at > $2::timestamptz) AS stale
          FROM ${s}.cards WHERE id = $1::uuid FOR UPDATE`,
         [row.id, startedAt],
       );
       if (!card || card.stale) return false;
       let changed = false;
+      const byTeam = Boolean(card.by_team);
 
       if (STAGES.includes(status.stage as Stage) && status.stage !== card.stage) {
-        event = await recordStageChange(q, s, row.id, status.stage);
-        if (event) changed = true;
+        const event = await recordStageChange(q, s, row.id, status.stage);
+        if (event) {
+          found.push(event);
+          changed = true;
+        }
       }
 
-      const published = status.published === true;
+      const published = byTeam ? Boolean(card.published) : status.published === true;
       if (published !== Boolean(card.published)) {
         await q(
           `UPDATE ${s}.cards SET published_at = CASE WHEN $2::boolean THEN now() END, updated_at = now() WHERE id = $1::uuid`,
           [row.id, published],
         );
+        if (!published) found.push(...(await storage.releaseMerged(q, row.id)));
         changed = true;
       }
 
-      // Link only to a card of the same space (FB-0007); anything else unlinks.
-      let target: string | null = null;
-      if (typeof status.duplicateOf === "string" && status.duplicateOf.length > 0) {
-        const [found] = await q(
-          `SELECT id FROM ${s}.cards WHERE tracker_ref = $1 AND space = $2 AND id <> $3::uuid ORDER BY created_at LIMIT 1`,
-          [status.duplicateOf, row.space, row.id],
-        );
-        target = found ? String(found.id) : null;
-      }
-      const current = card.duplicate_of == null ? null : String(card.duplicate_of);
-      if (target !== current) {
-        await q(`UPDATE ${s}.cards SET duplicate_of = $2::uuid, updated_at = now() WHERE id = $1::uuid`, [row.id, target]);
-        changed = true;
+      if (card.merged_by !== "team") {
+        const target = await trackerTarget(q, row, String(card.kind), status.duplicateOf);
+        const current = card.merged_into == null ? null : String(card.merged_into);
+        if (target !== current) {
+          const event = target ? await storage.mergeInto(q, row.id, target, "tracker") : await storage.unmerge(q, row.id);
+          if (event) found.push(event);
+          changed = true;
+        }
       }
 
       // Text the team rewrote in the tracker replaces the card text once published (FB-0009).
-      if (published) {
+      if (published && !byTeam) {
         const title = typeof status.title === "string" ? status.title.trim().slice(0, config.limits.titleMax) : "";
         const body = typeof status.body === "string" ? status.body.trim().slice(0, config.limits.bodyMax) : undefined;
         const newTitle = title.length > 0 && title !== card.title ? title : undefined;
@@ -414,8 +420,27 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
       }
       return changed;
     });
-    if (event) events.push(event);
+    events.push(...found);
     return changed;
+  }
+
+  /**
+   * The card a tracker duplicate link may merge `row` into: the card with that
+   * ref in the same space (FB-0007) and of the same kind, published, shared,
+   * not hidden and not merged itself, while nothing is merged into `row` (no
+   * chains). Anything else is no link.
+   */
+  async function trackerTarget(q: Sql, row: ReadRow, kind: string, ref: unknown): Promise<string | null> {
+    if (typeof ref !== "string" || ref.length === 0) return null;
+    const [found] = await q(
+      `SELECT id FROM ${s}.cards t
+       WHERE tracker_ref = $1 AND space = $2 AND id <> $3::uuid AND kind = $4
+         AND published_at IS NOT NULL AND shareable AND hidden_at IS NULL AND merged_into IS NULL
+         AND NOT EXISTS (SELECT 1 FROM ${s}.cards c WHERE c.merged_into = $3::uuid)
+       ORDER BY created_at LIMIT 1`,
+      [ref, row.space, row.id, kind],
+    );
+    return found ? String(found.id) : null;
   }
 
   async function pushWeights(t: Tracker, result: SyncResult) {
@@ -423,8 +448,9 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
     for (let call = 0; call < WEIGHT_CALLS_PER_RUN; call++) {
       // changed_us is the exact change time in microseconds, so weight_pushed_at gets
       // the value that was read: a vote during the push is pushed next run.
+      // A merged card reports 0: its people count once on the card it was merged into (FB-0014).
       const rows = await sql(
-        `SELECT c.id, c.tracker_ref, c.vote_count, c.weight, c.weight_changed_at,
+        `SELECT c.id, c.tracker_ref, c.vote_count, c.weight, c.weight_changed_at, c.merged_into IS NOT NULL AS merged,
            (extract(epoch FROM c.weight_changed_at) * 1000000)::bigint::text AS changed_us,
            (SELECT json_object_agg(g.segment, g.n) FROM (
               SELECT segment, count(*)::int AS n FROM ${s}.votes
@@ -437,13 +463,14 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
       );
       if (rows.length === 0) return;
       const snapshots: WeightSnapshot[] = rows.map((r) => {
-        const segments = r.segments == null ? null : (json(r.segments) as Record<string, number>);
+        const merged = Boolean(r.merged);
+        const segments = r.segments == null || merged ? null : (json(r.segments) as Record<string, number>);
         return {
           ref: String(r.tracker_ref),
           source,
-          voters: num(r.vote_count),
+          voters: merged ? 0 : num(r.vote_count),
           ...(segments && Object.keys(segments).length > 0 ? { segments } : {}),
-          weight: num(r.weight),
+          weight: merged ? 0 : num(r.weight),
           updatedAt: new Date(r.weight_changed_at as string).toISOString(),
         };
       });

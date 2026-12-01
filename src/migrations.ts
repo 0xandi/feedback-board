@@ -179,6 +179,25 @@ export const MIGRATIONS: readonly Migration[] = [
          WHERE tracker_ref IS NULL AND next_file_at IS DISTINCT FROM 'infinity'`,
     ],
   },
+  {
+    version: 8,
+    name: "team cards and merging",
+    // FB-0014: duplicates become merged cards. merged_by says who made the link
+    // (an operator or the tracker); existing links count as the team's, so a
+    // tracker read never undoes them. by_team cards have no author_id.
+    // card_events gain a type (stage, merged, unmerged) and, for merge events,
+    // the receiving card (no FK: events outlive cards).
+    up: (s) => [
+      `ALTER TABLE ${s}.cards RENAME COLUMN duplicate_of TO merged_into`,
+      `ALTER INDEX ${s}.cards_duplicate_idx RENAME TO cards_merged_idx`,
+      `ALTER TABLE ${s}.cards RENAME CONSTRAINT cards_duplicate_of_fkey TO cards_merged_into_fkey`,
+      `ALTER TABLE ${s}.cards ADD COLUMN merged_by text CHECK (merged_by IN ('team','tracker'))`,
+      `UPDATE ${s}.cards SET merged_by = 'team' WHERE merged_into IS NOT NULL`,
+      `ALTER TABLE ${s}.cards ADD COLUMN by_team boolean NOT NULL DEFAULT false`,
+      `ALTER TABLE ${s}.card_events ADD COLUMN type text NOT NULL DEFAULT 'stage' CHECK (type IN ('stage','merged','unmerged'))`,
+      `ALTER TABLE ${s}.card_events ADD COLUMN merged_into uuid`,
+    ],
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

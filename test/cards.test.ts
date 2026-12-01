@@ -148,7 +148,8 @@ describe("spaces", () => {
       () => b.api.hide(inB("op"), card.id),
       () => b.api.publish(inB("op"), card.id),
       () => b.api.setStage(inB("op"), card.id, "planned"),
-      () => b.api.markDuplicate(inB("op"), card.id, null),
+      () => b.api.merge(inB("op"), card.id, card.id),
+      () => b.api.unmerge(inB("op"), card.id),
     ]) {
       await expect(act()).rejects.toMatchObject({ code: "not_found" });
     }
@@ -199,10 +200,10 @@ describe("operator publish and hide", () => {
       () => b.api.hide(bob, card.id),
       () => b.api.publish(bob, card.id),
       () => b.api.setStage(bob, card.id, "planned"),
-      () => b.api.markDuplicate(bob, card.id, null),
+      () => b.api.merge(bob, card.id, card.id),
+      () => b.api.unmerge(bob, card.id),
       () => b.api.publish(op, card.id),
       () => b.api.setStage(op, card.id, "planned"),
-      () => b.api.markDuplicate(op, card.id, null),
     ]) {
       await expect(act()).rejects.toMatchObject({ code: "forbidden" });
     }

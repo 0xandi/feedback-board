@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import { formatCardForTracker, parseTrackerBody, USER_INPUT_NOTICE, VISIBILITY_LINE, type FormattableCard } from "../src/index.js";
+import { formatCardForTracker, parseTrackerBody, TEAM_NOTICE, USER_INPUT_NOTICE, VISIBILITY_LINE, type FormattableCard } from "../src/index.js";
 
 const card: FormattableCard = { kind: "feature", title: "Dark mode", body: "Please\n\nwith a toggle", context: null, locale: null };
+
+describe("team cards (FB-0014)", () => {
+  it("start with the team notice instead of the user-input notice", () => {
+    const { body } = formatCardForTracker({ ...card, shareable: true, byTeam: true }, { maxLength: 5000 });
+    expect(body.split("\n")[0]).toBe("> Written by the team on the feedback board.");
+    expect(body.startsWith(TEAM_NOTICE)).toBe(true);
+    expect(body).not.toContain(USER_INPUT_NOTICE);
+    expect(body).toContain(VISIBILITY_LINE.shared);
+    expect(formatCardForTracker(card, { maxLength: 5000 }).body.startsWith(USER_INPUT_NOTICE)).toBe(true);
+  });
+});
 
 describe("parseTrackerBody", () => {
   it.each([
@@ -13,6 +24,7 @@ describe("parseTrackerBody", () => {
     ["a bug", { ...card, kind: "bug" as const }],
     ["an empty body", { ...card, body: "", locale: "en" }],
     ["a body that has its own rule and key lines", { ...card, body: "Steps\n\n---\nStep: one\n\nDone" }],
+    ["a card written by the team", { ...card, shareable: true, byTeam: true }],
   ])("round-trips formatCardForTracker: %s", (_name, c) => {
     expect(parseTrackerBody(formatCardForTracker(c, { maxLength: 5000 }).body)).toBe(c.body.trim());
   });

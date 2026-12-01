@@ -155,7 +155,7 @@ export const BOARD_COMMANDS: Record<string, (conn: Connection, args: string[], o
     // Most wanted: not hidden and not merged (their voters count on the card they were merged into).
     const cards = lists
       .flatMap((l) => l.cards)
-      .filter((c) => !c.hidden && !(c.mergedInto ?? c.duplicateOf))
+      .filter((c) => !c.hidden && !c.mergedInto)
       .sort((a, b) => b.voters - a.voters || b.createdAt.localeCompare(a.createdAt))
       .slice(0, limit);
     return cardsOutput(cards, o);
