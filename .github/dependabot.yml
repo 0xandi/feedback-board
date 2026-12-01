@@ -15,7 +15,11 @@ updates:
     schedule:
       interval: weekly
     versioning-strategy: increase
+    # Minor and patch updates arrive as one PR that can merge on green CI.
+    # Major updates are excluded from the group, so each comes as its own PR
+    # and gets planned as migration work.
     groups:
       dev-dependencies:
         dependency-type: development
         patterns: ["*"]
+        update-types: ["minor", "patch"]
