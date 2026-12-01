@@ -4,6 +4,8 @@
  */
 export { migrateTo } from "./migrations.js";
 export { ROUTE_TABLE } from "./handler.js";
+/** English messages: their key paths are a semver'd contract (contract/messages.txt). */
+export { default as messages } from "./locales/en.js";
 import { ROUTE_TABLE } from "./handler.js";
 
 export const routes: { method: string; path: string }[] = ROUTE_TABLE.map((line) => {

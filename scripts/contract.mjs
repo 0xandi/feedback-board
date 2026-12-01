@@ -6,7 +6,7 @@
 //   contract/schema.txt          introspected schema after a fresh install (schemaSql on PGlite)
 //   contract/routes.txt          "METHOD path" per route          } only when the internal
 //   contract/theme.txt           --fb-* tokens and ::part() names  } module dist/contract.js
-//   contract/messages.txt        key set of the English messages  } exports them (see below)
+//   contract/messages.txt        key paths of the English messages } exports them (see below)
 //
 // dist/contract.js is built from src/contract.ts, an internal module (never in
 // package.json exports) that the owning features add to:
@@ -88,6 +88,13 @@ async function schemaText() {
   return text;
 }
 
+/** Dotted paths of the leaves (strings or functions) of a nested messages object. */
+function keyPaths(tree, prefix = "") {
+  return Object.entries(tree).flatMap(([key, value]) =>
+    value !== null && typeof value === "object" ? keyPaths(value, `${prefix}${key}.`) : [`${prefix}${key}`],
+  );
+}
+
 async function internalLists() {
   const file = join(root, "dist/contract.js");
   if (!existsSync(file)) return {};
@@ -97,7 +104,7 @@ async function internalLists() {
   if (m.themeTokens || m.themeParts) {
     files["theme.txt"] = [...(m.themeTokens ?? []).map((t) => `token ${t}`), ...(m.themeParts ?? []).map((p) => `part ${p}`)];
   }
-  if (m.messages) files["messages.txt"] = Object.keys(m.messages);
+  if (m.messages) files["messages.txt"] = keyPaths(m.messages);
   return Object.fromEntries(Object.entries(files).map(([k, v]) => [k, [...new Set(v)].sort().join("\n") + "\n"]));
 }
 
