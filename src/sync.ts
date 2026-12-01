@@ -175,7 +175,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
           `UPDATE ${s}.cards SET filing_since = now(),
              sync_attempts = sync_attempts + (filing_since IS NOT NULL)::int,
              sync_error = CASE WHEN filing_since IS NOT NULL THEN 'interrupted while filing' ELSE sync_error END
-           WHERE id = $1 AND tracker_ref IS NULL AND hidden_at IS NULL
+           WHERE id = $1::uuid AND tracker_ref IS NULL AND hidden_at IS NULL
              AND (filing_since IS NULL OR filing_since < now() - interval '${LEASE}')
            RETURNING kind, title, body, context, locale, fill_ms, shareable`,
           [id],
@@ -197,12 +197,12 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
           if (typeof ref !== "string" || ref.length === 0) throw new Error("tracker returned no ref");
         } catch (error) {
           if (isBusy(error)) {
-            await sql(`UPDATE ${s}.cards SET filing_since = NULL WHERE id = $1`, [id]);
+            await sql(`UPDATE ${s}.cards SET filing_since = NULL WHERE id = $1::uuid`, [id]);
             throw error;
           }
           result.failed++;
           await sql(
-            `UPDATE ${s}.cards SET sync_attempts = sync_attempts + 1, sync_error = $2, filing_since = NULL WHERE id = $1`,
+            `UPDATE ${s}.cards SET sync_attempts = sync_attempts + 1, sync_error = $2, filing_since = NULL WHERE id = $1::uuid`,
             [id, safeMessage(error, [])],
           );
           note(error, "sync.file", id);
@@ -210,7 +210,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
         }
         const stored = await sql(
           `UPDATE ${s}.cards SET tracker_ref = $2, sync_error = NULL, filing_since = NULL
-           WHERE id = $1 AND tracker_ref IS NULL RETURNING 1`,
+           WHERE id = $1::uuid AND tracker_ref IS NULL RETURNING 1`,
           [id, ref],
         );
         if (stored.length > 0) result.filed++;
@@ -309,7 +309,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
       const [card] = await q(
         `SELECT stage, published_at IS NOT NULL AS published, duplicate_of, title, body,
            (status_read_at > $2::timestamptz OR stage_changed_at > $2::timestamptz) AS stale
-         FROM ${s}.cards WHERE id = $1 FOR UPDATE`,
+         FROM ${s}.cards WHERE id = $1::uuid FOR UPDATE`,
         [row.id, startedAt],
       );
       if (!card || card.stale) return false;
@@ -323,7 +323,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
       const published = status.published === true;
       if (published !== Boolean(card.published)) {
         await q(
-          `UPDATE ${s}.cards SET published_at = CASE WHEN $2::boolean THEN now() END, updated_at = now() WHERE id = $1`,
+          `UPDATE ${s}.cards SET published_at = CASE WHEN $2::boolean THEN now() END, updated_at = now() WHERE id = $1::uuid`,
           [row.id, published],
         );
         changed = true;
@@ -333,14 +333,14 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
       let target: string | null = null;
       if (typeof status.duplicateOf === "string" && status.duplicateOf.length > 0) {
         const [found] = await q(
-          `SELECT id FROM ${s}.cards WHERE tracker_ref = $1 AND space = $2 AND id <> $3 ORDER BY created_at LIMIT 1`,
+          `SELECT id FROM ${s}.cards WHERE tracker_ref = $1 AND space = $2 AND id <> $3::uuid ORDER BY created_at LIMIT 1`,
           [status.duplicateOf, row.space, row.id],
         );
         target = found ? String(found.id) : null;
       }
       const current = card.duplicate_of == null ? null : String(card.duplicate_of);
       if (target !== current) {
-        await q(`UPDATE ${s}.cards SET duplicate_of = $2::uuid, updated_at = now() WHERE id = $1`, [row.id, target]);
+        await q(`UPDATE ${s}.cards SET duplicate_of = $2::uuid, updated_at = now() WHERE id = $1::uuid`, [row.id, target]);
         changed = true;
       }
 

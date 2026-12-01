@@ -25,7 +25,7 @@ export interface CardEvent {
 
 export function follow(q: Sql, s: string, cardId: string, userId: string) {
   return q(
-    `INSERT INTO ${s}.follows (user_id, card_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+    `INSERT INTO ${s}.follows (user_id, card_id) VALUES ($1, $2::uuid) ON CONFLICT DO NOTHING`,
     [userId, cardId],
   );
 }
@@ -34,7 +34,7 @@ export function follow(q: Sql, s: string, cardId: string, userId: string) {
 export function unfollowVoter(q: Sql, s: string, cardId: string, userId: string) {
   return q(
     `DELETE FROM ${s}.follows f USING ${s}.cards c
-     WHERE f.user_id = $1 AND f.card_id = $2 AND c.id = f.card_id
+     WHERE f.user_id = $1 AND f.card_id = $2::uuid AND c.id = f.card_id
        AND c.author_id IS DISTINCT FROM $1`,
     [userId, cardId],
   );
@@ -46,13 +46,13 @@ export function unfollowVoter(q: Sql, s: string, cardId: string, userId: string)
  */
 export async function recordStageChange(q: Sql, s: string, cardId: string, to: Stage): Promise<CardEvent | null> {
   const rows = await q(
-    `WITH old AS (SELECT stage FROM ${s}.cards WHERE id = $1 FOR UPDATE),
+    `WITH old AS (SELECT stage FROM ${s}.cards WHERE id = $1::uuid FOR UPDATE),
      upd AS (
        UPDATE ${s}.cards c SET stage = $2, stage_changed_at = now(), updated_at = now()
-       FROM old WHERE c.id = $1 AND old.stage <> $2
+       FROM old WHERE c.id = $1::uuid AND old.stage <> $2
        RETURNING old.stage AS from_stage)
      INSERT INTO ${s}.card_events (card_id, from_stage, to_stage)
-     SELECT $1, from_stage, $2 FROM upd
+     SELECT $1::uuid, from_stage, $2 FROM upd
      RETURNING id, card_id, from_stage, to_stage, at`,
     [cardId, to],
   );
@@ -174,7 +174,7 @@ export function createNotifier(config: ResolvedConfig, sql: Sql, s: string) {
   }
 
   async function prepare(event: CardEvent, exclude: string | null): Promise<[UpdatedCard, string[]] | null> {
-    const [card] = await sql(`SELECT space, kind, title, hidden_at IS NOT NULL AS hidden FROM ${s}.cards WHERE id = $1`, [event.cardId]);
+    const [card] = await sql(`SELECT space, kind, title, hidden_at IS NOT NULL AS hidden FROM ${s}.cards WHERE id = $1::uuid`, [event.cardId]);
     if (!card || card.hidden) return null;
     const space = String(card.space);
     const sc = await configFor(config, space);
@@ -183,7 +183,7 @@ export function createNotifier(config: ResolvedConfig, sql: Sql, s: string) {
     const viewer: Viewer = { userId: "", space, operator: false, visibility: sc.visibility };
     const rows = await sql(
       `SELECT f.user_id FROM ${s}.follows f JOIN ${s}.cards c ON c.id = f.card_id
-       WHERE f.card_id = ${p.add(event.cardId)}
+       WHERE f.card_id = ${p.add(event.cardId)}::uuid
          AND f.created_at <= (SELECT at FROM ${s}.card_events WHERE id = ${p.add(event.id)}::bigint)
          AND f.user_id IS DISTINCT FROM ${p.add(exclude)}::text AND ${visibleSql(p, viewer, "f.user_id")}
        ORDER BY f.created_at, f.user_id`,

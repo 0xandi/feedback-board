@@ -4,8 +4,10 @@
  * publicly, so another database can be added later without a breaking change.
  *
  * Driver neutrality: parameters are strings, numbers, booleans, null and
- * string arrays; JSON goes in as text with ::jsonb; counts are cast ::int;
+ * string arrays; JSON goes in as text with ::jsonb; card ids as text with
+ * ::uuid (some drivers type every string as text); counts are cast ::int;
  * numerics are read with Number(String(v)); timestamps with new Date(v).
+ * No statement returns a void column (Prisma cannot read one).
  */
 import { followsOf, forgetFollows, follow } from "./updates.js";
 import type {
@@ -163,7 +165,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
 
     /** One card through the visibility predicate, optionally locked. */
     async get(q: Sql, v: Viewer, id: string, lock = false): Promise<CardRow | null> {
-      const rows = await select(q, v, (p) => `c.id = ${p.add(id)}`, lock ? "FOR UPDATE OF c" : "");
+      const rows = await select(q, v, (p) => `c.id = ${p.add(id)}::uuid`, lock ? "FOR UPDATE OF c" : "");
       return rows[0] ?? null;
     },
 
@@ -177,7 +179,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       const cols = columns(s, p, v.userId);
       const rows = await q(
         `SELECT ${cols}, ${visibleSql(p, v)} AS visible FROM ${s}.cards c
-         WHERE c.id = ${p.add(id)} AND c.space = ${p.add(v.space)} ${lock ? "FOR UPDATE OF c" : ""}`,
+         WHERE c.id = ${p.add(id)}::uuid AND c.space = ${p.add(v.space)} ${lock ? "FOR UPDATE OF c" : ""}`,
         p.values,
       );
       const r = rows[0];
@@ -198,7 +200,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
 
     /** Takes the board-wide create lock until the transaction ends. */
     async lockCreates(q: Sql) {
-      await q(`SELECT pg_advisory_xact_lock(hashtext($1), 1)`, [s]);
+      await q(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext($1), 1)`, [s]);
     },
 
     async openCardsOf(q: Sql, userId: string): Promise<number> {
@@ -257,34 +259,34 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     async updateText(q: Sql, id: string, text: { title?: string; body?: string; searchText: string }) {
       await q(
         `UPDATE ${s}.cards SET title = coalesce($2, title), body = coalesce($3, body), search_text = $4,
-           updated_at = now() WHERE id = $1`,
+           updated_at = now() WHERE id = $1::uuid`,
         [id, text.title ?? null, text.body ?? null, text.searchText],
       );
     },
 
     /** The author's choice; allowed at any stage, also after filing and publishing. */
     async setShareable(q: Sql, id: string, on: boolean) {
-      await q(`UPDATE ${s}.cards SET shareable = $2::boolean, updated_at = now() WHERE id = $1`, [id, on]);
+      await q(`UPDATE ${s}.cards SET shareable = $2::boolean, updated_at = now() WHERE id = $1::uuid`, [id, on]);
     },
 
     async deleteCard(q: Sql, id: string) {
-      await q(`DELETE FROM ${s}.cards WHERE id = $1`, [id]);
+      await q(`DELETE FROM ${s}.cards WHERE id = $1::uuid`, [id]);
     },
 
     /** Adds or removes one vote and keeps vote_count and weight in step. Returns whether anything changed. */
     async setVote(q: Sql, cardId: string, userId: string, on: boolean): Promise<boolean> {
       const rows = on
         ? await q(
-            `INSERT INTO ${s}.votes (card_id, user_id, segment, factor) VALUES ($1, $2, NULL, 1)
+            `INSERT INTO ${s}.votes (card_id, user_id, segment, factor) VALUES ($1::uuid, $2, NULL, 1)
              ON CONFLICT DO NOTHING RETURNING factor`,
             [cardId, userId],
           )
-        : await q(`DELETE FROM ${s}.votes WHERE card_id = $1 AND user_id = $2 RETURNING factor`, [cardId, userId]);
+        : await q(`DELETE FROM ${s}.votes WHERE card_id = $1::uuid AND user_id = $2 RETURNING factor`, [cardId, userId]);
       const row = rows[0];
       if (!row) return false;
       await q(
         `UPDATE ${s}.cards SET vote_count = vote_count + $2::int, weight = weight + $2::int * $3::numeric,
-           weight_changed_at = now() WHERE id = $1`,
+           weight_changed_at = now() WHERE id = $1::uuid`,
         [cardId, on ? 1 : -1, String(row.factor)],
       );
       return true;
@@ -293,7 +295,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     async setHidden(q: Sql, id: string, on: boolean) {
       await q(
         `UPDATE ${s}.cards SET hidden_at = CASE WHEN $2::boolean THEN coalesce(hidden_at, now()) END,
-           updated_at = now() WHERE id = $1`,
+           updated_at = now() WHERE id = $1::uuid`,
         [id, on],
       );
     },
@@ -301,14 +303,14 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     async setPublished(q: Sql, id: string, on: boolean) {
       await q(
         `UPDATE ${s}.cards SET published_at = CASE WHEN $2::boolean THEN coalesce(published_at, now()) END,
-           updated_at = now() WHERE id = $1`,
+           updated_at = now() WHERE id = $1::uuid`,
         [id, on],
       );
     },
 
     /** Ids of the cards marked as duplicates of this one. */
     async duplicatesOf(q: Sql, id: string): Promise<string[]> {
-      const rows = await q(`SELECT id FROM ${s}.cards WHERE duplicate_of = $1 ORDER BY id FOR UPDATE`, [id]);
+      const rows = await q(`SELECT id FROM ${s}.cards WHERE duplicate_of = $1::uuid ORDER BY id FOR UPDATE`, [id]);
       return rows.map((r) => String(r.id));
     },
 
@@ -327,7 +329,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     },
 
     async setDuplicateOf(q: Sql, id: string, of: string | null) {
-      await q(`UPDATE ${s}.cards SET duplicate_of = $2::uuid, updated_at = now() WHERE id = $1`, [id, of]);
+      await q(`UPDATE ${s}.cards SET duplicate_of = $2::uuid, updated_at = now() WHERE id = $1::uuid`, [id, of]);
     },
 
     /**
