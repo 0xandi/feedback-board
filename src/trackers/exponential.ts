@@ -13,7 +13,8 @@ import {
  * `create_insight` destination has "Let the submitter follow the insight's
  * status" (`exposeStatus`) switched on (FB-0005). No API key: cards are filed
  * through the form intake, and every later call is authorised by the signed
- * insight ref the intake returns.
+ * insight ref the intake returns: the status read, and one write route
+ * (`/insights/update`) for vote counts and withdrawals.
  *
  * Exponential limits a form to 5 submissions per minute per IP; the board's
  * sync files at most 4 cards per run and runs at most once a minute.
@@ -27,7 +28,10 @@ export interface ExponentialOptions {
   fields: {
     title: string;
     body: string;
-    /** For forms that require it: receives "feature" or "bug". Bug titles get "[Bug] " either way. */
+    /**
+     * The form field the insight destination maps to the insight's category
+     * (`fieldMap.category`); receives "feature" or "bug". Bug titles get "[Bug] " either way.
+     */
     kind?: string;
   };
   /** Override for tests or non-standard runtimes. */
@@ -38,7 +42,7 @@ export interface ExponentialOptions {
 const MIN_FILL_MS = 3000;
 /** Exponential's limit for form text fields. */
 const MAX_TEXT = 5000;
-/** Exponential's limit per status call; also the board's per weight call. */
+/** Exponential's limit per status call and per update call (items in total). */
 const MAX_REFS = 50;
 const TIMEOUT_MS = 15_000;
 
@@ -54,9 +58,7 @@ export interface InsightStatus {
   featureStatuses: string[];
   /** The insight's own publication, also for a duplicate (newer Exponential). */
   selfPublished?: boolean;
-  /** For a duplicate whose canonical came through the same form (newer Exponential). */
-  canonicalRef?: string;
-  /** Published text, for published insights (newer Exponential). */
+  /** The insight's own text, sent only when the insight itself is published (newer Exponential). */
   title?: string;
   body?: string;
 }
@@ -90,11 +92,9 @@ function statusOf(row: Record<string, unknown>): TrackerStatus | null {
     // A duplicate's `published` is the canonical's; only its own flag may show it (FB-0009).
     published: duplicate ? row.selfPublished === true : row.published === true,
   };
-  if (duplicate && typeof row.canonicalRef === "string" && row.canonicalRef.length > 0) {
-    status.duplicateOf = row.canonicalRef;
-  }
-  // A duplicate's text would be the canonical's, so only an own published insight brings text back.
-  if (!duplicate && status.published) {
+  // Exponential names no canonical: a duplicate shows as merged, with the canonical's stage.
+  // Text comes only for an insight published itself, so it is always its own.
+  if (status.published) {
     if (typeof row.title === "string") status.title = row.title;
     if (typeof row.body === "string") status.body = row.body;
   }
@@ -131,6 +131,7 @@ export function exponential(options: ExponentialOptions): Tracker {
   }
 
   return {
+    /** Exponential stores the vote count natively (`Insight.votes`); weight stays in the board for now. */
     weightCapability: "native",
 
     async submit(card: OutgoingCard) {
@@ -168,14 +169,20 @@ export function exponential(options: ExponentialOptions): Tracker {
       return states;
     },
 
+    /** Sends `count = voters` per ref; Exponential has no weight or segment column yet. */
     async pushWeights(snapshots: WeightSnapshot[]) {
       for (const batch of chunks(snapshots, MAX_REFS)) {
-        await post("/insights/weight", { snapshots: batch }, "weight push failed: ");
+        await post("/insights/update", { votes: batch.map((x) => ({ ref: x.ref, count: x.voters })) }, "vote update failed: ");
       }
     },
 
+    /**
+     * Deletes the insight while it is unpublished. A published insight holds
+     * team-reviewed text and stays; Exponential answers ok either way, so that
+     * counts as done and is not retried.
+     */
     async withdraw(ref: string) {
-      await post("/insights/withdraw", { ref }, "withdraw failed: ");
+      await post("/insights/update", { withdraw: [ref] }, "withdraw failed: ");
     },
   };
 }

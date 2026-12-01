@@ -19,7 +19,6 @@ export interface ExponentialOptions {
 
 export interface InsightStatus {
     body?: string;
-    canonicalRef?: string;
     duplicate: boolean;
     featureStatuses: string[];
     parked: boolean;

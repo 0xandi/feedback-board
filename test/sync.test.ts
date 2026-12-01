@@ -90,7 +90,7 @@ describe("sync tracer bullet", () => {
           insights: [{ ref: "sig.ref.1", status, published: status === "TRIAGED", parked: false, duplicate: false, featureStatuses: [] }],
         });
       }
-      if (url.endsWith("/insights/weight")) return Response.json({ ok: true, written: body.snapshots.length });
+      if (url.endsWith("/insights/update")) return Response.json({ ok: true, updated: body.votes.length, withdrawn: 0 });
       return Response.json({ ok: false, error: "Not found" }, { status: 404 });
     }) as unknown as typeof globalThis.fetch;
     const tracker = exponential({ baseUrl: "https://exp.test", formSlug: "board", fields: { title: "title", body: "body" }, fetch });
@@ -111,15 +111,12 @@ describe("sync tracer bullet", () => {
 
     await b.api.vote(bob, card.id, true);
     expect(await sync(b)).toMatchObject({ weights: 1 });
-    const pushes = calls.filter((c) => c.url.endsWith("/insights/weight"));
+    const pushes = calls.filter((c) => c.url.endsWith("/insights/update"));
     expect(pushes).toEqual([
-      {
-        url: "https://exp.test/api/forms/board/insights/weight",
-        body: { snapshots: [{ ref: "sig.ref.1", source: "nuro", voters: 1, weight: 1, updatedAt: expect.any(String) }] },
-      },
+      { url: "https://exp.test/api/forms/board/insights/update", body: { votes: [{ ref: "sig.ref.1", count: 1 }] } },
     ]);
     expect(await sync(b)).toMatchObject({ weights: 0 });
-    expect(calls.filter((c) => c.url.endsWith("/insights/weight"))).toHaveLength(1);
+    expect(calls.filter((c) => c.url.endsWith("/insights/update"))).toHaveLength(1);
   });
 });
 

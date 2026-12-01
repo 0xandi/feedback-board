@@ -85,13 +85,13 @@ describe("exponential tracker", () => {
     expect(body).toContain("Kind: Feature request\nLocale: en");
   });
 
-  it("always prefixes bug titles, and fills the kind field when the form has one", async () => {
+  it("always prefixes bug titles, and fills the category field when the form maps one", async () => {
     const { fn, calls } = fakeFetch(() => ({ json: { ok: true, insightRef: "r" } }));
     const bug = { ...card, kind: "bug" as const };
     await make(fn).submit(bug);
-    await make(fn, { fields: { ...fields, kind: "k" } }).submit(bug);
+    await make(fn, { fields: { ...fields, kind: "category" } }).submit(bug);
     expect(calls[0]!.body.data.title).toBe("[Bug] Dark mode");
-    expect(calls[1]!.body.data).toMatchObject({ title: "[Bug] Dark mode", k: "bug" });
+    expect(calls[1]!.body.data).toMatchObject({ title: "[Bug] Dark mode", category: "bug" });
   });
 
   it("fails clearly when the form has not opted in to status", async () => {
@@ -144,43 +144,47 @@ describe("exponential tracker", () => {
     expect(states.has("r119")).toBe(false);
   });
 
-  it("treats a duplicate as unpublished until Exponential sends selfPublished, and reads canonicalRef when present", async () => {
+  it("shows a duplicate merged: canonical's stage, own publication only (unpublished without selfPublished), no link", async () => {
     const insights = [
-      row("old-dup", { published: true, duplicate: true }),
-      row("new-dup", { published: true, duplicate: true, selfPublished: false, canonicalRef: "canon" }),
-      row("own-dup", { published: false, duplicate: true, selfPublished: true, title: "Canonical text" }),
-      row("plain", { published: true, title: "Rewritten", body: "Clean" }),
+      row("old-dup", { published: true, duplicate: true, featureStatuses: ["IDEA"] }),
+      row("new-dup", { published: true, duplicate: true, selfPublished: false, canonicalRef: "ignored" }),
+      row("own-dup", { published: false, duplicate: true, selfPublished: true, title: "Own text" }),
+      row("plain", { published: true, selfPublished: true, title: "Rewritten", body: "Clean" }),
       row("unpublished", { title: "Draft" }),
     ];
     const { fn } = fakeFetch(() => ({ json: { ok: true, insights } }));
     const states = await make(fn).statuses(insights.map((i) => i.ref));
     expect(Object.fromEntries(states)).toEqual({
-      "old-dup": { stage: "reviewing", published: false },
-      "new-dup": { stage: "reviewing", published: false, duplicateOf: "canon" },
-      "own-dup": { stage: "reviewing", published: true },
+      "old-dup": { stage: "planned", published: false },
+      "new-dup": { stage: "reviewing", published: false },
+      "own-dup": { stage: "reviewing", published: true, title: "Own text" },
       plain: { stage: "reviewing", published: true, title: "Rewritten", body: "Clean" },
       unpublished: { stage: "reviewing", published: false },
     });
   });
 
-  it("pushes weight snapshots in calls of 50 and keeps them unpushed on failure", async () => {
+  it("sends vote counts (voters, not weight) to /insights/update in calls of at most 50 items", async () => {
     let status = 200;
-    const { fn, calls } = fakeFetch((_url, body) => ({ status, json: status === 200 ? { ok: true, written: body.snapshots.length } : { ok: false, error: "Form not found" } }));
-    const snapshots = Array.from({ length: 60 }, (_, i) => ({ ref: `r${i}`, source: "nuro", voters: i, weight: i, updatedAt: "2026-12-01T00:00:00.000Z" }));
+    const { fn, calls } = fakeFetch((_url, body) => ({
+      status,
+      json: status === 200 ? { ok: true, updated: body.votes.length, withdrawn: 0 } : { ok: false, error: "Form not found" },
+    }));
+    const snapshots = Array.from({ length: 60 }, (_, i) => ({ ref: `r${i}`, source: "nuro", voters: i, weight: i * 2, updatedAt: "2026-12-01T00:00:00.000Z" }));
     await make(fn).pushWeights!(snapshots);
-    expect(calls.map((c) => [c.url, c.body.snapshots.length])).toEqual([
-      ["https://exp.test/api/forms/board/insights/weight", 50],
-      ["https://exp.test/api/forms/board/insights/weight", 10],
+    expect(calls.map((c) => [c.url, c.body.votes.length, Object.keys(c.body)])).toEqual([
+      ["https://exp.test/api/forms/board/insights/update", 50, ["votes"]],
+      ["https://exp.test/api/forms/board/insights/update", 10, ["votes"]],
     ]);
+    expect(calls[0]!.body.votes[3]).toEqual({ ref: "r3", count: 3 });
     status = 404;
-    await expect(make(fn).pushWeights!(snapshots)).rejects.toThrow("exponential: weight push failed: Form not found");
+    await expect(make(fn).pushWeights!(snapshots)).rejects.toThrow("exponential: vote update failed: Form not found");
   });
 
-  it("withdraws by ref and fails while Exponential has no withdraw endpoint", async () => {
+  it("withdraws through /insights/update and counts a published insight that stays as done", async () => {
     let status = 200;
-    const { fn, calls } = fakeFetch(() => ({ status, json: status === 200 ? { ok: true } : { ok: false, error: "Not found" } }));
-    await make(fn).withdraw!("sig.ref");
-    expect(calls[0]).toMatchObject({ url: "https://exp.test/api/forms/board/insights/withdraw", body: { ref: "sig.ref" } });
+    const { fn, calls } = fakeFetch(() => ({ status, json: status === 200 ? { ok: true, updated: 0, withdrawn: 0 } : { ok: false, error: "Not found" } }));
+    await expect(make(fn).withdraw!("sig.ref")).resolves.toBeUndefined();
+    expect(calls[0]).toMatchObject({ url: "https://exp.test/api/forms/board/insights/update", body: { withdraw: ["sig.ref"] } });
     status = 404;
     await expect(make(fn).withdraw!("sig.ref")).rejects.toThrow(/^exponential: withdraw failed: Not found$/);
   });

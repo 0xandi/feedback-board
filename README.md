@@ -179,8 +179,10 @@ createBoard({
   // ...
   tracker: exponential({
     baseUrl: "https://www.exponential.im",
-    formSlug: "my-board",                       // a public form whose insight destination has
-    fields: { title: "title", body: "details" }, // "Let the submitter follow the insight's status" on
+    // A public form whose insight destination has "Let the submitter follow the
+    // insight's status" on. `kind` is the form field mapped to the insight's category.
+    formSlug: "my-board",
+    fields: { title: "title", body: "details", kind: "category" },
   }),
   source: "my-app",              // label for weight snapshots in Exponential
   waitUntil: after,              // lazy sync after board reads
@@ -190,7 +192,7 @@ createBoard({
 
 **Sync** files new cards, reads stage and publication back and pushes changed weight snapshots. It starts by itself after a board read when the last sync is older than 60 seconds (through `waitUntil`; without it the sync runs detached), and from `POST /sync` with `Authorization: Bearer <syncSecret>` for boards nobody opens. One sync runs at a time across all instances (advisory lock plus a 5-minute lease); a sync within 60 seconds of the last returns `{ ran: false, reason: "recent" }`. `api.sync({ force: true })` skips the gap, for tests and scripts. Failures go to `onError` and `sync_state.last_error`, never into a user's request.
 
-Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed; a card that fails 5 times is left with its last error. Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change. Refs never leave the server.
+Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed; a card that fails 5 times is left with its last error. Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change (Exponential stores the voter count per insight; weight stays in the board for now). A duplicate in Exponential shows on the board with the canonical's stage and stays unpublished unless it was published itself. Refs never leave the server.
 
 **Writing your own adapter:** implement `Tracker` (`submit`, `statuses`, `weightCapability`, optional `pushWeights` and `withdraw`) and send card text through `formatCardForTracker(card, { maxLength })`, which marks it as untrusted user input for AI agents in the tracker. Throw `TrackerBusyError` when the tracker rate-limits. `OutgoingCard.key` is stable per card; send it as an idempotency key if the tracker has one.
 
