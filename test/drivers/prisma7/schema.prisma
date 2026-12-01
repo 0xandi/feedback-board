@@ -1,0 +1,9 @@
+// The board needs no models: it sends raw SQL through $queryRawUnsafe.
+generator client {
+  provider = "prisma-client"
+  output   = "./generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}

@@ -3,3 +3,4 @@ dist
 pack
 test-results/
 playwright-report/
+test/drivers/prisma7/generated

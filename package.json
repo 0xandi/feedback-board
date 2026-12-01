@@ -68,6 +68,8 @@
     "version-packages": "changeset version && node scripts/check-migrations-lock.mjs --update --release && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
     "check:size": "node scripts/check-size.mjs",
     "test:browser": "npm run build && playwright test -c e2e/playwright.config.ts",
+    "drivers:install": "npm ci --prefix test/drivers --no-audit --no-fund && npm ci --prefix test/drivers/prisma6 --no-audit --no-fund",
+    "test:drivers": "cd test/drivers && node_modules/.bin/prisma generate --schema prisma7/schema.prisma && cd prisma6 && node_modules/.bin/prisma generate && cd .. && tsc -p tsconfig.json && vitest run -c vitest.config.ts",
     "check:migrations": "node scripts/check-migrations-lock.mjs",
     "migrations:lock": "node scripts/check-migrations-lock.mjs --update"
   },
