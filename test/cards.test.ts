@@ -121,6 +121,7 @@ describe("visibility", () => {
       kinds: ["feature", "bug"],
       tabs: ["feature", "bug"],
       visibility: { feature: "public", bug: "private" },
+      shareDefault: { feature: true, bug: true },
       showAuthors: false,
       titleMax: 80,
       bodyMax: 4000,

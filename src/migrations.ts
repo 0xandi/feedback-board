@@ -124,6 +124,13 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 3,
+    name: "shareable cards",
+    // shareable: the author allowed the card to be shown to other users once
+    // published (FB-0009 amendment). Off by default; existing rows stay private.
+    up: (s) => [`ALTER TABLE ${s}.cards ADD COLUMN shareable boolean NOT NULL DEFAULT false`],
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

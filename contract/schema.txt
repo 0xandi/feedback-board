@@ -17,6 +17,7 @@ column cards.kind text not null
 column cards.locale text
 column cards.published_at timestamp with time zone
 column cards.search_text text not null default ''::text
+column cards.shareable boolean not null default false
 column cards.space text not null default 'default'::text
 column cards.stage text not null default 'received'::text
 column cards.stage_changed_at timestamp with time zone not null default now()

@@ -66,11 +66,18 @@ export interface NewCard {
   locale?: string;
   /** How long the user spent filling the form, in ms (some trackers check it). */
   fillMs?: number;
+  /** "Share on the public board". Default `shareDefault[kind]` (false unless the host changed it). */
+  shareable?: boolean;
 }
 
+/**
+ * Title and body follow the editable rule. `shareable` does not: the author
+ * may change it at any time, also after filing and publishing (FB-0009).
+ */
 export interface CardEdit {
   title?: string;
   body?: string;
+  shareable?: boolean;
 }
 
 /** What a user or operator sees. JSON-safe. Never carries an author id or a ref. */
@@ -92,6 +99,8 @@ export interface Card {
   mine: boolean;
   /** Own card, received, unpublished, not hidden and not filed with the tracker. */
   editable: boolean;
+  /** Author and operators only: the author allowed other users to see the card once published. */
+  shareable?: boolean;
   /** Only when `showAuthors` is on and `resolveNames` knows the author. */
   authorName?: string;
   createdAt: string;
@@ -116,6 +125,8 @@ export interface ListInfo {
   kinds: CardKind[];
   tabs: Tab[];
   visibility: Record<CardKind, VisibilityMode>;
+  /** Whether "Share on the public board" starts ticked, per kind. */
+  shareDefault: Record<CardKind, boolean>;
   showAuthors: boolean;
   titleMax: number;
   bodyMax: number;
@@ -165,6 +176,8 @@ export interface OutgoingCard {
   context: CardContext | null;
   locale: string | null;
   fillMs: number | null;
+  /** The author's choice at filing time. Later changes are enforced by the board only. */
+  shareable: boolean;
 }
 
 export interface TrackerStatus {
@@ -306,8 +319,13 @@ export interface BoardConfig {
   source?: string;
   /** Host lookup from user ids to display names, used only when `showAuthors` is on. */
   resolveNames?: (ids: string[]) => Promise<Map<string, string>>;
-  /** Default { feature: "public", bug: "public" }. Only published cards are ever shown to others. */
+  /** Default { feature: "public", bug: "public" }. Only shareable, published cards are ever shown to others. */
   visibility?: Partial<Record<CardKind, VisibilityMode>>;
+  /**
+   * Whether "Share on the public board" starts ticked, per kind. Default
+   * { feature: false, bug: false }: a pre-ticked box is not valid consent (FB-0009).
+   */
+  shareDefault?: Partial<Record<CardKind, boolean>>;
   /** Kinds users may create. Default ["feature", "bug"]. */
   kinds?: CardKind[];
   /** Tabs the client shows. Default ["feature", "bug", "changelog"]. */
@@ -344,6 +362,7 @@ export interface UserExport {
     locale: string | null;
     context: CardContext | null;
     stage: Stage;
+    shareable: boolean;
     published: boolean;
     hidden: boolean;
     createdAt: string;
@@ -360,7 +379,7 @@ export interface ForgetResult {
   cardsAnonymised: number;
 }
 
-/** One row for `importCards`: imported cards are unpublished and skip limits. */
+/** One row for `importCards`: imported cards are unpublished, not shareable and skip limits. */
 export interface ImportCard {
   authorId: string;
   space?: string;

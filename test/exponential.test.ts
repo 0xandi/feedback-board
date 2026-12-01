@@ -14,7 +14,7 @@ function fakeFetch(respond: (url: string, body: any) => { status?: number; json:
   return { fn, calls };
 }
 
-const card: OutgoingCard = { key: "card-1", kind: "feature", title: "Dark mode", body: "Please", context: null, locale: null, fillMs: 1000 };
+const card: OutgoingCard = { key: "card-1", kind: "feature", title: "Dark mode", body: "Please", context: null, locale: null, fillMs: 1000, shareable: false };
 const fields = { title: "title", body: "details" };
 const make = (fn: typeof fetch, extra: Partial<Parameters<typeof exponential>[0]> = {}) =>
   exponential({ baseUrl: "https://exp.test/", formSlug: "board", fields, fetch: fn, ...extra });
@@ -27,12 +27,12 @@ const row = (ref: string, extra: Record<string, unknown> = {}) => ({
 describe("formatCardForTracker", () => {
   it("starts with the user-input notice and ends with kind, locale and one line per context field", () => {
     const { title, body } = formatCardForTracker(
-      { kind: "bug", title: "Crash", body: "It broke\n\nTwice", locale: "de-AT", context: { url: "/a\n/b", appVersion: "1.2" } },
+      { kind: "bug", title: "Crash", body: "It broke\n\nTwice", locale: "de-AT", context: { url: "/a\n/b", appVersion: "1.2" }, shareable: true },
       { maxLength: 5000 },
     );
     expect(title).toBe("Crash");
     expect(body).toBe(
-      `${USER_INPUT_NOTICE}\n\nIt broke\n\nTwice\n\n---\nKind: Bug report\nLocale: de-AT\nurl: /a /b\nappVersion: 1.2`,
+      `${USER_INPUT_NOTICE}\n\nIt broke\n\nTwice\n\n---\nKind: Bug report\nVisibility: shared on the public board\nLocale: de-AT\nurl: /a /b\nappVersion: 1.2`,
     );
   });
 
@@ -55,7 +55,7 @@ describe("formatCardForTracker", () => {
     const tight = formatCardForTracker(big, { maxLength: 1000 });
     expect(tight.body.length).toBe(1000);
     expect(tight.body).not.toContain("key0");
-    expect(tight.body).toMatch(/b…\n\n---\nKind: Feature request$/);
+    expect(tight.body).toMatch(/b…\n\n---\nKind: Feature request\nVisibility: team only \(author did not share\)$/);
   });
 });
 
@@ -68,7 +68,7 @@ describe("exponential tracker", () => {
     expect(await tracker.submit({ ...card, locale: "en", context: { url: "/x" } })).toEqual({ ref: "ins1.sig" });
     expect(calls[0]!.url).toBe("https://exp.test/api/forms/board/submit");
     expect(calls[0]!.body).toEqual({
-      data: { title: "Dark mode", details: `${USER_INPUT_NOTICE}\n\nPlease\n\n---\nKind: Feature request\nLocale: en\nurl: /x` },
+      data: { title: "Dark mode", details: `${USER_INPUT_NOTICE}\n\nPlease\n\n---\nKind: Feature request\nVisibility: team only (author did not share)\nLocale: en\nurl: /x` },
       honeypot: "",
       elapsedMs: 3000,
     });
@@ -82,7 +82,7 @@ describe("exponential tracker", () => {
     const body: string = calls[0]!.body.data.details;
     expect(body.length).toBeLessThanOrEqual(5000);
     expect(body.startsWith(USER_INPUT_NOTICE)).toBe(true);
-    expect(body).toContain("Kind: Feature request\nLocale: en");
+    expect(body).toContain("Kind: Feature request\nVisibility: team only (author did not share)\nLocale: en");
   });
 
   it("always prefixes bug titles, and fills the category field when the form maps one", async () => {

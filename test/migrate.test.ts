@@ -29,6 +29,13 @@ describe("migrate", () => {
     expect(await sql(`SELECT count(*)::int AS n FROM ${S}.withdrawals`, [])).toEqual([{ n: 0 }]);
   });
 
+  it("version 3 adds cards.shareable; existing cards become not shareable", async () => {
+    await migrateTo(transaction, S, 2);
+    await sql(`INSERT INTO ${S}.cards (author_id, kind, title) VALUES ('alice', 'feature', 'Old card')`, []);
+    expect(await make().api.migrate()).toEqual({ from: 2, to: SCHEMA_VERSION });
+    expect(await sql(`SELECT shareable FROM ${S}.cards`, [])).toEqual([{ shareable: false }]);
+  });
+
   it("refuses a v0.1 schema", async () => {
     await sql(`CREATE SCHEMA ${S}`, []);
     await sql(`CREATE TABLE ${S}.cards (id uuid PRIMARY KEY, scope text)`, []);

@@ -41,6 +41,7 @@ import {
 export interface BoardApi {
   list(user: BoardUser, options: { space?: string; kind: CardKind }): Promise<ListResult>;
   create(user: BoardUser, input: NewCard): Promise<{ card: Card }>;
+  /** Title and body while editable; `shareable` at any time (author only). */
   edit(user: BoardUser, cardId: string, input: CardEdit): Promise<{ card: Card }>;
   remove(user: BoardUser, cardId: string): Promise<void>;
   vote(user: BoardUser, cardId: string, on: boolean): Promise<{ card: Card }>;
@@ -51,7 +52,10 @@ export interface BoardApi {
   markSeen(user: BoardUser, cardIds?: string[], options?: { space?: string }): Promise<{ unread: number }>;
   /** Operator, with or without a tracker. `on = false` undoes a hide. */
   hide(user: BoardUser, cardId: string, on?: boolean): Promise<{ card: Card }>;
-  /** Operator, only without a tracker. A rewritten title or body replaces the card text. */
+  /**
+   * Operator, only without a tracker. A rewritten title or body replaces the
+   * card text. Publishing a card its author did not share is a `conflict`.
+   */
   publish(user: BoardUser, cardId: string, options?: { on?: boolean; title?: string; body?: string }): Promise<{ card: Card }>;
   /** Operator, only without a tracker. Moves the card's duplicates too. */
   setStage(user: BoardUser, cardId: string, stage: Stage): Promise<{ card: Card }>;
@@ -152,7 +156,7 @@ function kindOf(value: unknown, allowed: readonly CardKind[] = KINDS): CardKind 
   return value as CardKind;
 }
 
-function booleanOf(value: unknown, fallback: boolean, field: "on"): boolean {
+function booleanOf(value: unknown, fallback: boolean, field: "on" | "shareable"): boolean {
   if (value === undefined) return fallback;
   if (typeof value !== "boolean") invalid(`\`${field}\` must be true or false`, { field });
   return value;
@@ -218,15 +222,21 @@ export function createBoard(input: BoardConfig): Board {
     return { viewer: { userId: user.id, space, operator, visibility: sc.visibility }, sc };
   }
 
-  /** Author-only actions: not there or invisible is not_found, not yours is forbidden, not editable is conflict. */
-  function assertEditable(row: (CardRow & { visible: boolean }) | null, userId: string): CardRow {
+  /** Author-only actions: not there or invisible is not_found, not yours is forbidden. */
+  function assertAuthor(row: (CardRow & { visible: boolean }) | null, userId: string): CardRow {
     if (!row) throw notFound();
     if (row.authorId !== userId) {
       if (row.visible) throw new BoardError("forbidden", "Only the author can change this card");
       throw notFound();
     }
-    if (!row.card.editable) throw new BoardError("conflict", "This card can no longer be changed");
     return row;
+  }
+
+  /** As `assertAuthor`, and not editable is conflict. */
+  function assertEditable(row: (CardRow & { visible: boolean }) | null, userId: string): CardRow {
+    const own = assertAuthor(row, userId);
+    if (!own.card.editable) throw new BoardError("conflict", "This card can no longer be changed");
+    return own;
   }
 
   async function readCard(viewer: Viewer, id: string, q: Sql = sql): Promise<Card> {
@@ -287,6 +297,7 @@ export function createBoard(input: BoardConfig): Board {
           kinds: sc.kinds,
           tabs: raw.changelog ? sc.tabs : sc.tabs.filter((t) => t !== "changelog"),
           visibility: sc.visibility,
+          shareDefault: config.shareDefault,
           showAuthors: sc.showAuthors,
           titleMax: limits.titleMax,
           bodyMax: limits.bodyMax,
@@ -305,6 +316,7 @@ export function createBoard(input: BoardConfig): Board {
       const context = contextOf(input.context);
       const locale = localeOf(input.locale);
       const fillMs = fillMsOf(input.fillMs);
+      const shareable = booleanOf(input.shareable, config.shareDefault[kind], "shareable");
 
       const id = await raw.transaction(async (q) => {
         await storage.lockCreates(q);
@@ -330,7 +342,7 @@ export function createBoard(input: BoardConfig): Board {
         }
         return storage.insertCard(q, {
           space: u.space, authorId: u.id, kind, title, body, searchText: searchText(title, body),
-          locale, context, fillMs,
+          locale, context, fillMs, shareable,
         });
       });
 
@@ -347,19 +359,29 @@ export function createBoard(input: BoardConfig): Board {
       await ensureReady();
       const u = userOf(user);
       const id = cardIdOf(cardId);
-      if (!isObject(input) || (input.title === undefined && input.body === undefined)) {
-        invalid("Send a title or a description", { field: "title" });
+      if (!isObject(input) || (input.title === undefined && input.body === undefined && input.shareable === undefined)) {
+        invalid("Send a title, a description or shareable", { field: "title" });
       }
       const title = input.title === undefined ? undefined : titleOf(input.title, limits.titleMax);
       const body = input.body === undefined ? undefined : bodyOf(input.body, limits.bodyMax);
+      const shareable = input.shareable === undefined ? undefined : booleanOf(input.shareable, false, "shareable");
+      const textChange = title !== undefined || body !== undefined;
       const { viewer } = await viewerOf(u, u.space, false);
       await raw.transaction(async (q) => {
-        const row = assertEditable(await storage.getInSpace(q, viewer, id, true), u.id);
-        await storage.updateText(q, id, {
-          title, body, searchText: searchText(title ?? row.card.title, body ?? row.card.body),
-        });
+        const found = await storage.getInSpace(q, viewer, id, true);
+        // Sharing is outside the editable rule: withdrawing consent must always work (FB-0009).
+        const row = textChange ? assertEditable(found, u.id) : assertAuthor(found, u.id);
+        if (textChange) {
+          await storage.updateText(q, id, {
+            title, body, searchText: searchText(title ?? row.card.title, body ?? row.card.body),
+          });
+        }
+        if (shareable !== undefined) await storage.setShareable(q, id, shareable);
       });
-      return { card: await readCard(viewer, id) };
+      // Through getInSpace: an author may change sharing on a card an operator hid.
+      const row = await storage.getInSpace(sql, viewer, id);
+      if (!row) throw notFound();
+      return { card: row.card };
     },
 
     async remove(user, cardId) {
@@ -461,6 +483,9 @@ export function createBoard(input: BoardConfig): Board {
       const title = options.title === undefined ? undefined : titleOf(options.title, limits.titleMax);
       const body = options.body === undefined ? undefined : bodyOf(options.body, limits.bodyMax);
       return operatorAction(user, cardId, { trackerAllowed: false }, async (q, row) => {
+        if (published && !row.card.shareable) {
+          throw new BoardError("conflict", "The author did not share this card");
+        }
         await storage.setPublished(q, row.card.id, published);
         if (title !== undefined || body !== undefined) {
           await storage.updateText(q, row.card.id, {
@@ -551,7 +576,7 @@ export function createBoard(input: BoardConfig): Board {
           return {
             space: spaceOf(row.space), authorId: row.authorId, kind: kindOf(row.kind), title, body,
             searchText: searchText(title, body), locale: localeOf(row.locale), context: contextOf(row.context),
-            fillMs: null, createdAt,
+            fillMs: null, shareable: false, createdAt,
           };
         } catch (error) {
           if (error instanceof BoardError) throw new BoardError(error.code, `Row ${i}: ${error.message}`, error.detail);
