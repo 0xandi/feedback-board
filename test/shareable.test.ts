@@ -149,7 +149,8 @@ describe("tracker mode and trailer", () => {
     await b.api.create(bob, { kind: "feature", title: "Shared one", shareable: true });
     await pastEditWindow();
     await b.api.sync({ force: true });
-    expect(tracker.submitted.map((c) => [c.title, c.shareable])).toEqual([
+    // Cards created in the same instant may be filed in either order.
+    expect(tracker.submitted.map((c) => [c.title, c.shareable]).sort()).toEqual([
       ["Private one", false],
       ["Shared one", true],
     ]);
