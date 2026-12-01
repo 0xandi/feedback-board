@@ -19,6 +19,7 @@ export interface BoardApi {
     }>;
     exportUser(userId: string): Promise<UserExport>;
     forgetUser(userId: string): Promise<ForgetResult>;
+    get(user: BoardUser, cardId: string): Promise<CardDetail>;
     hide(user: BoardUser, cardId: string, on?: boolean): Promise<{
         card: Card;
     }>;
@@ -62,6 +63,11 @@ export interface BoardApi {
     sync(options?: {
         force?: boolean;
     }): Promise<SyncResult>;
+    triage(user: BoardUser, options?: {
+        space?: string;
+        kind?: CardKind | null;
+        limit?: number;
+    }): Promise<TriageResult>;
     updates(user: BoardUser, options?: {
         space?: string;
         limit?: number;
@@ -82,7 +88,9 @@ export interface BoardConfig {
         where: string;
         cardId?: string;
     }) => void;
+    onOperatorRequest?: (request: OperatorRequest) => void | Promise<void>;
     onUpdate?: (card: UpdatedCard, followers: string[]) => void | Promise<void>;
+    operatorKeys?: OperatorKey[];
     resolveNames?: (ids: string[]) => Promise<Map<string, string>>;
     schema?: string;
     settings?: (space: string) => SpaceSettings | Promise<SpaceSettings>;
@@ -109,7 +117,7 @@ export type BoardErrorCode = "invalid" | "unauthorized" | "forbidden" | "not_fou
 
 export interface BoardErrorDetail {
     field?: "kind" | "title" | "body" | "context" | "stage" | "of" | "on" | "space" | "user" | "q" | "row" | "limit" | "cardIds" | "shareable";
-    limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute";
+    limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute" | "operatorKeyRequestsPerMinute";
     max?: number;
     retryAfter?: number;
 }
@@ -144,6 +152,15 @@ export interface Card {
 }
 
 export type CardContext = Record<string, string>;
+
+export interface CardDetail {
+    card: Card;
+    merged: {
+        id: string;
+        title: string;
+        author: "user" | "team";
+    }[];
+}
 
 export interface CardEdit {
     body?: string;
@@ -242,6 +259,7 @@ export interface Limits {
     cardsPerDay: number;
     cardsPerSpacePerDay: number;
     openCardsPerUser: number;
+    operatorKeyRequestsPerMinute: number;
     titleMax: number;
     votesPerMinute: number;
 }
@@ -273,6 +291,21 @@ export interface NewCard {
     title: string;
 }
 
+export interface OperatorKey {
+    expires: string;
+    name: string;
+    readOnly?: boolean;
+    sha256: string;
+}
+
+export interface OperatorRequest {
+    cardId?: string;
+    key: string;
+    method: string;
+    path: string;
+    status: number;
+}
+
 export interface OutgoingCard {
     body: string;
     context: CardContext | null;
@@ -283,6 +316,8 @@ export interface OutgoingCard {
     shareable: boolean;
     title: string;
 }
+
+export function parseOperatorKeys(text: string | undefined | null): OperatorKey[];
 
 export function parseTrackerBody(body: string): string;
 
@@ -352,6 +387,10 @@ export interface TrackerStatus {
 }
 
 export type Transaction = <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>;
+
+export interface TriageResult {
+    cards: Card[];
+}
 
 export interface Update {
     at: string;

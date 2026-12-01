@@ -24,6 +24,7 @@ import {
   type BoardUser,
   type Card,
   type CardContext,
+  type CardDetail,
   type CardEdit,
   type CardKind,
   type ChangelogResult,
@@ -34,6 +35,7 @@ import {
   type Sql,
   type Stage,
   type SyncResult,
+  type TriageResult,
   type UpdatesResult,
   type UserExport,
 } from "./types.js";
@@ -46,6 +48,13 @@ export interface BoardApi {
   remove(user: BoardUser, cardId: string): Promise<void>;
   vote(user: BoardUser, cardId: string, on: boolean): Promise<{ card: Card }>;
   similar(user: BoardUser, options: { space?: string; kind: CardKind; text: string }): Promise<{ cards: Card[] }>;
+  /**
+   * Operator: user cards waiting for triage (not hidden, merged or published,
+   * stage received), oldest first. `kind` omitted gives both; `limit` 1..100, default 20.
+   */
+  triage(user: BoardUser, options?: { space?: string; kind?: CardKind | null; limit?: number }): Promise<TriageResult>;
+  /** Operator: one card with operator fields and the cards merged into it. */
+  get(user: BoardUser, cardId: string): Promise<CardDetail>;
   /** Unseen updates on followed cards in the space. `limit` 0..50 (default 50); 0 only counts, in one query. */
   updates(user: BoardUser, options?: { space?: string; limit?: number }): Promise<UpdatesResult>;
   /** Marks updates seen: on `cardIds` only (at most 100; unknown ids are ignored), or all when omitted. */
@@ -79,6 +88,19 @@ export interface Board {
   handler(request: Request): Promise<Response>;
   api: BoardApi;
 }
+
+/** What the handler needs beyond the api for operator keys. Internal. */
+export interface KeyAccess {
+  /** Marks this user object as an operator by key: the api then skips `isOperator`. */
+  asOperator(user: BoardUser): BoardUser;
+  /** Counts one request of the key; throws `rate` over `operatorKeyRequestsPerMinute`. */
+  countRequest(name: string): Promise<void>;
+  /** Runs a hook after the response; its failure goes to onError. */
+  fire(where: string, cardId: string | undefined, fn: () => unknown): void;
+}
+
+const TRIAGE_DEFAULT = 20;
+const TRIAGE_MAX = 100;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CONTEXT_KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
@@ -213,8 +235,20 @@ export function createBoard(input: BoardConfig): Board {
     }
   }
 
-  async function isOperator(user: BoardUser): Promise<boolean> {
+  /** User objects the handler authenticated with an operator key. Hosts cannot add to it. */
+  const keyUsers = new WeakSet<BoardUser>();
+
+  /** `original` is the object the caller passed (a key user), `user` the normalised one for the host. */
+  async function isOperator(user: BoardUser, original: BoardUser = user): Promise<boolean> {
+    if (keyUsers.has(original)) return true;
     return raw.isOperator ? (await raw.isOperator(user)) === true : false;
+  }
+
+  /** As `userOf`, and not an operator is forbidden. */
+  async function operatorOf(user: BoardUser): Promise<BoardUser & { space: string }> {
+    const u = userOf(user);
+    if (!(await isOperator(u, user))) throw new BoardError("forbidden", "Only operators can do this");
+    return u;
   }
 
   async function viewerOf(user: BoardUser & { space: string }, space: string, operator: boolean): Promise<{ viewer: Viewer; sc: SpaceConfig }> {
@@ -252,8 +286,7 @@ export function createBoard(input: BoardConfig): Board {
     action: (q: Sql, row: CardRow, viewer: Viewer) => Promise<void>,
   ): Promise<{ card: Card }> {
     await ensureReady();
-    const u = userOf(user);
-    if (!(await isOperator(u))) throw new BoardError("forbidden", "Only operators can do this");
+    const u = await operatorOf(user);
     if (tracked && !options.trackerAllowed) throw new BoardError("forbidden", "The tracker decides this");
     const id = cardIdOf(cardId);
     const { viewer } = await viewerOf(u, u.space, true);
@@ -277,7 +310,7 @@ export function createBoard(input: BoardConfig): Board {
       const u = userOf(user);
       const space = spaceOf(options?.space ?? u.space);
       const kind = kindOf(options?.kind);
-      const operator = await isOperator(u);
+      const operator = await isOperator(u, user);
       const { viewer, sc } = await viewerOf(u, space, operator);
       const rows = await storage.list(viewer, kind);
       if (sc.showAuthors && raw.resolveNames && rows.length > 0) {
@@ -434,6 +467,30 @@ export function createBoard(input: BoardConfig): Board {
       const { viewer } = await viewerOf(u, space, false);
       const rows = await storage.similar(viewer, kind, likePatterns(prefixes));
       return { cards: rank(rows.map((r) => r.card), prefixes) };
+    },
+
+    async triage(user, options) {
+      await ensureReady();
+      const u = await operatorOf(user);
+      if (options !== undefined && !isObject(options)) invalid("Send { space?, kind?, limit? }");
+      const space = spaceOf(options?.space ?? u.space);
+      const kind = options?.kind === undefined || options.kind === null ? null : kindOf(options.kind);
+      const limit = options?.limit ?? TRIAGE_DEFAULT;
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > TRIAGE_MAX) {
+        invalid(`\`limit\` must be an integer from 1 to ${TRIAGE_MAX}`, { field: "limit", max: TRIAGE_MAX });
+      }
+      const { viewer } = await viewerOf(u, space, true);
+      const rows = await storage.triage(viewer, kind, limit);
+      return { cards: rows.map((r) => r.card) };
+    },
+
+    async get(user, cardId) {
+      await ensureReady();
+      const u = await operatorOf(user);
+      const id = cardIdOf(cardId);
+      const { viewer } = await viewerOf(u, u.space, true);
+      const card = await readCard(viewer, id);
+      return { card, merged: await storage.mergedInto(viewer, id) };
     },
 
     async updates(user, options) {
@@ -608,5 +665,27 @@ export function createBoard(input: BoardConfig): Board {
     },
   };
 
-  return { api, handler: createHandler({ api, config }) };
+  const keys: KeyAccess = {
+    asOperator(user) {
+      keyUsers.add(user);
+      return user;
+    },
+    async countRequest(name) {
+      await ensureReady();
+      const max = limits.operatorKeyRequestsPerMinute;
+      await raw.transaction(async (q) => {
+        const counted = await storage.countAction(q, `key:${name}`, "operator", "1 minute");
+        if (counted.count > max) {
+          throw new BoardError("rate", "This operator key is sending too many requests. Please wait a moment.", {
+            limit: "operatorKeyRequestsPerMinute",
+            max,
+            retryAfter: counted.retryAfter,
+          });
+        }
+      });
+    },
+    fire,
+  };
+
+  return { api, handler: createHandler({ api, config, keys }) };
 }

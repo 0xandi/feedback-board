@@ -1,6 +1,7 @@
 import { afterEach, beforeEach } from "vitest";
 
-import { createBoard, type BoardConfig, type BoardUser, type Sql, type Transaction } from "../src/index.js";
+import { createBoard, type BoardConfig, type BoardUser, type OperatorKey, type Sql, type Transaction } from "../src/index.js";
+import { createKey, hashKey } from "../src/keys.js";
 import { testDb, type TestDb } from "./db.js";
 
 export const alice: BoardUser = { id: "alice" };
@@ -91,4 +92,13 @@ export async function assertVoteInvariant() {
     [],
   );
   if (rows.length > 0) throw new Error(`vote invariant broken for ${rows.length} card(s)`);
+}
+
+/** "YYYY-MM-DD" `days` from today (negative: in the past). */
+export const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+/** A fresh operator key and its `operatorKeys` entry (expires in 30 days unless `extra` says otherwise). */
+export async function operatorKey(name: string, extra: Partial<OperatorKey> = {}) {
+  const key = createKey();
+  return { key, entry: { name, sha256: await hashKey(key), expires: inDays(30), ...extra } };
 }
