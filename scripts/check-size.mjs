@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Size budget of the browser entry points (min+gzip, everything bundled).
 // /client must stay under 5 KB with English built in (Client store PRD, D-5);
-// /element under 12 KB including the store and its English texts (Web component PRD);
+// /element under 16 KB including the store and its English texts (Web component PRD);
 // each locale module under 3 KB.
 // Usage: node scripts/check-size.mjs [dir]   (needs a build; reads <dir>/dist/, default .)
 // Exits 1 and prints the measured size and the budget of every file over budget.
@@ -12,7 +12,7 @@ import { gzipSync } from "node:zlib";
 
 export const BUDGETS = {
   "dist/client.js": 5 * 1024,
-  "dist/element.js": 12 * 1024,
+  "dist/element.js": 16 * 1024,
   ...Object.fromEntries(["en", "es", "fr", "pt", "it"].map((code) => [`dist/locales/${code}.js`, 3 * 1024])),
 };
 

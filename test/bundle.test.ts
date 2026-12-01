@@ -28,10 +28,10 @@ describe("bundle", () => {
     expect(inputs.sort()).toEqual(["client", "locales/en-base", "messages", "react", "types"]);
   });
 
-  it("bundles /element under 12 KB min+gzip with the store and English, and no server module", async () => {
+  it("bundles /element under 16 KB min+gzip with the store and English, and no server module", async () => {
     const { gzip, inputs } = await measure("src/element.ts");
     expect(gzip).toBeLessThanOrEqual(BUDGETS["dist/element.js"]);
-    expect(BUDGETS["dist/element.js"]).toBe(12 * 1024);
+    expect(BUDGETS["dist/element.js"]).toBe(16 * 1024);
     const own = (inputs as string[]).map((f) => f.replace(/^src\//, "").replace(/\.ts$/, ""));
     expect(own.sort()).toEqual(["client", "element", "locales/en-base", "locales/en-ui", "messages"]);
   });

@@ -197,7 +197,7 @@ Put `BoardProvider` in the layout (a client component) so a nav badge (`useUpdat
 
 ### Web component
 
-`feedback-board/element` registers `<feedback-board>`: the whole board (Feature requests, Bug reports, Changelog) in one tag, built on the client store. Under 12 KB min+gzip including the store and English.
+`feedback-board/element` registers `<feedback-board>`: the whole board (Feature requests, Bug reports, Changelog) in one tag, built on the client store. Under 16 KB min+gzip including the store and English.
 
 ```html
 <script type="module">import "feedback-board/element";</script>

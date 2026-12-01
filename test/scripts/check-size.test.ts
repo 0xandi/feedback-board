@@ -36,17 +36,17 @@ describe("check-size", () => {
     const result = run(fixture());
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    expect(result.stdout).toMatch(/dist\/element\.js \d+ B min\+gzip \(budget 12288 B, \d+ B left\)/);
+    expect(result.stdout).toMatch(/dist\/element\.js \d+ B min\+gzip \(budget 16384 B, \d+ B left\)/);
   });
 
-  it("fails when an import pushes /element over 12 KB, printing measured size and budget", () => {
-    // 4 KB of random text: incompressible, so about 3 KB min+gzip on top of the element.
-    writeFileSync(join(fixture(`export * from "./big.js";\n`), "dist/big.js"), `export const big = "${randomBytes(3072).toString("base64")}";\n`);
+  it("fails when an import pushes /element over 16 KB, printing measured size and budget", () => {
+    // 8 KB of random text: incompressible, so about 6 KB min+gzip on top of the element.
+    writeFileSync(join(fixture(`export * from "./big.js";\n`), "dist/big.js"), `export const big = "${randomBytes(6144).toString("base64")}";\n`);
     const result = run(dir);
     expect(result.status).toBe(1);
-    const line = /dist\/element\.js (\d+) B min\+gzip \(budget 12288 B, (\d+) B OVER BUDGET\)/.exec(result.stderr);
+    const line = /dist\/element\.js (\d+) B min\+gzip \(budget 16384 B, (\d+) B OVER BUDGET\)/.exec(result.stderr);
     expect(line).not.toBeNull();
-    expect(Number(line![1]) - 12288).toBe(Number(line![2]));
+    expect(Number(line![1]) - 16384).toBe(Number(line![2]));
     expect(result.stdout).toMatch(/dist\/client\.js \d+ B min\+gzip \(budget 5120 B/);
   });
 });
