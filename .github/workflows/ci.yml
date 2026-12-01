@@ -128,7 +128,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       # Fails with the measured size and the budget when an entry is over it.
-      - name: bundle sizes (/client 5 KB, /element 12 KB, locales 3 KB min+gzip)
+      - name: bundle sizes (/client 5 KB, /element 16 KB plus its lazy operator chunk 2 KB, locales 3 KB min+gzip)
         run: node scripts/check-size.mjs
 
   migrations:

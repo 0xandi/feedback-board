@@ -12,6 +12,7 @@
  * does not exist (Node, server rendering): it registers only in a browser.
  */
 import { createBoardClient, operatorActions, type BoardClient, type BoardSnapshot, type ClientError, type OperatorAction, type Result } from "./client.js";
+import type { OperatorView } from "./element-operator.js";
 import enUi from "./locales/en-ui.js";
 import { format, mergeMessages, type DeepPartial, type Messages, type Msg, type UiMessages } from "./messages.js";
 import type { Card, CardContext, CardKind, ChangelogEntry, Stage, Tab } from "./types.js";
@@ -57,7 +58,6 @@ declare global {
 }
 
 const TABS: Tab[] = ["feature", "bug", "changelog"];
-const STAGES: Stage[] = ["received", "reviewing", "planned", "in_progress", "done", "closed"];
 const COLUMNS: Stage[][] = [["received", "reviewing"], ["planned"], ["in_progress"], ["done"]];
 
 const CSS = `:host{--_s:var(--fb-surface,color-mix(in srgb,currentColor 5%,#0000));--_b:1px solid var(--fb-border,color-mix(in srgb,currentColor 22%,#0000));--_a:var(--fb-accent,light-dark(#0a5fc2,#7cc4ff));--_r:var(--fb-radius,8px);--_g:var(--fb-gap,16px);display:block;color:var(--fb-fg,currentColor);background:var(--fb-bg,#0000);font-family:var(--fb-font,inherit);font-size:var(--fb-font-size,inherit);line-height:1.45}
@@ -101,6 +101,9 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...
   return el;
 }
 const btn = (part: string, click: (e: Event) => void, ...kids: Kid[]) => h("button", { type: "button", part: `button ${part}`.trim(), click }, ...kids);
+
+/** The operator tools, loaded once per page the first time a viewer is an operator. */
+let operatorTools: typeof import("./element-operator.js") | undefined;
 
 interface CardView {
   li: HTMLLIElement;
@@ -146,6 +149,7 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
   let sending = false;
   let hintSaid = "";
   let changelogFrom: unknown;
+  let opLoad: Promise<void> | undefined;
   const views = new Map<string, CardView>();
   const hintViews = new Map<string, CardView>();
   const panels = new Map<Tab, Panel>();
@@ -168,6 +172,16 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
   function fail(action: BoardErrorAction, error: ClientError) {
     text(alert, error.message);
     emit("board-error", { action, error });
+  }
+  /** Loads the operator tools once; a failure is a `board-error` and is tried again on `reload()` or reconnect. */
+  function loadOperator() {
+    opLoad ??= import("./element-operator.js").then(
+      (tools) => {
+        operatorTools = tools;
+        schedule();
+      },
+      () => fail("operator", { code: "network", message: c!.describe({ code: "network" }) }),
+    );
   }
 
   // Skeleton, built once.
@@ -313,7 +327,6 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     const art = h("article", { tabindex: "-1", "aria-labelledby": title.id }, title, body, tags, h("div", { class: "meta" }, date, author, detailsBtn, v.el), more);
     const li = h("li", {}, art);
     let card = first;
-    let ctxFrom: unknown;
     let tagKey = "";
 
     // Own card: share toggle, Edit and Delete with an inline confirmation.
@@ -337,42 +350,9 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     const confirm = h("div", { class: "row", hidden: true, keydown: (e: KeyboardEvent) => e.key === "Escape" && keep() }, confirmText, reallyBtn, keepBtn);
     const own = h("div", { class: "more" }, h("label", { class: "row" }, shareBox, shareLabel), actions, confirm);
 
-    // Operator controls: shown as the server allows them.
-    const opHead = h("p", { class: "note" });
-    const hideBtn = btn("", () => act("hide", () => c!.operator.hide(cid, !card.hidden)));
-    const pubBtn = btn("", () => act("publish", () => c!.operator.publish(cid, { on: !card.published })));
-    const stageLabel = h("span");
-    const stageSel = h("select", { part: "input", change: () => act("stage", () => c!.operator.setStage(cid, stageSel.value as Stage)) });
-    const stageRow = h("label", {}, stageLabel, stageSel);
-    const dupLabel = h("span");
-    const filterLabel = h("span");
-    const dupFilter = h("input", { part: "input", input: () => dupOptions() });
-    const dupSel = h("select", { part: "input", change: () => act("duplicate", () => c!.operator.markDuplicate(cid, dupSel.value || null)) });
-    const dupRow = h("div", {}, h("label", {}, filterLabel, dupFilter), h("label", {}, dupLabel, dupSel));
-    const ctxHead = h("p", { class: "note" });
-    const ctx = h("dl");
-    const op = h("div", { class: "more" }, opHead, h("div", { class: "row" }, hideBtn, pubBtn), stageRow, dupRow, ctxHead, ctx);
-    more.append(own, op);
-
-    /** Fills the stage and duplicate selects, leaving a focused one alone. */
-    function selects() {
-      if (root.activeElement !== stageSel) {
-        stageSel.replaceChildren(...STAGES.map((st) => h("option", { value: st }, c!.stageName(kind, st))));
-        stageSel.value = card.stage;
-      }
-      if (root.activeElement !== dupSel && root.activeElement !== dupFilter) dupOptions();
-    }
-    function dupOptions() {
-      const q = dupFilter.value.trim().toLowerCase();
-      // Titles become text nodes (append of a string), never HTML.
-      dupSel.replaceChildren(
-        h("option", { value: "" }, m(u.operator.duplicateNone)),
-        ...s.lists[kind].cards
-          .filter((x) => x.id !== cid && (x.id === card.duplicateOf || x.title.toLowerCase().includes(q)))
-          .map((x) => h("option", { value: x.id }, x.title)),
-      );
-      dupSel.value = card.duplicateOf ?? "";
-    }
+    // Operator controls: from the lazily loaded operator module, shown as the server allows them.
+    let op: OperatorView | undefined;
+    more.append(own);
 
     /** The author's share toggle ("edit") or an operator action. */
     async function act(action: OperatorAction | "edit", call: () => Promise<Result<Card>>) {
@@ -406,7 +386,7 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
       art.classList.toggle("open", open);
       set(detailsBtn, "aria-expanded", String(open));
       if (open) {
-        selects();
+        op?.selects();
         if (updated().has(cid)) {
           void c!.markSeen([cid]).then((r) =>
             r.ok ? emit("updates-seen", { cardIds: [cid], unread: c!.getSnapshot().updates.unseen }) : fail("seen", r.error),
@@ -459,24 +439,11 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
         text(keepBtn, m(u.card.deleteKeep));
         text(confirmText, m(u.card.deleteConfirm));
 
-        op.hidden = !opAllowed.length;
-        text(opHead, m(u.operator.heading));
-        text(hideBtn, m(x.hidden ? u.operator.unhide : u.operator.hide));
-        pubBtn.hidden = !opAllowed.includes("publish");
-        text(pubBtn, m(x.published ? u.operator.unpublish : u.operator.publish));
-        stageRow.hidden = !opAllowed.includes("stage");
-        text(stageLabel, m(u.operator.stage));
-        dupRow.hidden = !opAllowed.includes("duplicate");
-        text(dupLabel, m(u.operator.duplicate));
-        text(filterLabel, m(u.operator.duplicateFilter));
-        if (!more.hidden && opAllowed.length) selects();
-        const context = s.info?.operator ? x.context : null;
-        ctxHead.hidden = ctx.hidden = !context || !Object.keys(context).length;
-        text(ctxHead, m(u.operator.context));
-        if (context !== ctxFrom) {
-          ctxFrom = context;
-          ctx.replaceChildren(...Object.entries(context ?? {}).flatMap(([k, val]) => [h("dt", {}, k), h("dd", {}, String(val))]));
+        if (!op && opAllowed.length && operatorTools) {
+          op = operatorTools.operatorView({ root, h, btn, text, client: () => c!, snapshot: () => s, ui: () => u, m, act }, x);
+          more.append(op.el);
         }
+        op?.update(x, opAllowed, !more.hidden);
       },
     };
   }
@@ -541,6 +508,7 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     wrap.hidden = !c;
     if (!c) return;
     s = c.getSnapshot();
+    if (s.info?.operator && !operatorTools) loadOperator();
     if (uFrom !== c.messages) {
       u = mergeMessages(enUi, c.messages.ui);
     }
@@ -733,6 +701,7 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
   return {
     connect() {
       unsub?.();
+      if (!operatorTools) opLoad = undefined;
       c = board.client;
       const wanted = board.getAttribute("tab");
       if (TABS.includes(wanted as Tab)) tab = wanted as Tab;
@@ -756,6 +725,7 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     },
     tab: () => tab,
     reload() {
+      if (!operatorTools) opLoad = undefined;
       if (!c) return;
       if (isKind(tab)) void c.reload(tab);
       else void c.loadChangelog();
