@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # The package has no runtime dependencies (scripts/check-deps.mjs fails if it
+  # gets one), so these are devDependencies only.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    versioning-strategy: increase
+    groups:
+      dev-dependencies:
+        dependency-type: development
+        patterns: ["*"]
