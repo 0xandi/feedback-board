@@ -70,6 +70,73 @@ describe("handler", () => {
     expect(await badKind.json()).toMatchObject({ error: { code: "invalid", detail: { field: "kind" } } });
   });
 
+  it("refuses a 1 MB chunked body without reading more than about 64 KB of it", async () => {
+    const b = await board();
+    const chunk = new TextEncoder().encode(" ".repeat(16 * 1024));
+    let pulled = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (pulled >= 1024 * 1024) return controller.close();
+          pulled += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const res = await b.handler(
+      new Request("http://host.test/api/feedback/cards", {
+        method: "POST",
+        headers: { "x-user": alice.id, "content-type": "application/json" },
+        body: stream,
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: "invalid", message: "The request body is too large" } });
+    expect(cancelled).toBe(true);
+    // 64 KB plus the chunk that crossed the cap and what the runtime buffers ahead.
+    expect(pulled).toBeLessThanOrEqual(64 * 1024 + 4 * chunk.byteLength);
+  });
+
+  it("refuses a content-length that is not a number", async () => {
+    const b = await board();
+    const res = await request(b, "POST", "/cards", {
+      user: alice,
+      body: { kind: "feature", title: "Odd length" },
+      headers: { "content-length": "abc" },
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: "invalid" } });
+    expect((await b.api.list(alice, { kind: "feature" })).cards).toEqual([]);
+  });
+
+  it("reads a chunked body under the cap", async () => {
+    const b = await board();
+    const bytes = new TextEncoder().encode(JSON.stringify({ kind: "feature", title: "Chunked card" }));
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 10));
+        controller.enqueue(bytes.slice(10));
+        controller.close();
+      },
+    });
+    const res = await b.handler(
+      new Request("http://host.test/api/feedback/cards", {
+        method: "POST",
+        headers: { "x-user": alice.id, "content-type": "application/json" },
+        body: stream,
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(res.status).toBe(201);
+    expect((await res.json()).card.title).toBe("Chunked card");
+  });
+
   it("maps every BoardError code to its status", async () => {
     const b = await board({ limits: { cardsPerDay: 1, votesPerMinute: 1 } });
     const card = await published(b, bob, "Other's card");
