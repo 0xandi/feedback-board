@@ -1,0 +1,167 @@
+/**
+ * Real-browser smoke of <feedback-board>: the built element on a page whose
+ * /api/feedback routes go to board.handler on PGlite in the test process.
+ * Run with `npm run test:browser` (builds first).
+ */
+import AxeBuilder from "@axe-core/playwright";
+import { PGlite } from "@electric-sql/pglite";
+import { expect, test, type Page } from "@playwright/test";
+import { build } from "esbuild";
+
+// @ts-expect-error built JavaScript, typed through dist/index.d.ts
+import { createBoard, fromJson } from "../dist/index.js";
+// @ts-expect-error built JavaScript
+import { themeParts, themeTokens } from "../dist/contract.js";
+
+const ORIGIN = "http://fb.test";
+let script = "";
+
+test.beforeAll(async () => {
+  const out = await build({ entryPoints: ["dist/element.js"], bundle: true, format: "esm", write: false, logLevel: "silent" });
+  script = out.outputFiles[0]!.text;
+});
+
+/** A board with a few cards, served to `page` as `user`. */
+async function open(page: Page, options: { dark?: boolean; user?: string } = {}) {
+  const user = options.user ?? "alice";
+  const db = new PGlite();
+  const bind = (q: Pick<PGlite, "query">) => (text: string, params: unknown[]) => q.query(text, params).then((r) => r.rows as Record<string, unknown>[]);
+  const board = createBoard({
+    sql: bind(db),
+    transaction: (fn: (sql: ReturnType<typeof bind>) => Promise<unknown>) => db.transaction((tx) => fn(bind(tx))),
+    getUser: (request: Request) => ({ id: request.headers.get("x-user") ?? "nobody" }),
+    isOperator: (u: { id: string }) => u.id === "op",
+    shareDefault: { feature: true, bug: true },
+    changelog: fromJson({ entries: [{ title: "Dark mode", date: "2026-11-30", url: "https://example.com", sections: [{ kind: "features", items: ["Dark mode"] }] }] }),
+  });
+  await board.api.migrate();
+  const ops = { id: "op" };
+  for (const [author, title, stage] of [["bob", "Export to CSV", "received"], ["bob", "Dark mode", "planned"], ["carol", "Offline mode", "done"]] as const) {
+    const { card } = await board.api.create({ id: author }, { kind: "feature", title, body: "Some details about it." });
+    await board.api.publish(ops, card.id);
+    if (stage !== "received") await board.api.setStage(ops, card.id, stage);
+    if (title === "Dark mode") await board.api.vote({ id: user }, card.id, true);
+  }
+  await board.api.create({ id: user }, { kind: "feature", title: "My own idea" });
+
+  const colors = options.dark ? "background:#111418;color:#f4f6f8;color-scheme:dark" : "background:#fff;color:#16191d";
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Host</title>
+<style>body{font-family:system-ui,sans-serif;${colors}}</style><style id="extra"></style>
+<script type="module" src="/element.js"></script></head>
+<body><main><h1>Host app</h1><feedback-board base-url="/api/feedback"></feedback-board></main></body></html>`;
+  await page.route(`${ORIGIN}/**`, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
+    if (url.pathname === "/element.js") return route.fulfill({ contentType: "text/javascript", body: script });
+    const headers = { ...(await req.allHeaders()), "x-user": user };
+    const res: Response = await board.handler(new Request(req.url(), { method: req.method(), headers, body: req.postData() ?? undefined }));
+    return route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: await res.text() });
+  });
+  await page.goto(`${ORIGIN}/`);
+  const el = page.locator("feedback-board");
+  await expect(el.getByRole("heading", { name: "Export to CSV" })).toBeVisible();
+  return el;
+}
+
+async function axe(page: Page) {
+  const result = await new AxeBuilder({ page }).include("feedback-board").withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  return result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
+}
+
+for (const dark of [false, true]) {
+  test(`axe clean in a ${dark ? "dark" : "light"} host with the form, hints and details open`, async ({ page }) => {
+    const el = await open(page, { dark });
+    expect(await axe(page)).toEqual([]);
+    await el.getByRole("button", { name: "Request a feature" }).click();
+    await el.getByLabel("Title").fill("export");
+    await expect(el.getByText("Already on the board?")).toBeVisible();
+    await el.getByRole("button", { name: "Details" }).first().click();
+    expect(await axe(page)).toEqual([]);
+    await el.getByRole("tab", { name: "Changelog" }).click();
+    await expect(el.getByRole("link", { name: "Read more" })).toBeVisible();
+    expect(await axe(page)).toEqual([]);
+  });
+}
+
+test("axe clean for an operator", async ({ page }) => {
+  const el = await open(page, { user: "op" });
+  await el.getByRole("button", { name: "Details" }).first().click();
+  await expect(el.getByText("Team actions").first()).toBeVisible();
+  expect(await axe(page)).toEqual([]);
+});
+
+test("keyboard: tabs with arrows, visible focus, Escape returns focus", async ({ page }) => {
+  const el = await open(page);
+  await el.getByRole("tab", { name: "Feature requests" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(el.getByRole("tab", { name: "Bug reports" })).toHaveAttribute("aria-selected", "true");
+  await expect(el.getByRole("tab", { name: "Bug reports" })).toBeFocused();
+  const outline = await el.getByRole("tab", { name: "Bug reports" }).evaluate((b) => getComputedStyle(b).outlineStyle);
+  expect(outline).toBe("solid");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await expect(el.getByLabel("Title")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(el.getByRole("button", { name: "Request a feature" })).toBeFocused();
+});
+
+test("every ::part and every --fb-* token has an effect", async ({ page }) => {
+  await open(page);
+  await page.locator("feedback-board").getByRole("button", { name: "Request a feature" }).click();
+  const parts: string[] = themeParts;
+  await page.locator("#extra").evaluate((s, parts) => {
+    s.textContent = parts.map((p) => `feedback-board::part(${p}){outline:3px dotted rgb(1, 2, 3)}`).join("\n");
+  }, parts);
+  // Parts present in this state (the happy-dom contract test checks that all parts render).
+  const result = await page.evaluate((parts) => {
+    const root = document.querySelector("feedback-board")!.shadowRoot!;
+    const present = parts.filter((p) => root.querySelector(`[part~="${p}"]`));
+    const unstyled = present.filter((p) => getComputedStyle(root.querySelector(`[part~="${p}"]`)!).outlineColor !== "rgb(1, 2, 3)");
+    return { present: present.length, unstyled };
+  }, parts);
+  expect(result.unstyled).toEqual([]);
+  expect(result.present).toBeGreaterThanOrEqual(25);
+
+  await page.locator("#extra").evaluate((s) => (s.textContent = ""));
+
+  // Token -> where it shows. Each is set to a distinctive value and must change that computed style.
+  const probes: Record<string, [string, string, string]> = {
+    "--fb-font": [":host", "fontFamily", "monospace"],
+    "--fb-font-size": [":host", "fontSize", "23px"],
+    "--fb-fg": [":host", "color", "rgb(9, 8, 7)"],
+    "--fb-bg": [":host", "backgroundColor", "rgb(9, 8, 7)"],
+    "--fb-muted": ["[part~=empty]", "color", "rgb(9, 8, 7)"],
+    "--fb-surface": ["[part~=card]", "backgroundColor", "rgb(9, 8, 7)"],
+    "--fb-column-bg": ["[part~=column]", "backgroundColor", "rgb(9, 8, 7)"],
+    "--fb-border": ["[part~=card]", "borderTopColor", "rgb(9, 8, 7)"],
+    "--fb-accent": ["[part~=button-primary]", "backgroundColor", "rgb(9, 8, 7)"],
+    "--fb-accent-fg": ["[part~=button-primary]", "color", "rgb(9, 8, 7)"],
+    "--fb-danger": ["[part~=error]", "color", "rgb(9, 8, 7)"],
+    "--fb-focus": ["input[required]", "outlineColor", "rgb(9, 8, 7)"],
+    "--fb-radius": ["[part~=card]", "borderTopLeftRadius", "13px"],
+    "--fb-gap": [".cols", "columnGap", "31px"],
+    "--fb-column-min": [".cols", "gridTemplateColumns", "900px"],
+  };
+  expect(Object.keys(probes).sort()).toEqual([...(themeTokens as string[])].sort());
+  const dead = await page.evaluate(async (probes) => {
+    const host = document.querySelector("feedback-board") as HTMLElement;
+    const root = host.shadowRoot!;
+    (root.querySelector("input[required]") as HTMLElement).focus();
+    const read = (sel: string, prop: string) => {
+      const node = sel === ":host" ? host : (root.querySelector(sel) as Element);
+      return (getComputedStyle(node) as unknown as Record<string, string>)[prop];
+    };
+    const out: string[] = [];
+    for (const [token, [sel, prop, value]] of Object.entries(probes)) {
+      const before = read(sel, prop);
+      host.style.setProperty(token, value);
+      const after = read(sel, prop);
+      host.style.removeProperty(token);
+      if (before === after) out.push(`${token} (${sel} ${prop} stayed ${before})`);
+    }
+    return out;
+  }, probes);
+  expect(dead).toEqual([]);
+});
