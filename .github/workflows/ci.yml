@@ -95,8 +95,6 @@ jobs:
       - run: npm run build
       - name: zero runtime dependencies
         run: node scripts/check-deps.mjs
-      - name: bundle sizes (/client 5 KB, /element 12 KB, locales 3 KB min+gzip)
-        run: node scripts/check-size.mjs
       - name: pack
         id: pack
         run: |
@@ -115,6 +113,62 @@ jobs:
         run: node scripts/smoke.mjs "$TARBALL"
         env:
           TARBALL: ${{ steps.pack.outputs.tarball }}
+
+  size:
+    name: size
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # Fails with the measured size and the budget when an entry is over it.
+      - name: bundle sizes (/client 5 KB, /element 12 KB, locales 3 KB min+gzip)
+        run: node scripts/check-size.mjs
+
+  migrations:
+    name: migrations
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # The oldest supported Postgres; the test-postgres matrix runs these tests on 17 and 18 too.
+        image: postgres:14
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Fails when a locked (shipped) migration was edited or removed, or when
+      # this branch changed a lock entry that exists on the base branch.
+      - name: shipped migrations unchanged (migrations.lock.json)
+        run: node scripts/check-migrations-lock.mjs --base "origin/${BASE_REF:-main}"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+      - name: fresh install and upgrade on PGlite
+        run: npx vitest run test/migrate.test.ts test/migrations
+      - name: fresh install and upgrade on Postgres 14
+        run: npx vitest run test/migrate.test.ts test/migrations
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
 
   browser:
     name: browser smoke (Chromium, axe)

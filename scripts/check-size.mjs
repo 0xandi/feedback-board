@@ -3,7 +3,8 @@
 // /client must stay under 5 KB with English built in (Client store PRD, D-5);
 // /element under 12 KB including the store and its English texts (Web component PRD);
 // each locale module under 3 KB.
-// Usage: node scripts/check-size.mjs   (needs a build; reads dist/)
+// Usage: node scripts/check-size.mjs [dir]   (needs a build; reads <dir>/dist/, default .)
+// Exits 1 and prints the measured size and the budget of every file over budget.
 import { build } from "esbuild";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -30,17 +31,21 @@ export async function measure(entry) {
   return { gzip: gzipSync(result.outputFiles[0].contents, { level: 9 }).length, inputs: Object.keys(result.metafile.inputs) };
 }
 
-async function main(dir) {
-  let failed = false;
-  for (const [file, budget] of Object.entries(BUDGETS)) {
+/** Measures every budgeted file under `dir`; returns one report line per file and whether all fit. */
+export async function checkSizes(dir, budgets = BUDGETS) {
+  const lines = [];
+  let ok = true;
+  for (const [file, budget] of Object.entries(budgets)) {
     const { gzip } = await measure(join(dir, file));
-    const ok = gzip <= budget;
-    failed ||= !ok;
-    console[ok ? "log" : "error"](`check-size: ${file} ${gzip} B min+gzip (budget ${budget} B)${ok ? "" : " OVER BUDGET"}`);
+    const fits = gzip <= budget;
+    ok &&= fits;
+    lines.push({ ok: fits, text: `check-size: ${file} ${gzip} B min+gzip (budget ${budget} B, ${fits ? `${budget - gzip} B left` : `${gzip - budget} B OVER BUDGET`})` });
   }
-  if (failed) process.exit(1);
+  return { ok, lines };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  await main(resolve(process.argv[2] ?? "."));
+  const { ok, lines } = await checkSizes(resolve(process.argv[2] ?? "."));
+  for (const line of lines) console[line.ok ? "log" : "error"](line.text);
+  if (!ok) process.exit(1);
 }

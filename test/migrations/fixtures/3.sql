@@ -1,0 +1,13 @@
+-- Board data as it looked at schema version 3. <schema> is the board schema.
+-- alice: a published, planned feature (bob voted, alice follows it and has an
+-- unseen stage change) and an unpublished bug of her own. Times are relative to
+-- now(): updates only show stage changes inside the retention window.
+INSERT INTO <schema>.cards (id, author_id, kind, title, body, stage, stage_changed_at, published_at, vote_count, weight, created_at, updated_at)
+VALUES ('00000000-0000-4000-8000-000000000001', 'alice', 'feature', 'Dark mode', 'Please', 'planned', now() - interval '1 day', now() - interval '3 days', 1, 1, now() - interval '3 days', now() - interval '1 day');
+INSERT INTO <schema>.cards (id, author_id, kind, title, created_at, updated_at)
+VALUES ('00000000-0000-4000-8000-000000000002', 'alice', 'bug', 'Login fails', now() - interval '3 days', now() - interval '3 days');
+INSERT INTO <schema>.votes (card_id, user_id, created_at) VALUES ('00000000-0000-4000-8000-000000000001', 'bob', now() - interval '3 days');
+INSERT INTO <schema>.follows (user_id, card_id, seen_at, created_at) VALUES ('alice', '00000000-0000-4000-8000-000000000001', now() - interval '3 days', now() - interval '3 days');
+INSERT INTO <schema>.card_events (card_id, from_stage, to_stage, at) VALUES ('00000000-0000-4000-8000-000000000001', 'received', 'planned', now() - interval '1 day');
+INSERT INTO <schema>.withdrawals (ref, attempts, created_at) VALUES ('EXP-1', 1, now() - interval '1 day');
+UPDATE <schema>.cards SET shareable = true WHERE id = '00000000-0000-4000-8000-000000000001';
