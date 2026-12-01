@@ -10,12 +10,12 @@ Individual votes (and later comments) live only in the board. Per card and sourc
 ## Considered options
 
 - **Deltas (+1/-1 events):** a retried or lost call drifts the count forever. Rejected.
-- **Weight as fields on the tracker record:** loses the per-source breakdown and breaks when duplicates are merged. Rejected in favour of one row per record and source (`InsightWeight` in Exponential).
+- **A separate weight table per record and source in the tracker:** unnecessary where every card files its own record through its own intake (Exponential), because a record then has exactly one source; weight per source is each duplicate's own value and the total is summed at read time. Exponential stores a single `votes` count on the insight (amended 2026-12-01).
 - **Mirroring individual comments to the tracker:** the tracker would become a second copy to moderate. Comments, when they come, stay in the board; the tracker gets a count.
 - **Weight only, without voters:** a weighting could hide how many people asked. `voters` is always sent.
 
 ## Consequences
 
 - Segments and vote factors are stamped on the vote when it is cast; `refreshVoter(userId)` restamps after a plan change. v1 uses factor 1 for everyone but stores a nullable segment from day one.
-- Each tracker adapter decides where the weight lands and declares it (`native | field | comment`): Exponential a native row, GitHub one bot comment edited in place, any tracker a comment as fallback.
-- Only two things flow back from a tracker: the stage and whether the card is published.
+- Each tracker adapter decides where the weight lands and declares it (`native | field | comment`): Exponential the insight's `votes` count (voters only; a weighted value is added there only when segments arrive), GitHub one bot comment edited in place, any tracker a comment as fallback.
+- Only the stage, whether the card is published, and the published text (when the team rewrote it) flow back from a tracker.
