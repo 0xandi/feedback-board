@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { TrackerBusyError, USER_INPUT_NOTICE, type OutgoingCard, type WeightSnapshot } from "../src/index.js";
+import { TrackerBusyError, USER_INPUT_NOTICE, VISIBILITY_LINE, type OutgoingCard, type WeightSnapshot } from "../src/index.js";
 import { githubIssues, stageOf, votesComment, type GitHubIssuesOptions } from "../src/trackers/github.js";
 import { FakeGitHub } from "./github-fake.js";
 
 const TOKEN = "test-token-not-real";
-const card: OutgoingCard = { key: "card-1", kind: "feature", title: "Dark mode", body: "Please", context: null, locale: "en", fillMs: 1000 };
+const card: OutgoingCard = { key: "card-1", kind: "feature", title: "Dark mode", body: "Please", context: null, locale: "en", fillMs: 1000, shareable: false };
 const snap = (ref: string, voters: number, extra: Partial<WeightSnapshot> = {}): WeightSnapshot => ({
   ref, source: "nuro", voters, weight: voters, updatedAt: "2026-12-01T00:00:00.000Z", ...extra,
 });
@@ -80,12 +80,18 @@ describe("submit", () => {
     const [post] = gh.calls("POST", "/repos/acme/app/issues");
     expect(post!.body).toEqual({
       title: "Dark mode",
-      body: `${USER_INPUT_NOTICE}\n\nPlease\n\n---\nKind: Feature request\nLocale: en\nurl: /x\n\n<!-- feedback-board:card:card-1 -->`,
+      body: `${USER_INPUT_NOTICE}\n\nPlease\n\n---\nKind: Feature request\n${VISIBILITY_LINE.teamOnly}\nLocale: en\nurl: /x\n\n<!-- feedback-board:card:card-1 -->`,
       labels: ["feedback:feature"],
     });
     expect(post!.headers.authorization).toBe(`Bearer ${TOKEN}`);
     expect(post!.headers["x-github-api-version"]).toBe("2022-11-28");
     expect(post!.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("passes the author's sharing choice through to the trailer", async () => {
+    const { gh, tracker } = setup();
+    await tracker.submit({ ...card, shareable: true });
+    expect(gh.calls("POST", "/repos/acme/app/issues")[0]!.body.body).toContain(`Kind: Feature request\n${VISIBILITY_LINE.shared}\n`);
   });
 
   it("prefixes bug titles and labels them as bugs", async () => {

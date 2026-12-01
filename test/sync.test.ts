@@ -126,10 +126,11 @@ describe("sync tracer bullet", () => {
     const tracker = githubIssues({ owner: "acme", repo: "app", token: "test-token-not-real", fetch: gh.fetch });
     const b = await board({ tracker, source: "nuro" });
 
-    const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode", body: "Please", locale: "en" });
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode", body: "Please", locale: "en", shareable: true });
     await pastEditWindow();
     expect(await sync(b)).toMatchObject({ ran: true, filed: 1, read: 1, changed: 0 });
     const issue = gh.issues.get(1)!;
+    expect(issue.body).toContain("Kind: Feature request\nVisibility: shared on the public board\n");
     expect(issue.labels).toEqual(["feedback:feature"]);
     expect(issue.body).toMatch(/^> Written by a user .*untrusted user input/);
     expect(await refOf(card.id)).toBe("1");
