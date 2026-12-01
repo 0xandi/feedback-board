@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+// Zero runtime dependencies (FB-0001, FB-0004).
+// 1. package.json: dependencies, optionalDependencies and bundleDependencies stay
+//    empty; a peer dependency must be on PEER_ALLOWLIST and marked optional.
+// 2. dist: every import/export specifier in built .js files is a relative path,
+//    except `react` in the files of the React entry (exports["./react"]).
+// Usage: node scripts/check-deps.mjs [packageDir]   (default: cwd, needs a build)
+import { readFileSync, readdirSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+export const PEER_ALLOWLIST = ["react"];
+
+/** Problems in package.json fields, as readable strings. */
+export function checkManifest(pkg) {
+  const problems = [];
+  for (const field of ["dependencies", "optionalDependencies"]) {
+    const names = Object.keys(pkg[field] ?? {});
+    if (names.length) problems.push(`${field} must be empty, has: ${names.join(", ")}`);
+  }
+  for (const field of ["bundleDependencies", "bundledDependencies"]) {
+    const value = pkg[field];
+    if (value === true || (Array.isArray(value) && value.length)) problems.push(`${field} must be empty`);
+  }
+  const meta = pkg.peerDependenciesMeta ?? {};
+  for (const name of Object.keys(pkg.peerDependencies ?? {})) {
+    if (!PEER_ALLOWLIST.includes(name)) problems.push(`peer dependency "${name}" is not allowed (allowed: ${PEER_ALLOWLIST.join(", ")})`);
+    else if (meta[name]?.optional !== true) problems.push(`peer dependency "${name}" must be optional in peerDependenciesMeta`);
+  }
+  return problems;
+}
+
+/** Module specifiers a built ES module imports or re-exports. */
+export function specifiers(code) {
+  const found = new Set();
+  const patterns = [
+    /\bimport\s*(?:[\w*{}\s,$]+?\s*from\s*)?["']([^"']+)["']/g,
+    /\bexport\s*[\w*{}\s,$]*?\s*from\s*["']([^"']+)["']/g,
+    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
+  ];
+  for (const re of patterns) for (const m of code.matchAll(re)) found.add(m[1]);
+  return [...found];
+}
+
+const isRelative = (s) => s.startsWith("./") || s.startsWith("../");
+
+/** Files (relative to the package dir) that belong to the React entry. */
+export function reactEntryFiles(pkg) {
+  const entry = pkg.exports?.["./react"];
+  if (!entry) return [];
+  const targets = typeof entry === "string" ? [entry] : Object.values(entry).filter((v) => typeof v === "string");
+  return targets.filter((t) => t.endsWith(".js")).map((t) => t.replace(/^\.\//, ""));
+}
+
+/** Problems in built files: bare imports outside the allowance. */
+export function checkFiles(files, reactFiles) {
+  const problems = [];
+  for (const [file, code] of Object.entries(files)) {
+    for (const spec of specifiers(code)) {
+      if (isRelative(spec)) continue;
+      if (spec === "react" && reactFiles.includes(file)) continue;
+      problems.push(`${file} imports "${spec}"`);
+    }
+  }
+  return problems;
+}
+
+function jsFiles(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((d) =>
+    d.isDirectory() ? jsFiles(join(dir, d.name)) : d.name.endsWith(".js") ? [join(dir, d.name)] : [],
+  );
+}
+
+function main(dir) {
+  const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  const files = {};
+  for (const f of jsFiles(join(dir, "dist"))) files[relative(dir, f)] = readFileSync(f, "utf8");
+  if (!Object.keys(files).length) {
+    console.error("check-deps: no .js files in dist/ (run npm run build first)");
+    process.exit(1);
+  }
+  const problems = [...checkManifest(pkg), ...checkFiles(files, reactEntryFiles(pkg))];
+  if (problems.length) {
+    console.error(`check-deps: ${pkg.name} must have zero runtime dependencies:`);
+    for (const p of problems) console.error(`  - ${p}`);
+    process.exit(1);
+  }
+  console.log(`check-deps: ok (${Object.keys(files).length} files in dist, no runtime dependencies)`);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  main(resolve(process.argv[2] ?? "."));
+}
