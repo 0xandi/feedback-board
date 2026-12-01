@@ -177,6 +177,8 @@ export function createBoard(input: BoardConfig): Board {
   const changelog = createChangelogCache({
     ...(raw.changelog ? { source: raw.changelog } : {}),
     ...(raw.tracker ? { tracker: raw.tracker } : {}),
+    ...(raw.waitUntil ? { waitUntil: raw.waitUntil } : {}),
+    onError: config.onError,
   });
   let ready = false;
 

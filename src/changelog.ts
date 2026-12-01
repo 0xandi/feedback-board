@@ -135,20 +135,86 @@ function jsonEntries(data: unknown): ChangelogEntry[] {
   return out;
 }
 
-/** The board's in-memory changelog cache: one per board instance. */
-export function createChangelogCache(options: { source?: ChangelogSource; tracker?: Tracker }) {
+/** Rejects after `ms` when `promise` has not settled; the timer never outlives the race. */
+export function deadline<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** After a failed read, no read starts for this long. */
+export const RETRY_MS = 60_000;
+/** Overall bound on one read, since tracker and custom sources take no signal. */
+export const READ_MS = 10_000;
+
+/**
+ * The board's in-memory changelog cache, one per board instance. Fresh copies
+ * are served as they are; an expired copy is served at once while one
+ * background read refreshes it; concurrent callers share one read. A failed
+ * read keeps the last good copy, marks it stale and blocks reads for 60 s.
+ */
+export function createChangelogCache(options: {
+  source?: ChangelogSource;
+  tracker?: Tracker;
+  waitUntil?: (promise: Promise<unknown>) => void;
+  onError: (error: unknown, where: { where: string }) => void;
+}) {
   const { source, tracker } = options;
   let entries: ChangelogEntry[] | null = null;
   let fetchedAt: string | null = null;
   let expiresAt = 0;
+  let retryAfter = 0;
+  let stale = false;
+  let inFlight: Promise<void> | null = null;
+
+  function report(error: unknown) {
+    try {
+      options.onError(error, { where: "changelog" });
+    } catch {
+      // a throwing onError must not surface either
+    }
+  }
+
+  function refresh(src: ChangelogSource): Promise<void> {
+    inFlight ??= (async () => {
+      try {
+        const read = Promise.resolve().then(() => src.read(tracker ? { tracker } : {}));
+        const fresh = normaliseEntries(await deadline(read, READ_MS, `took longer than ${READ_MS / 1000} s`));
+        entries = fresh;
+        fetchedAt = new Date().toISOString();
+        expiresAt = Date.now() + src.ttl * 1000;
+        stale = false;
+      } catch (error) {
+        stale = true;
+        retryAfter = Date.now() + RETRY_MS;
+        const message = error instanceof Error ? error.message : String(error);
+        report(new Error(`feedback-board: changelog source ${src.name} failed: ${message}`, { cause: error }));
+      } finally {
+        inFlight = null;
+      }
+    })();
+    return inFlight;
+  }
+
+  const result = (): ChangelogResult => ({ entries: entries ?? [], fetchedAt, stale });
 
   return async function changelog(): Promise<ChangelogResult> {
     if (!source) return { entries: [], fetchedAt: null, stale: false };
-    if (entries === null || Date.now() >= expiresAt) {
-      entries = normaliseEntries(await source.read(tracker ? { tracker } : {}));
-      fetchedAt = new Date().toISOString();
-      expiresAt = Date.now() + source.ttl * 1000;
+    const now = Date.now();
+    if (entries !== null && now < expiresAt) return result();
+    if (now < retryAfter) return result();
+    if (entries === null) {
+      await refresh(source);
+      return result();
     }
-    return { entries, fetchedAt, stale: false };
+    const background = refresh(source);
+    try {
+      options.waitUntil?.(background);
+    } catch (error) {
+      report(error);
+    }
+    return result();
   };
 }

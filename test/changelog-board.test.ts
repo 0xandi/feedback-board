@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fromJson } from "../src/index.js";
+import { fromJson, type ChangelogEntry, type ChangelogSource } from "../src/index.js";
 import nuro from "./fixtures/nuro-changelog.json";
 import { alice, make, request } from "./helpers.js";
 
@@ -61,5 +61,142 @@ describe("changelog on the board", () => {
     for (const bad of [{}, { read: () => [] }, { ttl: 1 }, { read: () => [], ttl: Number.NaN }, "feed.xml"]) {
       expect(() => make({ changelog: bad as never })).toThrow(/`changelog` must be a changelog source/);
     }
+  });
+});
+
+const entry = (title: string, date = "2026-01-01"): ChangelogEntry => ({ id: title, title, date, sections: [] });
+
+/** A source that counts reads and answers with whatever `next` says. */
+function counting(ttl: number, first: () => Promise<ChangelogEntry[]> = async () => [entry("one")]) {
+  const source = {
+    name: "fake",
+    ttl,
+    reads: 0,
+    next: first,
+    read() {
+      source.reads++;
+      return source.next();
+    },
+  };
+  return source satisfies ChangelogSource;
+}
+
+/** A board whose background work we can await. */
+function boardWith(source: ChangelogSource, extra: Record<string, unknown> = {}) {
+  const background: Promise<unknown>[] = [];
+  const errors: unknown[] = [];
+  const b = make({
+    changelog: source,
+    waitUntil: (p: Promise<unknown>) => void background.push(p),
+    onError: (error: unknown) => void errors.push(error),
+    ...extra,
+  });
+  return { b, errors, settle: () => Promise.all(background.splice(0)) };
+}
+
+describe("changelog cache", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads once within the ttl; concurrent calls share one read", async () => {
+    let release!: () => void;
+    const source = counting(600, () => new Promise((resolve) => (release = () => resolve([entry("one")]))));
+    const { b } = boardWith(source);
+    const calls = Promise.all(Array.from({ length: 5 }, () => b.api.changelog()));
+    await Promise.resolve();
+    release();
+    const results = await calls;
+    expect(results.every((r) => r.entries[0]?.title === "one" && !r.stale)).toBe(true);
+    await b.api.changelog();
+    await b.api.changelog();
+    expect(source.reads).toBe(1);
+  });
+
+  it("after the ttl serves the cached copy at once and refreshes in the background through waitUntil", async () => {
+    const source = counting(0);
+    const { b, settle } = boardWith(source);
+    expect((await b.api.changelog()).entries.map((e) => e.title)).toEqual(["one"]);
+    source.next = async () => [entry("two")];
+    const second = await b.api.changelog();
+    expect(second).toMatchObject({ entries: [{ title: "one" }], stale: false });
+    await settle();
+    expect(source.reads).toBe(2);
+    expect((await b.api.changelog()).entries[0]?.title).toBe("two");
+  });
+
+  it("refreshes without waitUntil too", async () => {
+    const source = counting(0);
+    const b = make({ changelog: source, waitUntil: undefined });
+    await b.api.changelog();
+    source.next = async () => [entry("two")];
+    await b.api.changelog();
+    await vi.waitFor(() => expect(source.reads).toBe(2));
+  });
+
+  it("serves the last good copy marked stale after a failure and waits 60 s before reading again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const source = counting(0);
+    const { b, errors, settle } = boardWith(source);
+    const good = await b.api.changelog();
+    source.next = async () => {
+      throw new Error("feed down");
+    };
+    await b.api.changelog();
+    await settle();
+    expect(source.reads).toBe(2);
+    for (let i = 0; i < 20; i++) {
+      const r = await b.api.changelog();
+      expect(r).toEqual({ entries: good.entries, fetchedAt: good.fetchedAt, stale: true });
+    }
+    vi.advanceTimersByTime(59_000);
+    await b.api.changelog();
+    expect(source.reads).toBe(2);
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0])).toMatch(/changelog source fake failed: feed down/);
+
+    vi.advanceTimersByTime(2_000);
+    source.next = async () => [entry("back")];
+    await b.api.changelog();
+    await settle();
+    expect(source.reads).toBe(3);
+    expect(await b.api.changelog()).toMatchObject({ entries: [{ title: "back" }], stale: false });
+  });
+
+  it("without an earlier good read answers 200 with no entries, stale", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const source = counting(600, async () => {
+      throw new Error("feed down");
+    });
+    const { b, errors } = boardWith(source);
+    const res = await request(b, "GET", "/changelog", { user: alice });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ entries: [], fetchedAt: null, stale: true });
+    for (let i = 0; i < 10; i++) await b.api.changelog();
+    expect(source.reads).toBe(1);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("treats a source that returns no array, or throws synchronously, as a failure", async () => {
+    for (const read of [async () => "nope", () => { throw new Error("sync"); }]) {
+      const { b, errors } = boardWith({ name: "odd", ttl: 600, read } as never);
+      expect(await b.api.changelog()).toEqual({ entries: [], fetchedAt: null, stale: true });
+      expect(errors).toHaveLength(1);
+    }
+  });
+
+  it("gives up on a read after 10 s; the board still answers", async () => {
+    vi.useFakeTimers();
+    const source = counting(600, () => new Promise(() => {}));
+    const { b, errors } = boardWith(source);
+    const pending = b.api.changelog();
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(await pending).toEqual({ entries: [], fetchedAt: null, stale: true });
+    expect(String(errors[0])).toMatch(/took longer than 10 s/);
+  });
+
+  it("keeps working when onError throws", async () => {
+    const { b } = boardWith(counting(600, async () => { throw new Error("x"); }), { onError: () => { throw new Error("hook"); } });
+    expect((await b.api.changelog()).stale).toBe(true);
   });
 });
