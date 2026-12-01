@@ -12,11 +12,18 @@ Maintainer checklist. Only CI publishes; nobody runs `npm publish` from a laptop
 2. Every push to `main` runs `release.yml`. While changesets are pending it opens or updates the **Version packages** pull request (version bump, `CHANGELOG.md`, changesets deleted).
 3. Merging that pull request runs the publish job.
 
+## Migrations
+
+- `migrations.lock.json` holds a sha256 of every migration's name and SQL. A migration is locked in the pull request that adds it (`npm run migrations:lock`, commit the file); from the moment that pull request merges it is shipped and never edited: the `migrations` CI job fails when a locked migration hashes differently, is removed, or when a pull request changes a lock entry that exists on `main`. A schema change is always a new migration.
+- While a new migration is still on its pull request branch, change it freely: delete its line from the lock and run `npm run migrations:lock` again.
+- `releases` maps each published version to the highest migration it shipped; `npm run version-packages` adds it.
+- The upgrade test (`test/migrations/upgrade.test.ts`) applies migrations up to every version, seeds `test/migrations/fixtures/<N>.sql`, runs `migrate()` and compares with a fresh install, on PGlite and Postgres 14, 17 and 18.
+
 ## Checklist
 
 1. All checks green on `main`; no pull request with an unconfirmed contract change pending.
-2. Review the Version packages pull request: versions, `CHANGELOG.md` wording, "Breaking:" entries, `migrations.lock.json` update (once migrations exist).
-3. If a migration changed the schema: a fixture for the new schema version exists in `test/migrations/fixtures/`.
+2. Review the Version packages pull request: versions, `CHANGELOG.md` wording, "Breaking:" entries, and the new `releases` entry in `migrations.lock.json` (added by `npm run version-packages`).
+3. If a migration changed the schema: a fixture for the new schema version exists in `test/migrations/fixtures/` (the upgrade test fails for a released version without one).
 4. Merge, then approve the `npm-publish` environment run (once real publishing is on).
 5. Check npm: version, provenance badge, `npm view <name> dependencies` is empty, tarball file list.
 6. Install the new version in nuro's dev setup and run its board tests before deploying nuro.

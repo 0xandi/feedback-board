@@ -1,0 +1,84 @@
+/**
+ * Upgrade from every shipped schema version: apply the migrations up to N, seed
+ * the data as it looked at N (fixtures/<N>.sql), run migrate(), and get the
+ * same schema as a fresh install with the seeded cards, votes and follows still
+ * readable through board.api. Versions come from src/migrations.ts (the lock
+ * check keeps it equal to migrations.lock.json); every released version needs
+ * a fixture, a newer one may run without.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { SCHEMA_VERSION } from "../../src/index.js";
+import { MIGRATIONS, migrateTo } from "../../src/migrations.js";
+// @ts-expect-error plain JS helper shared with the contract snapshot
+import { introspect } from "../../scripts/introspect.mjs";
+import { alice, make, S, sql, transaction } from "../helpers.js";
+
+const fixture = (version: number) => new URL(`./fixtures/${version}.sql`, import.meta.url);
+const lock = JSON.parse(readFileSync("migrations.lock.json", "utf8")) as { releases: Record<string, string> };
+
+/** Runs fixtures/<version>.sql (statements end with ";" at the end of a line) in the board schema. */
+async function seed(version: number) {
+  const text = readFileSync(fixture(version), "utf8").replaceAll("<schema>", S);
+  const statements = text
+    .split(/;\s*$/m)
+    .map((s) => s.replace(/^\s*--.*$/gm, "").trim())
+    .filter(Boolean);
+  for (const statement of statements) await sql(statement, []);
+}
+
+/** The schema text of a fresh install, built next to the test schema and dropped again. */
+let fresh: string | undefined;
+async function freshSchema(): Promise<string> {
+  const name = `${S}_fresh`;
+  await migrateTo(transaction, name);
+  fresh = name;
+  return introspect(sql, name);
+}
+
+afterEach(async () => {
+  if (fresh) await sql(`DROP SCHEMA IF EXISTS ${fresh} CASCADE`, []);
+  fresh = undefined;
+});
+
+describe("upgrade", () => {
+  it("every released schema version has a fixture", () => {
+    for (const k of Object.values(lock.releases)) expect(existsSync(fixture(Number(k))), `fixtures/${Number(k)}.sql`).toBe(true);
+  });
+
+  it.each([0, ...MIGRATIONS.map((m) => m.version)])("from version %i gives the fresh schema and keeps the data", async (version) => {
+    await migrateTo(transaction, S, version);
+    const seeded = version > 0 && existsSync(fixture(version));
+    if (seeded) await seed(version);
+
+    const b = make();
+    expect(await b.api.migrate()).toEqual({ from: version, to: SCHEMA_VERSION });
+    expect(await introspect(sql, S)).toBe(await freshSchema());
+    expect(await b.api.migrate()).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
+    if (!seeded) return;
+
+    const features = (await b.api.list(alice, { kind: "feature" })).cards;
+    expect(features).toEqual([
+      expect.objectContaining({
+        id: "00000000-0000-4000-8000-000000000001",
+        title: "Dark mode",
+        body: "Please",
+        stage: "planned",
+        published: true,
+        voters: 1,
+        mine: true,
+        // Cards from before version 3 stay private (default false); fixture 3 shared it.
+        shareable: version >= 3,
+      }),
+    ]);
+    const bugs = (await b.api.list(alice, { kind: "bug" })).cards;
+    expect(bugs).toEqual([expect.objectContaining({ id: "00000000-0000-4000-8000-000000000002", published: false, mine: true })]);
+    expect(await b.api.updates(alice)).toEqual({
+      unread: 1,
+      updates: [
+        { cardId: "00000000-0000-4000-8000-000000000001", kind: "feature", title: "Dark mode", from: "received", to: "planned", at: expect.any(String) },
+      ],
+    });
+  });
+});
