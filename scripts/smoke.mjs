@@ -16,6 +16,11 @@ import { join, resolve } from "node:path";
 // an entry here that starts importing fails the run so the list stays honest.
 const NODE_IMPORT_PENDING = new Set(["./element"]);
 
+// Entries that import an optional peer. They run last, after the peers (and
+// their types) are installed; every other entry is checked without them, so
+// "install without React and import /client" stays proven.
+const PEER_ENTRIES = { "./react": ["react", "@types/react"] };
+
 const tarball = process.argv[2] && resolve(process.argv[2]);
 if (!tarball) {
   console.error("usage: node scripts/smoke.mjs <tarball.tgz>");
@@ -26,7 +31,9 @@ const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
 
 const pkg = JSON.parse(run("tar", ["-xzOf", tarball, "package/package.json"]));
-const subpaths = Object.keys(pkg.exports ?? {}).filter((k) => !k.includes("*") && k !== "./package.json");
+const subpaths = Object.keys(pkg.exports ?? {})
+  .filter((k) => !k.includes("*") && k !== "./package.json")
+  .sort((a, b) => Number(a in PEER_ENTRIES) - Number(b in PEER_ENTRIES));
 const dir = mkdtempSync(join(tmpdir(), "fb-smoke-"));
 const failures = [];
 
@@ -34,7 +41,14 @@ try {
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "smoke", private: true, type: "module" }));
   run("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", tarball], dir);
 
+  let peersInstalled = false;
   for (const sub of subpaths) {
+    if (sub in PEER_ENTRIES && !peersInstalled) {
+      const peers = Object.values(PEER_ENTRIES).flat();
+      const range = (name) => pkg.peerDependencies?.[name] ?? pkg.peerDependencies?.[name.replace(/^@types\//, "")] ?? "latest";
+      run("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", ...peers.map((p) => `${p}@${range(p)}`)], dir);
+      peersInstalled = true;
+    }
     const spec = sub === "." ? pkg.name : `${pkg.name}/${sub.slice(2)}`;
     const label = `${spec}`;
 

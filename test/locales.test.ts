@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+
+import en from "../src/locales/en.js";
+import es from "../src/locales/es.js";
+import fr from "../src/locales/fr.js";
+import it_ from "../src/locales/it.js";
+import pt from "../src/locales/pt.js";
+import { createIntl, format, mergeMessages, type Messages } from "../src/messages.js";
+
+const LOCALES: Record<string, Messages> = { en, es, fr, pt, it: it_ };
+
+function leaves(tree: object, prefix = ""): [string, unknown][] {
+  return Object.entries(tree).flatMap(([k, v]) =>
+    v !== null && typeof v === "object" ? leaves(v, `${prefix}${k}.`) : [[`${prefix}${k}`, v] as [string, unknown]],
+  );
+}
+
+describe("message catalogue", () => {
+  const keys = leaves(en).map(([k]) => k);
+
+  it.each(Object.keys(LOCALES))("%s has every English key and no empty string", (code) => {
+    const entries = leaves(LOCALES[code]!);
+    expect(entries.map(([k]) => k).sort()).toEqual([...keys].sort());
+    for (const [, v] of entries) if (typeof v === "string") expect(v.trim()).not.toBe("");
+  });
+
+  it.each(Object.keys(LOCALES))("%s: function messages give text for 0, 1, 2 and 5", (code) => {
+    const intl = createIntl(code);
+    for (const [key, v] of leaves(LOCALES[code]!)) {
+      if (typeof v !== "function") continue;
+      for (const n of [0, 1, 2, 5]) {
+        for (const params of [{}, { max: n, field: "title" }, { retryAfter: n }, { limit: "openCardsPerUser" }]) {
+          const text = (v as (p: object, i: typeof intl) => string)(params, intl);
+          expect(text.trim(), `${code} ${key} ${JSON.stringify(params)}`).not.toBe("");
+          expect(text).not.toContain("#");
+        }
+      }
+    }
+  });
+
+  it.each([
+    ["en", "1 second.", "2 seconds."],
+    ["es", "1 segundo.", "5 segundos."],
+    ["fr", "1 seconde.", "5 secondes."],
+    ["pt", "1 segundo.", "5 segundos."],
+    ["it", "1 secondo.", "5 secondi."],
+  ])("%s picks the plural form by Intl.PluralRules", (code, one, other) => {
+    const intl = createIntl(code);
+    const rate = LOCALES[code]!.errors.rate;
+    expect(format(rate, { retryAfter: 1 }, intl)).toMatch(new RegExp(`${one}$`));
+    expect(format(rate, { retryAfter: other.startsWith("2") ? 2 : 5 }, intl)).toMatch(new RegExp(`${other}$`));
+  });
+
+  it("names done Shipped for features and Fixed for bugs", () => {
+    expect(en.stages.feature.done).toBe("Shipped");
+    expect(en.stages.bug.done).toBe("Fixed");
+  });
+
+  it("merges a partial override over English without touching English", () => {
+    const merged = mergeMessages(en, { kinds: { bug: "Problem" } });
+    expect(merged.kinds).toEqual({ feature: "Feature request", bug: "Problem" });
+    expect(merged.errors).toBe(en.errors);
+    expect(en.kinds.bug).toBe("Bug report");
+  });
+
+  it("formats numbers, dates and relative times per locale", () => {
+    const de = createIntl("de");
+    expect(de.number(1234.5)).toBe("1.234,5");
+    expect(createIntl("en").date("2026-12-01")).toBe("Dec 1, 2026");
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    expect(createIntl("en").relative(twoDaysAgo)).toBe("2 days ago");
+    expect(createIntl("en")).toBe(createIntl("en"));
+  });
+});

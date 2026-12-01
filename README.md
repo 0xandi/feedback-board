@@ -147,6 +147,57 @@ Authors follow their cards, voters follow from their vote until they withdraw it
 - `api.importCards(rows)`: one-off import of old feedback as unpublished cards (keeps `createdAt`, skips limits).
 - `api.migrate()`: brings the schema to the latest version. Forward only; parallel calls are safe.
 
+## Browser
+
+### Client store
+
+`feedback-board/client` is a framework-free store over the routes above: optimistic votes with rollback, typed errors, duplicate hints, updates, changelog and hydration from server data. No runtime dependencies, under 5 KB min+gzip with English built in.
+
+```ts
+import { createBoardClient } from "feedback-board/client";
+
+const client = createBoardClient({ baseUrl: "/api/feedback", locale: "en" });
+client.subscribe(() => render(client.getSnapshot()));
+await client.load("feature");
+const result = await client.vote(cardId, true);   // the snapshot changes before the server answers
+if (!result.ok) show(result.error.message);         // or translate result.error.code / .detail yourself
+```
+
+- Create one client per page or per user, never at module level (on a server it would mix users). Creating a client never fetches.
+- Every mutation (`create`, `edit`, `remove`, `vote`, `markSeen`, `operator.*`) resolves `{ ok: true, value }` or `{ ok: false, error }` and never rejects. `error.code` is one of `invalid`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `limit`, `rate`, `network`, `server`; `error.detail` carries the server's field, max, limit and `retryAfter`.
+- Votes: at most one request per card in flight; quick clicks end in the last click's state; a failure restores the server's last values.
+- `setHintText(kind, text)`: similar cards after 300 ms without typing (3 characters minimum), older requests aborted, a small cache.
+- `create` sends the client's locale and context (viewport and user agent automatically, plus your `context` option, e.g. the page URL; `context: false` sends none).
+- Every write is sent as `content-type: application/json`; the server relies on that against cross-site form posts. If you wrap `fetch`, keep the header.
+
+### React
+
+`feedback-board/react` (React 19, optional peer dependency) returns data and actions, never markup or text: `BoardProvider`, `useBoardClient`, `useHydrate`, `useBoard(kind)`, `useVote(cardId)`, `useDuplicateHints(kind, text)`, `useUpdates()`, `useChangelog()`.
+
+Next.js: read on the server, render on the client with no spinner and no fetch on mount.
+
+```tsx
+// app/feedback/page.tsx (server component)
+const user = { id: session.user.id };
+const [feature, bug, changelog] = await Promise.all([
+  board.api.list(user, { kind: "feature" }), board.api.list(user, { kind: "bug" }), board.api.changelog(),
+]);
+return <FeedbackPage initial={{ at: new Date().toISOString(), feature, bug, changelog }} />;
+
+// FeedbackPage.tsx ("use client"), under a BoardProvider in your layout
+export function FeedbackPage({ initial }) {
+  useHydrate(initial);
+  const { byStage, create } = useBoard("feature");
+  ...
+}
+```
+
+Put `BoardProvider` in the layout (a client component) so a nav badge (`useUpdates().unseen`) and the page share one store; pass the layout's `board.api.updates(user, { limit: 0 })` as its `initial.updates` so the badge also renders without a fetch.
+
+### Languages
+
+English is built in. `import pt from "feedback-board/locales/pt"` (also `es`, `fr`, `it`, `en`) and pass `messages: pt, locale: "pt"`; a partial `messages` object overrides only its keys. Messages can be functions, so import a locale in client code, never pass it from a server component. Card text is never translated.
+
 ## Configuration
 
 | Option | Default | Meaning |

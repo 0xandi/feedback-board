@@ -95,6 +95,8 @@ jobs:
       - run: npm run build
       - name: zero runtime dependencies
         run: node scripts/check-deps.mjs
+      - name: bundle size of /client (5 KB min+gzip)
+        run: node scripts/check-size.mjs
       - name: pack
         id: pack
         run: |
