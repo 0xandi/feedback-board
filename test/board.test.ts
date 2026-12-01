@@ -1,5 +1,4 @@
-import { PGlite } from "@electric-sql/pglite";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   BoardError,
@@ -10,14 +9,15 @@ import {
   type Tracker,
   type TrackerState,
 } from "../src/index.js";
+import { testDb, type TestDb } from "./db.js";
 
 const alice = { id: "alice" };
 const bob = { id: "bob" };
 const orgA = "org-a";
 const orgB = "org-b";
 
-let pg: PGlite;
-const sql: BoardConfig["sql"] = (text, params) => pg.query(text, params).then((r) => r.rows as Record<string, unknown>[]);
+let db: TestDb;
+const sql: BoardConfig["sql"] = (text, params) => db.sql(text, params);
 
 class FakeTracker implements Tracker {
   submitted: OutgoingCard[] = [];
@@ -34,13 +34,17 @@ class FakeTracker implements Tracker {
 }
 
 async function board(extra: Partial<BoardConfig> = {}) {
-  const b = createBoard({ sql, ...extra });
+  const b = createBoard({ sql, schema: db.schema, ...extra });
   await b.migrate();
   return b;
 }
 
 beforeEach(async () => {
-  pg = new PGlite();
+  db = await testDb();
+});
+
+afterEach(async () => {
+  await db.close();
 });
 
 describe("visibility", () => {
@@ -74,7 +78,7 @@ describe("visibility", () => {
     await b.sync();
     expect(await b.list(bob, orgA)).toEqual([]);
 
-    const open = createBoard({ sql, tracker, publicKinds: ["feature", "bug"] });
+    const open = createBoard({ sql, schema: db.schema, tracker, publicKinds: ["feature", "bug"] });
     expect(await open.list(bob, orgA)).toHaveLength(1);
   });
 
@@ -92,7 +96,7 @@ describe("visibility", () => {
     expect(card).not.toHaveProperty("authorName");
     expect(JSON.stringify(card)).not.toContain("alice");
 
-    const shown = createBoard({ sql, visibility: "all", showAuthors: true, resolveNames });
+    const shown = createBoard({ sql, schema: db.schema, visibility: "all", showAuthors: true, resolveNames });
     expect((await shown.list(bob, orgA))[0]?.authorName).toBe("Name of alice");
   });
 });
