@@ -1,0 +1,35 @@
+{
+  "entries": [
+    {
+      "id": "2025-07-04",
+      "title": "Week 27 Updates: Maps",
+      "date": "2025-07-04",
+      "public": false,
+      "features": [
+        "Map view: Added map view to the listing collection page. Click the button next to the other view selectos (table, card). The geocoding might take up to a minute when several listings get added shortly after each other"
+      ],
+      "improvements": [
+        "Source of listing shown in Asset detail page"
+      ],
+      "fixes": [
+        "added missing translations in map view"
+      ]
+    },
+    {
+      "id": "2025-06-27",
+      "title": "Week 26 Updates: Change log and Spain",
+      "date": "2025-06-27",
+      "public": true,
+      "features": [
+        "Ciao Italia: Added Idealista Italy",
+        "Hola España: Added Idealista Spain",
+        "Hola España: Added Fotocasa Spain Support",
+        "Hello World: New change log page that will regularly show progress"
+      ],
+      "improvements": [
+        "Address field in the Listing Details modal is clickable and opens Google Maps with the the provided address"
+      ],
+      "fixes": ["added missing translations in 'manual add' form"]
+    }
+  ]
+}

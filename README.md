@@ -108,13 +108,14 @@ Give the board a database role limited to its schema where you can.
 | GET | `/similar?kind=&q=` | user | | 200 `{ cards }` |
 | GET | `/updates?limit=` | user | | 200 `{ unread, updates }` |
 | POST | `/updates/seen` | user | `{ cardIds? }` or empty | 200 `{ unread }` |
+| GET | `/changelog` | user, with a `changelog` source | | 200 `{ entries, fetchedAt, stale }` |
 | POST | `/cards/:id/hide` | operator | `{ on? }` | 200 `{ card }` |
 | POST | `/cards/:id/publish` | operator, no tracker | `{ on?, title?, body? }` | 200 `{ card }` |
 | POST | `/cards/:id/stage` | operator, no tracker | `{ stage }` | 200 `{ card }` |
 | POST | `/cards/:id/duplicate` | operator, no tracker | `{ of: id \| null }` | 200 `{ card }` |
 | POST | `/sync` | cron, `Authorization: Bearer <syncSecret>` | | 200 |
 
-Writes need `content-type: application/json` (an empty body counts as `{}`) and at most 64 KB. Every response has `cache-control: no-store`.
+Writes need `content-type: application/json` (an empty body counts as `{}`) and at most 64 KB. Every response has `cache-control: no-store`, except `GET /changelog` (`private, max-age=60`).
 
 Errors: `{ error: { code, message, detail? } }`. `message` is English and safe to show; translate by `code` and `detail`.
 
@@ -156,6 +157,7 @@ Authors follow their cards, voters follow from their vote until they withdraw it
 | `isOperator` | nobody | `(user) => boolean` |
 | `schema` | `feedback_board` | Postgres schema for the board's tables |
 | `tracker` | none | Where cards go. Without one, operators publish and move cards |
+| `changelog` | none | `fromJson(data)`, `fromRss(url)` or `fromTracker()`; without one the Changelog tab is off |
 | `source` | none | Label for weight snapshots; required when the tracker pushes weight |
 | `syncSecret` | none | Enables `POST /sync` (at least 16 characters) |
 | `waitUntil` | none | e.g. Next's `after`, for lazy sync and hooks after the response |
@@ -171,7 +173,7 @@ Authors follow their cards, voters follow from their vote until they withdraw it
 | `limits.titleMax` / `bodyMax` | 120 / 4000 | Characters |
 | `onCardCreated` | none | `(card) => void`, after commit; gets `space`, `authorId` and `context` |
 | `onUpdate` | none | `(card, followers) => void`, once per update-worthy stage change, after commit and never awaited by sync; `card` is the update plus `eventId` and `space`, `followers` are user ids. At most once: the feed is the reliable channel |
-| `onError` | `console.error` | `(error, { where, cardId? })` for hook and sync failures |
+| `onError` | `console.error` | `(error, { where, cardId? })` for hook, sync and changelog source failures |
 | `settings` | none | `(space) => { visibility?, kinds?, tabs?, showAuthors?, updateStages?, limits?: { cardsPerSpacePerDay? } }` |
 
 `createBoard` checks the config at startup and throws a `feedback-board: ...` error for missing or unknown keys and bad values.
@@ -207,6 +209,30 @@ createBoard({
 Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed; a card that fails 5 times is left with its last error. Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change (Exponential stores the voter count per insight; weight stays in the board for now). A duplicate in Exponential shows on the board with the canonical's stage and stays unpublished unless it was published itself. Refs never leave the server.
 
 **Writing your own adapter:** implement `Tracker` (`submit`, `statuses`, `weightCapability`, optional `pushWeights` and `withdraw`) and send card text through `formatCardForTracker(card, { maxLength })`, which marks it as untrusted user input for AI agents in the tracker. Throw `TrackerBusyError` when the tracker rate-limits. `OutgoingCard.key` is stable per card; send it as an idempotency key if the tracker has one.
+
+## Changelog
+
+The Changelog tab shows the story of what shipped that your team already writes somewhere else. The board reads it from one changelog source and never writes it (FB-0008).
+
+```ts
+import { createBoard, fromJson, fromRss, fromTracker } from "feedback-board";
+import changelog from "./changelog.json";
+
+createBoard({ /* ... */ changelog: fromJson(changelog) });
+```
+
+- `fromJson(data)`: a JSON changelog you already keep, unchanged: `{ entries: [...] }` or an array of `{ id?, title, date, public?, url?, summary?, features?, improvements?, fixes?, sections? }`. `public: false` hides an entry; without `public` it is shown. `features`, `improvements` and `fixes` become sections in that order. Imported data is read once; pass a loader instead (`fromJson(() => loadChangelog())`) to read it again every `ttl` seconds (default 600). No file paths: reading the disk would break edge runtimes.
+- `fromRss(url, { ttl?, timeoutMs?, maxBytes?, fetch? })`: an RSS 2.0 or Atom 1.0 feed, e.g. `https://github.com/<owner>/<repo>/releases.atom`. Default `ttl` 600 s, `timeoutMs` 5000, `maxBytes` 1 MB. Throws at once for a URL that is not `http:` or `https:`. HTML bodies become plain text: headings open sections, list items and paragraphs become items, paragraphs before the first heading or list become the summary, `script` and `style` are dropped, links keep their text.
+- `fromTracker({ ttl? })`: the tracker's `changelog()`. No built-in tracker has one yet: Exponential has no product changelog (Workspace updates are a workspace-wide newsletter), so Exponential hosts use `fromJson` or `fromRss`. `createBoard` throws when the tracker has no `changelog()`.
+- Your own: any object `{ name, ttl, read({ tracker }) }` returning `ChangelogEntry[]`.
+
+`api.changelog()` and `GET /changelog` return `{ entries, fetchedAt, stale }`: at most 50 entries, newest first, each `{ id, title, date, url?, summary?, sections: [{ kind, heading?, items }] }` with `kind` one of `features`, `improvements`, `fixes`, `other`. `date` is `YYYY-MM-DD` when the source gives a date only, else ISO 8601 UTC. `api.changelog()` takes no user: call it after your own session check.
+
+**Entry text is plain text.** Every source's output is normalised: control characters out, whitespace collapsed, titles capped at 300 characters, summaries and items at 2000, at most 100 items per section; `url` is kept only when it is `http:` or `https:`. Set every field with `textContent`, never as HTML.
+
+**A failing source never breaks the board.** Each board instance caches the changelog in memory: a good read is reused for the source's `ttl`; after that the cached copy is served at once while one background read refreshes it (through `waitUntil`); concurrent calls share one read; a read is cut off after 10 s. When a read fails, the last good copy is served with `stale: true` (or no entries, `stale: true`, still HTTP 200), the failure goes to `onError` with `where: "changelog"` (feed errors name the host only, never the full URL), and the source is not read again for 60 seconds. The other routes do not touch the changelog.
+
+Without a `changelog` source, `GET /changelog` answers `404 not_found`, `api.changelog()` returns `{ entries: [], fetchedAt: null, stale: false }`, and `info.tabs` of the list response leaves out `"changelog"`.
 
 ## Development
 

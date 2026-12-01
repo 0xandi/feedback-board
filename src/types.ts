@@ -196,8 +196,8 @@ export interface Tracker {
   withdraw?(ref: string): Promise<void>;
   pushWeights?(snapshots: WeightSnapshot[]): Promise<void>;
   weightCapability: "native" | "field" | "comment" | "none";
-  /** Shape owned by the Changelog sources feature. */
-  changelog?(): Promise<unknown[]>;
+  /** The tracker's own changelog, for `fromTracker()`. No built-in tracker implements it yet. */
+  changelog?(): Promise<ChangelogEntry[]>;
 }
 
 /** Thrown by a tracker when it asks us to slow down; sync stops for this run. */
@@ -245,8 +245,48 @@ export interface UpdatedCard extends Update {
   space: string;
 }
 
-/** Shape owned by the Changelog sources feature. */
-export type ChangelogSource = object;
+/** One changelog entry. Every string is plain text: set it with `textContent`, never as HTML. */
+export interface ChangelogEntry {
+  /** Stable: the JSON id, RSS guid or link, Atom id; else `${date}:${title}`. */
+  id: string;
+  /** At most 300 characters. */
+  title: string;
+  /** "YYYY-MM-DD" when the source gives a date only, else ISO 8601 UTC. */
+  date: string;
+  /** The full entry ("Read more"); http(s) only. */
+  url?: string;
+  /** At most 2000 characters. */
+  summary?: string;
+  sections: ChangelogSection[];
+}
+
+export interface ChangelogSection {
+  kind: "features" | "improvements" | "fixes" | "other";
+  /** Only for "other"; UIs label the known kinds themselves. */
+  heading?: string;
+  /** Plain text lines, at most 2000 characters each and 100 per section. */
+  items: string[];
+}
+
+/** Where the changelog is read from: `fromJson`, `fromRss`, `fromTracker` or your own. */
+export interface ChangelogSource {
+  /** "json" | "rss" | "tracker" | your own; used in errors and config checks. */
+  readonly name: string;
+  /** Seconds a good read is reused. */
+  readonly ttl: number;
+  /** Entries in any order; the board validates, caps and sorts them. */
+  read(ctx: { tracker?: Tracker }): Promise<ChangelogEntry[]>;
+}
+
+/** What `api.changelog()` and `GET /changelog` return. */
+export interface ChangelogResult {
+  /** Newest first, at most 50. */
+  entries: ChangelogEntry[];
+  /** When the entries were read; null before the first good read. */
+  fetchedAt: string | null;
+  /** True when the last read failed; the entries are the last good copy (or empty). */
+  stale: boolean;
+}
 
 export interface BoardConfig {
   sql: Sql;

@@ -1,5 +1,6 @@
 DELETE /cards/:id
 GET /cards
+GET /changelog
 GET /similar
 GET /updates
 PATCH /cards/:id
