@@ -160,7 +160,7 @@ describe("filing", () => {
     expect(await sync(b)).toMatchObject({ filed: 0 });
     await pastEditWindow();
     expect(await sync(b)).toMatchObject({ filed: 1 });
-    expect(tracker.submitted).toEqual([{ key: card.id, kind: "bug", title: "Crash", body: "Boom", context: { url: "/x" }, locale: "de", fillMs: 4000 }]);
+    expect(tracker.submitted).toEqual([{ key: card.id, kind: "bug", title: "Crash", body: "Boom", context: { url: "/x" }, locale: "de", fillMs: 4000, shareable: true }]);
     const mine = (await b.api.list(alice, { kind: "bug" })).cards.find((c) => c.id === card.id);
     expect(mine).toMatchObject({ editable: false });
     expect((await b.api.list(op, { kind: "bug" })).cards.find((c) => c.id === card.id)).toMatchObject({ filed: true });

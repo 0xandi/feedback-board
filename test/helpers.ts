@@ -37,9 +37,16 @@ export const getUser: BoardConfig["getUser"] = (request) => {
 
 export const isOperator = (user: BoardUser) => user.id === "op" || user.id.startsWith("op-");
 
+/**
+ * Test boards pre-tick "Share on the public board", so tests about publication
+ * and visibility modes need not share every card. Tests of sharing itself
+ * pass `shareDefault: undefined` (the real default: not shared) or untick per card.
+ */
 export function make(extra: Partial<BoardConfig> = {}) {
   const waitUntil = (promise: Promise<unknown>) => void pending.push(promise);
-  return createBoard({ sql, transaction, getUser, isOperator, schema: S, waitUntil, ...extra } as BoardConfig);
+  return createBoard({
+    sql, transaction, getUser, isOperator, schema: S, waitUntil, shareDefault: { feature: true, bug: true }, ...extra,
+  } as BoardConfig);
 }
 
 export async function board(extra: Partial<BoardConfig> = {}) {

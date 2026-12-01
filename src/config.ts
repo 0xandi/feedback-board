@@ -23,6 +23,7 @@ export interface SpaceConfig {
 
 export interface ResolvedConfig extends SpaceConfig {
   raw: BoardConfig;
+  shareDefault: Record<CardKind, boolean>;
   schema: string;
   limits: Limits;
   onError: NonNullable<BoardConfig["onError"]>;
@@ -43,7 +44,7 @@ const CAPABILITIES = ["native", "field", "comment", "none"];
 
 const CONFIG_KEYS = new Set([
   "sql", "transaction", "getUser", "isOperator", "schema", "tracker", "changelog",
-  "waitUntil", "syncSecret", "source", "resolveNames", "visibility", "kinds", "tabs",
+  "waitUntil", "syncSecret", "source", "resolveNames", "visibility", "shareDefault", "kinds", "tabs",
   "showAuthors", "updateStages", "limits", "onCardCreated", "onUpdate", "onError", "settings",
 ]);
 const SETTINGS_KEYS = new Set(["visibility", "kinds", "tabs", "showAuthors", "updateStages", "limits"]);
@@ -86,6 +87,18 @@ function visibilityOf(value: unknown, base: Record<CardKind, VisibilityMode>): R
       fail(`\`visibility.${kind}\` must be one of ${MODES.join(", ")} (got "${String(mode)}")`);
     }
     result[kind as CardKind] = mode as VisibilityMode;
+  }
+  return result;
+}
+
+function shareDefaultOf(value: unknown): Record<CardKind, boolean> {
+  const result: Record<CardKind, boolean> = { feature: false, bug: false };
+  if (value === undefined) return result;
+  if (!isObject(value)) fail("`shareDefault` must be an object like { feature: false, bug: false }");
+  for (const [kind, on] of Object.entries(value)) {
+    if (!KINDS.includes(kind as CardKind)) fail(`\`shareDefault\` has an unknown kind "${kind}"`);
+    if (typeof on !== "boolean") fail(`\`shareDefault.${kind}\` must be true or false`);
+    result[kind as CardKind] = on;
   }
   return result;
 }
@@ -192,7 +205,7 @@ export function resolveConfig(input: BoardConfig): ResolvedConfig {
     input.onError ??
     ((error: unknown, where: { where: string; cardId?: string }) => console.error(`feedback-board: ${where.where} failed`, error));
 
-  return { ...space, raw: input, schema, limits, onError };
+  return { ...space, raw: input, schema, limits, onError, shareDefault: shareDefaultOf(config.shareDefault) };
 }
 
 /** The config for one space: the board config merged with `settings(space)`. */

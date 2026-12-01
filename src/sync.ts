@@ -177,7 +177,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
              sync_error = CASE WHEN filing_since IS NOT NULL THEN 'interrupted while filing' ELSE sync_error END
            WHERE id = $1 AND tracker_ref IS NULL AND hidden_at IS NULL
              AND (filing_since IS NULL OR filing_since < now() - interval '${LEASE}')
-           RETURNING kind, title, body, context, locale, fill_ms`,
+           RETURNING kind, title, body, context, locale, fill_ms, shareable`,
           [id],
         );
         if (!row) continue;
@@ -189,6 +189,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
           context: row.context == null ? null : (json(row.context) as CardContext),
           locale: row.locale == null ? null : String(row.locale),
           fillMs: row.fill_ms == null ? null : num(row.fill_ms),
+          shareable: Boolean(row.shareable),
         };
         let ref: unknown;
         try {

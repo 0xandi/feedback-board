@@ -59,7 +59,8 @@ const json = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
  * The visibility predicate, shared by list, similar, vote, edit, operator
  * lookups and the Updates feed. Same space; operators see everything there;
  * others never see hidden cards, always see their own, and see other users'
- * cards only once published and allowed by the kind's mode (FB-0007, FB-0009).
+ * cards only when the author shared them, the team published them and the
+ * kind's mode allows it (FB-0007, FB-0009). The tracker cannot override sharing.
  * `userSql` replaces the viewer's id with a column (one predicate per follower).
  */
 export function visibleSql(p: Params, v: Viewer, userSql?: string): string {
@@ -67,7 +68,7 @@ export function visibleSql(p: Params, v: Viewer, userSql?: string): string {
     (Object.keys(v.visibility) as CardKind[]).filter((k) => v.visibility[k] === mode);
   return `(c.space = ${p.add(v.space)} AND (${p.add(v.operator)}::boolean OR (c.hidden_at IS NULL AND (
       c.author_id = ${userSql ?? p.add(v.userId)}
-      OR (c.published_at IS NOT NULL AND (
+      OR (c.shareable AND c.published_at IS NOT NULL AND (
             c.kind = ANY(${p.add(kinds("public"))}::text[])
          OR (c.kind = ANY(${p.add(kinds("resolved"))}::text[]) AND c.stage = 'done')))))))`;
 }
@@ -82,7 +83,7 @@ function columns(s: string, p: Params, userId: string): string {
   const user = p.add(userId);
   return `c.id, c.space, c.author_id, c.kind, c.title, c.body, c.locale, c.context, c.stage,
     c.stage_changed_at, c.published_at IS NOT NULL AS published, c.hidden_at IS NOT NULL AS hidden,
-    c.tracker_ref, c.duplicate_of, c.vote_count, c.weight, c.created_at, c.updated_at,
+    c.tracker_ref, c.duplicate_of, c.shareable, c.vote_count, c.weight, c.created_at, c.updated_at,
     EXISTS (SELECT 1 FROM ${s}.votes v WHERE v.card_id = c.id AND v.user_id = ${user}) AS voted`;
 }
 
@@ -111,6 +112,7 @@ function toRow(r: Record<string, unknown>, userId: string, operator: boolean): C
     createdAt: iso(r.created_at),
     updatedAt: iso(r.updated_at),
   };
+  if (mine || operator) card.shareable = Boolean(r.shareable);
   if (operator) {
     card.context = r.context == null ? null : (json(r.context) as CardContext);
     card.hidden = hidden;
@@ -129,6 +131,7 @@ export interface NewCardRow {
   locale: string | null;
   context: CardContext | null;
   fillMs: number | null;
+  shareable: boolean;
   createdAt?: string | null;
 }
 
@@ -237,13 +240,13 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     async insertCard(q: Sql, c: NewCardRow): Promise<string> {
       const [row] = await q(
         `INSERT INTO ${s}.cards (space, author_id, kind, title, body, search_text, locale, context, fill_ms,
-           created_at, updated_at, stage_changed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9,
+           shareable, created_at, updated_at, stage_changed_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $11::boolean,
            coalesce($10::timestamptz, now()), coalesce($10::timestamptz, now()), coalesce($10::timestamptz, now()))
          RETURNING id`,
         [
           c.space, c.authorId, c.kind, c.title, c.body, c.searchText, c.locale,
-          c.context === null ? null : JSON.stringify(c.context), c.fillMs, c.createdAt ?? null,
+          c.context === null ? null : JSON.stringify(c.context), c.fillMs, c.createdAt ?? null, c.shareable,
         ],
       );
       const id = String(row!.id);
@@ -257,6 +260,11 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
            updated_at = now() WHERE id = $1`,
         [id, text.title ?? null, text.body ?? null, text.searchText],
       );
+    },
+
+    /** The author's choice; allowed at any stage, also after filing and publishing. */
+    async setShareable(q: Sql, id: string, on: boolean) {
+      await q(`UPDATE ${s}.cards SET shareable = $2::boolean, updated_at = now() WHERE id = $1`, [id, on]);
     },
 
     async deleteCard(q: Sql, id: string) {
@@ -358,7 +366,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
 
     async exportUser(userId: string): Promise<Omit<UserExport, "userId" | "exportedAt">> {
       const cards = await sql(
-        `SELECT id, space, kind, title, body, locale, context, stage, published_at IS NOT NULL AS published,
+        `SELECT id, space, kind, title, body, locale, context, stage, shareable, published_at IS NOT NULL AS published,
            hidden_at IS NOT NULL AS hidden, created_at, updated_at
          FROM ${s}.cards WHERE author_id = $1 ORDER BY created_at`,
         [userId],
@@ -380,6 +388,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
           locale: r.locale == null ? null : String(r.locale),
           context: r.context == null ? null : (json(r.context) as CardContext),
           stage: r.stage as Stage,
+          shareable: Boolean(r.shareable),
           published: Boolean(r.published),
           hidden: Boolean(r.hidden),
           createdAt: iso(r.created_at),
