@@ -1,0 +1,610 @@
+/**
+ * `createBoardClient()`: the framework-free browser store (FB-0004). It talks to
+ * `board.handler` under the host's base path and holds every behaviour the UIs
+ * share: optimistic votes with rollback, typed errors, duplicate hints,
+ * updates, changelog and hydration from server data. The web component and the
+ * React hooks render from `subscribe` / `getSnapshot`; nothing here touches
+ * the DOM. Create one client per page or per user, never at module level: on a
+ * server a shared store would mix users.
+ */
+import en from "./locales/en.js";
+import { createIntl, format, mergeMessages, type DeepPartial, type MessageIntl, type Messages } from "./messages.js";
+import type { BoardErrorDetail } from "./errors.js";
+import type {
+  Card,
+  CardContext,
+  CardKind,
+  ChangelogEntry,
+  ChangelogResult,
+  ListInfo,
+  ListResult,
+  Stage,
+  Update,
+  UpdatesResult,
+} from "./types.js";
+
+export type { DeepPartial, MessageIntl, Messages, Msg } from "./messages.js";
+
+export type Phase = "idle" | "loading" | "ready" | "error";
+
+/** Every failure a mutation can resolve: the server's codes plus `network` and `server`. */
+export type ClientErrorCode =
+  | "invalid"
+  | "unauthorized"
+  | "forbidden"
+  | "not_found"
+  | "conflict"
+  | "limit"
+  | "rate"
+  | "network"
+  | "server";
+
+export interface ClientError {
+  code: ClientErrorCode;
+  /** The server's detail: which limit, field, max, seconds to wait. */
+  detail?: BoardErrorDetail;
+  /** From the catalogue, in the client's locale. Hosts with their own i18n translate `code` and `detail`. */
+  message: string;
+}
+
+/** Mutations never reject on HTTP or network failures; they resolve one of these. */
+export type Result<T> = { ok: true; value: T } | { ok: false; error: ClientError };
+
+export type VoteCounts = Pick<Card, "voters" | "weight" | "votedByMe">;
+export type Busy = "vote" | "edit" | "remove" | "operator";
+export type OperatorAction = "hide" | "publish" | "stage" | "duplicate";
+
+export interface ListState {
+  phase: Phase;
+  /** A reload is running; `cards` still holds the previous list. */
+  reloading: boolean;
+  cards: Card[];
+  error: ClientError | null;
+  loadedAt: number | null;
+  creating: boolean;
+  /** Card ids with a request running, by action. */
+  busy: Record<string, Busy>;
+}
+
+export interface HintsState {
+  text: string;
+  phase: Phase | "waiting";
+  cards: Card[];
+}
+
+export interface UpdatesState {
+  phase: Phase;
+  updates: Update[];
+  /** Cards with an unseen update; can exceed `updates.length`. */
+  unseen: number;
+  error: ClientError | null;
+  loadedAt: number | null;
+}
+
+export interface ChangelogState {
+  phase: Phase;
+  entries: ChangelogEntry[];
+  /** The server served its last good copy because the source failed. */
+  stale: boolean;
+  error: ClientError | null;
+  loadedAt: number | null;
+}
+
+/**
+ * Immutable. `getSnapshot()` returns the same object until something changes;
+ * each slice keeps its reference while another slice changes.
+ */
+export interface BoardSnapshot {
+  /** From the last list response; null before one. */
+  info: ListInfo | null;
+  lists: Record<CardKind, ListState>;
+  hints: Record<CardKind, HintsState>;
+  updates: UpdatesState;
+  changelog: ChangelogState;
+}
+
+/** What `board.api.*` returned on the server, passed to the client as props. */
+export interface BoardInitialData {
+  /** Server time when the data was read, ISO 8601. */
+  at: string;
+  feature?: ListResult;
+  bug?: ListResult;
+  updates?: UpdatesResult;
+  changelog?: ChangelogResult;
+}
+
+export interface BoardClientOptions {
+  /** Where `board.handler` is mounted, e.g. "/api/feedback". */
+  baseUrl: string;
+  /** Default `globalThis.fetch`; wrap it to add headers or tokens. */
+  fetch?: typeof fetch;
+  /** BCP 47, for messages and `Intl`, and sent as a new card's locale. Default "en". */
+  locale?: string;
+  /** Merged over English. */
+  messages?: DeepPartial<Messages>;
+  initial?: BoardInitialData;
+  /**
+   * Context added to each new card. Viewport and user agent are added
+   * automatically in a browser; pass the page URL here if you want it.
+   * `false` sends no context at all.
+   */
+  context?: CardContext | (() => CardContext) | false;
+  /** Default 300. */
+  hintDebounceMs?: number;
+  /** Default 3. */
+  hintMinLength?: number;
+}
+
+export interface NewCardInput {
+  kind: CardKind;
+  title: string;
+  body?: string;
+  context?: CardContext;
+  /** Passed through to the server as is. */
+  shareable?: boolean;
+}
+
+/** What the author may change; sent as is. */
+export interface CardEditInput {
+  title?: string;
+  body?: string;
+  shareable?: boolean;
+}
+
+export interface BoardClient {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): BoardSnapshot;
+  /** Fetches the list unless it is loaded or loading. */
+  load(kind: CardKind): Promise<void>;
+  /** Fetches the list again, keeping the old cards visible meanwhile. */
+  reload(kind: CardKind): Promise<void>;
+  create(input: NewCardInput): Promise<Result<Card>>;
+  edit(cardId: string, input: CardEditInput): Promise<Result<Card>>;
+  remove(cardId: string): Promise<Result<void>>;
+  /** Optimistic; one request in flight per card, the last intent wins. */
+  vote(cardId: string, on: boolean): Promise<Result<VoteCounts>>;
+  /** Debounced similar-card search while the user types a title. */
+  setHintText(kind: CardKind, text: string): void;
+  clearHints(kind: CardKind): void;
+  loadUpdates(): Promise<void>;
+  /** Optimistic; all updates when `cardIds` is omitted. */
+  markSeen(cardIds?: string[]): Promise<Result<void>>;
+  loadChangelog(): Promise<void>;
+  operator: {
+    hide(cardId: string, on?: boolean): Promise<Result<Card>>;
+    publish(cardId: string, options?: { on?: boolean; title?: string; body?: string }): Promise<Result<Card>>;
+    setStage(cardId: string, stage: Stage): Promise<Result<Card>>;
+    markDuplicate(cardId: string, of: string | null): Promise<Result<Card>>;
+  };
+  /**
+   * Writes server data as ready slices, unless a slice holds data loaded later.
+   * `quiet` (for render-time use) fills only idle slices and notifies nobody
+   * until the next notifying change.
+   */
+  hydrate(data: BoardInitialData, options?: { quiet?: boolean }): void;
+  /** A card by id from any list or hint. */
+  getCard(cardId: string): Card | undefined;
+  stageName(kind: CardKind, stage: Stage): string;
+  /** The error's message in the current locale. */
+  describe(error: Pick<ClientError, "code" | "detail">): string;
+  setLocale(locale: string, messages?: DeepPartial<Messages>): void;
+  readonly locale: string;
+  readonly messages: Messages;
+  readonly intl: MessageIntl;
+}
+
+const KINDS: CardKind[] = ["feature", "bug"];
+const CODES: ClientErrorCode[] = ["invalid", "unauthorized", "forbidden", "not_found", "conflict", "limit", "rate"];
+const HINT_CACHE = 20;
+const HINT_TTL = 60_000;
+
+/** Which operator actions the server allows this user. */
+export function operatorActions(info: ListInfo | null): OperatorAction[] {
+  return !info?.operator ? [] : info.tracker ? ["hide"] : ["hide", "publish", "stage", "duplicate"];
+}
+
+const list = (): ListState => ({ phase: "idle", reloading: false, cards: [], error: null, loadedAt: null, creating: false, busy: {} });
+const hints = (): HintsState => ({ text: "", phase: "idle", cards: [] });
+const counts = (c: Card): VoteCounts => ({ voters: c.voters, weight: c.weight, votedByMe: c.votedByMe });
+
+interface VoteState {
+  confirmed: VoteCounts | null;
+  intent: boolean;
+  waiters: ((r: Result<VoteCounts>) => void)[];
+}
+
+export function createBoardClient(options: BoardClientOptions): BoardClient {
+  const base = options.baseUrl.replace(/\/+$/, "");
+  const debounce = options.hintDebounceMs ?? 300;
+  const minLength = options.hintMinLength ?? 3;
+  const listeners = new Set<() => void>();
+  const votes = new Map<string, VoteState>();
+  const listSeq = { feature: 0, bug: 0 };
+  const listRuns: Partial<Record<CardKind, Promise<void>>> = {};
+  const hintRun: Record<CardKind, { seq: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController }> = {
+    feature: { seq: 0 },
+    bug: { seq: 0 },
+  };
+  const hintCache = new Map<string, { at: number; cards: Card[] }>();
+  const fillStart: Partial<Record<CardKind, number>> = {};
+  let messages: Messages;
+  let intl: MessageIntl;
+  let locale: string;
+  let dirty = false;
+  let updatesRun: Promise<void> | undefined;
+  let changelogRun: Promise<void> | undefined;
+
+  let snap: BoardSnapshot = {
+    info: null,
+    lists: { feature: list(), bug: list() },
+    hints: { feature: hints(), bug: hints() },
+    updates: { phase: "idle", updates: [], unseen: 0, error: null, loadedAt: null },
+    changelog: { phase: "idle", entries: [], stale: false, error: null, loadedAt: null },
+  };
+
+  function emit() {
+    dirty = false;
+    for (const l of [...listeners]) l();
+  }
+  function set(next: Partial<BoardSnapshot>, notify = true) {
+    snap = { ...snap, ...next };
+    if (notify) emit();
+  }
+  const setList = (kind: CardKind, patch: Partial<ListState>, notify = true) =>
+    set({ lists: { ...snap.lists, [kind]: { ...snap.lists[kind], ...patch } } }, notify);
+  const setHints = (kind: CardKind, next: HintsState) => set({ hints: { ...snap.hints, [kind]: next } });
+
+  function describe(error: Pick<ClientError, "code" | "detail">): string {
+    const e = messages.errors;
+    const d = error.detail ?? {};
+    switch (error.code) {
+      case "invalid":
+        return format(e.invalid, d, intl);
+      case "limit":
+        return format(e.limit, d, intl);
+      case "rate":
+        return format(e.rate, d, intl);
+      default:
+        return format(e[error.code], undefined, intl);
+    }
+  }
+  const fail = (code: ClientErrorCode, detail?: BoardErrorDetail): { ok: false; error: ClientError } => {
+    const error: ClientError = { code, message: "" };
+    if (detail) error.detail = detail;
+    error.message = describe(error);
+    return { ok: false, error };
+  };
+
+  async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Result<T>> {
+    let res: Response;
+    try {
+      const init: RequestInit = { method, credentials: "same-origin" };
+      if (signal) init.signal = signal;
+      // The server rejects writes without a JSON content type (cross-site form posts).
+      if (method === "POST" || method === "PATCH") {
+        init.headers = { "content-type": "application/json" };
+        init.body = JSON.stringify(body ?? {});
+      }
+      res = await (options.fetch ?? fetch)(base + path, init);
+    } catch {
+      return fail("network");
+    }
+    if (res.status === 204) return { ok: true, value: undefined as T };
+    let json: any = null;
+    try {
+      json = await res.json();
+    } catch {
+      // not JSON: a proxy page or a crash
+    }
+    if (res.ok && json !== null) return { ok: true, value: json as T };
+    const err = json?.error;
+    if (!CODES.includes(err?.code)) return fail(res.status === 401 ? "unauthorized" : "server");
+    const detail: BoardErrorDetail | undefined = err.detail ? { ...err.detail } : undefined;
+    const retry = Number(res.headers.get("retry-after"));
+    if (err.code === "rate" && retry > 0 && !detail?.retryAfter) return fail("rate", { ...detail, retryAfter: retry });
+    return fail(err.code, detail);
+  }
+
+  /** Applies `fn` to the card wherever it appears (lists and hints). */
+  function patchCard(id: string, fn: (c: Card) => Card | null) {
+    const map = (cards: Card[]) => {
+      if (!cards.some((c) => c.id === id)) return cards;
+      return cards.flatMap((c) => (c.id === id ? (fn(c) ?? []) : [c]));
+    };
+    const lists = { ...snap.lists };
+    const hs = { ...snap.hints };
+    for (const k of KINDS) {
+      const cards = map(lists[k].cards);
+      if (cards !== lists[k].cards) lists[k] = { ...lists[k], cards };
+      const hc = map(hs[k].cards);
+      if (hc !== hs[k].cards) hs[k] = { ...hs[k], cards: hc };
+    }
+    set({ lists, hints: hs });
+  }
+
+  function setBusy(id: string, busy: Busy | null) {
+    for (const k of KINDS) {
+      const l = snap.lists[k];
+      if (!l.cards.some((c) => c.id === id) && !l.busy[id]) continue;
+      const next = { ...l.busy };
+      if (busy) next[id] = busy;
+      else delete next[id];
+      setList(k, { busy: next }, false);
+    }
+    emit();
+  }
+
+  function getCard(id: string): Card | undefined {
+    for (const k of KINDS) {
+      const c = snap.lists[k].cards.find((c) => c.id === id) ?? snap.hints[k].cards.find((c) => c.id === id);
+      if (c) return c;
+    }
+    return undefined;
+  }
+
+  function fetchList(kind: CardKind): Promise<void> {
+    const seq = ++listSeq[kind];
+    const l = snap.lists[kind];
+    setList(kind, l.phase === "ready" || l.cards.length ? { reloading: true } : { phase: "loading" });
+    const run = call<ListResult>("GET", `/cards?kind=${kind}`).then((r) => {
+      if (seq !== listSeq[kind]) return;
+      delete listRuns[kind];
+      if (r.ok) {
+        snap = { ...snap, info: r.value.info };
+        setList(kind, { phase: "ready", reloading: false, cards: r.value.cards, error: null, loadedAt: Date.now() });
+      } else {
+        const keep = snap.lists[kind].loadedAt !== null;
+        setList(kind, { phase: keep ? "ready" : "error", reloading: false, error: r.error });
+      }
+    });
+    return (listRuns[kind] = run);
+  }
+
+  /** Shared path of edit, remove and operator actions: busy, request, apply, reload. */
+  async function mutate(id: string, busy: Busy, method: string, path: string, body?: unknown): Promise<Result<Card>> {
+    const kind = getCard(id)?.kind;
+    setBusy(id, busy);
+    const r = await call<{ card: Card }>(method, path, body);
+    setBusy(id, null);
+    if (!r.ok) return r;
+    const card = r.value?.card;
+    if (card) {
+      patchCard(id, (c) => ({ ...c, ...card }));
+      votes.delete(id);
+    } else patchCard(id, () => null);
+    const k = card?.kind ?? kind;
+    if (k) void fetchList(k);
+    return { ok: true, value: card as Card };
+  }
+
+  async function sendVote(id: string, st: VoteState) {
+    for (;;) {
+      const on = st.intent;
+      const r = await call<{ card: Card }>("POST", `/cards/${id}/vote`, { on });
+      if (!r.ok) {
+        const back = st.confirmed;
+        if (back) patchCard(id, (c) => ({ ...c, ...back }));
+        return finish(id, st, r);
+      }
+      st.confirmed = counts(r.value.card);
+      if (st.intent === on) {
+        patchCard(id, (c) => ({ ...c, ...r.value.card }));
+        return finish(id, st, { ok: true, value: st.confirmed });
+      }
+    }
+  }
+  function finish(id: string, st: VoteState, r: Result<VoteCounts>) {
+    votes.delete(id);
+    setBusy(id, null);
+    for (const w of st.waiters) w(r);
+  }
+
+  function hydrate(data: BoardInitialData, opts: { quiet?: boolean } = {}) {
+    const at = Date.parse(data.at) || Date.now();
+    const fresh = (s: { phase: string; loadedAt: number | null }) =>
+      opts.quiet ? s.phase === "idle" : s.loadedAt === null || s.loadedAt < at;
+    let changed = false;
+    for (const k of KINDS) {
+      const d = data[k];
+      if (d && fresh(snap.lists[k])) {
+        snap = { ...snap, info: d.info };
+        setList(k, { phase: "ready", cards: d.cards, error: null, loadedAt: at }, false);
+        changed = true;
+      }
+    }
+    if (data.updates && fresh(snap.updates)) {
+      set({ updates: { phase: "ready", updates: data.updates.updates, unseen: data.updates.unread, error: null, loadedAt: at } }, false);
+      changed = true;
+    }
+    if (data.changelog && fresh(snap.changelog)) {
+      const c = data.changelog;
+      set({ changelog: { phase: "ready", entries: c.entries, stale: c.stale, error: null, loadedAt: at } }, false);
+      changed = true;
+    }
+    if (opts.quiet) dirty ||= changed;
+    else if (changed || dirty) emit();
+  }
+
+  function setLocale(next: string, over?: DeepPartial<Messages>) {
+    locale = next;
+    messages = mergeMessages(en, over);
+    intl = createIntl(next);
+  }
+  setLocale(options.locale ?? "en", options.messages);
+  if (options.initial) hydrate(options.initial);
+
+  function contextFor(input?: CardContext): CardContext | undefined {
+    if (options.context === false) return input;
+    const host = typeof options.context === "function" ? options.context() : options.context;
+    const auto: CardContext = {};
+    if (typeof window !== "undefined") {
+      auto.viewport = `${window.innerWidth}x${window.innerHeight}`;
+      if (typeof navigator !== "undefined") auto.userAgent = navigator.userAgent;
+    }
+    return { ...auto, ...host, ...input };
+  }
+
+  const client: BoardClient = {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    getSnapshot: () => snap,
+    load(kind) {
+      const l = snap.lists[kind];
+      if (listRuns[kind]) return listRuns[kind];
+      return l.phase === "idle" || l.phase === "error" ? fetchList(kind) : Promise.resolve();
+    },
+    reload: fetchList,
+
+    async create(input) {
+      const { kind } = input;
+      setList(kind, { creating: true });
+      const body: Record<string, unknown> = { kind, title: input.title, locale };
+      if (input.body !== undefined) body.body = input.body;
+      if (input.shareable !== undefined) body.shareable = input.shareable;
+      const context = contextFor(input.context);
+      if (context && Object.keys(context).length) body.context = context;
+      const started = fillStart[kind];
+      if (started !== undefined) body.fillMs = Math.max(0, Date.now() - started);
+      const r = await call<{ card: Card }>("POST", "/cards", body);
+      setList(kind, { creating: false }, !r.ok);
+      if (!r.ok) return r;
+      const card = r.value.card;
+      delete fillStart[kind];
+      const l = snap.lists[kind];
+      setList(kind, { cards: [card, ...l.cards.filter((c) => c.id !== card.id)] }, false);
+      client.clearHints(kind);
+      void fetchList(kind);
+      return { ok: true, value: card };
+    },
+    edit: (id, input) => mutate(id, "edit", "PATCH", `/cards/${id}`, input),
+    async remove(id) {
+      const r = await mutate(id, "remove", "DELETE", `/cards/${id}`);
+      return r.ok ? { ok: true, value: undefined } : r;
+    },
+
+    vote(id, on) {
+      const card = getCard(id);
+      if (card?.mine) return Promise.resolve(fail("forbidden"));
+      let st = votes.get(id);
+      if (!st && card && card.votedByMe === on) return Promise.resolve({ ok: true, value: counts(card) });
+      const step = on ? 1 : -1;
+      patchCard(id, (c) => (c.votedByMe === on ? c : { ...c, votedByMe: on, voters: c.voters + step, weight: c.weight + step }));
+      return new Promise((resolve) => {
+        if (!st) {
+          st = { confirmed: card ? counts(card) : null, intent: on, waiters: [] };
+          votes.set(id, st);
+          setBusy(id, "vote");
+          void sendVote(id, st);
+        }
+        st.intent = on;
+        st.waiters.push(resolve);
+      });
+    },
+
+    setHintText(kind, text) {
+      const t = text.trim();
+      fillStart[kind] ??= Date.now();
+      const run = hintRun[kind];
+      if (t === snap.hints[kind].text && snap.hints[kind].phase !== "idle") return;
+      clearTimeout(run.timer);
+      run.abort?.abort();
+      const seq = ++run.seq;
+      if (t.length < minLength) return setHints(kind, { text: t, phase: "idle", cards: [] });
+      const key = `${kind}\n${t.toLowerCase()}`;
+      const hit = hintCache.get(key);
+      if (hit && Date.now() - hit.at < HINT_TTL) return setHints(kind, { text: t, phase: "ready", cards: hit.cards });
+      setHints(kind, { text: t, phase: "waiting", cards: snap.hints[kind].cards });
+      run.timer = setTimeout(async () => {
+        const abort = (run.abort = new AbortController());
+        setHints(kind, { ...snap.hints[kind], phase: "loading" });
+        const r = await call<{ cards: Card[] }>("GET", `/similar?kind=${kind}&q=${encodeURIComponent(t)}`, undefined, abort.signal);
+        if (seq !== run.seq) return;
+        if (r.ok) {
+          hintCache.delete(key);
+          hintCache.set(key, { at: Date.now(), cards: r.value.cards });
+          if (hintCache.size > HINT_CACHE) hintCache.delete(hintCache.keys().next().value!);
+        }
+        setHints(kind, { text: t, phase: r.ok ? "ready" : "error", cards: r.ok ? r.value.cards : [] });
+      }, debounce);
+    },
+    clearHints(kind) {
+      const run = hintRun[kind];
+      clearTimeout(run.timer);
+      run.abort?.abort();
+      run.seq++;
+      if (snap.hints[kind].phase !== "idle" || snap.hints[kind].text) setHints(kind, hints());
+    },
+
+    loadUpdates() {
+      if (updatesRun) return updatesRun;
+      set({ updates: { ...snap.updates, phase: snap.updates.loadedAt === null ? "loading" : snap.updates.phase } });
+      return (updatesRun = call<UpdatesResult>("GET", "/updates").then((r) => {
+        updatesRun = undefined;
+        const u = snap.updates;
+        set({
+          updates: r.ok
+            ? { phase: "ready", updates: r.value.updates, unseen: r.value.unread, error: null, loadedAt: Date.now() }
+            : { ...u, phase: u.loadedAt === null ? "error" : "ready", error: r.error },
+        });
+      }));
+    },
+    async markSeen(cardIds) {
+      const before = snap.updates;
+      const ids = cardIds && new Set(cardIds);
+      const left = ids ? before.updates.filter((u) => !ids.has(u.cardId)) : [];
+      const unseen = ids ? Math.max(0, before.unseen - (before.updates.length - left.length)) : 0;
+      set({ updates: { ...before, updates: left, unseen } });
+      const r = await call<{ unread: number }>("POST", "/updates/seen", ids ? { cardIds } : {});
+      const now = snap.updates;
+      if (!r.ok) {
+        set({ updates: { ...now, updates: before.updates, unseen: before.unseen } });
+        return r;
+      }
+      if (r.value.unread !== now.unseen) set({ updates: { ...now, unseen: r.value.unread } });
+      return { ok: true, value: undefined };
+    },
+
+    loadChangelog() {
+      if (changelogRun) return changelogRun;
+      const c0 = snap.changelog;
+      set({ changelog: { ...c0, phase: c0.loadedAt === null ? "loading" : c0.phase } });
+      return (changelogRun = call<ChangelogResult>("GET", "/changelog").then((r) => {
+        changelogRun = undefined;
+        const c = snap.changelog;
+        set({
+          changelog: r.ok
+            ? { phase: "ready", entries: r.value.entries, stale: r.value.stale, error: null, loadedAt: Date.now() }
+            : { ...c, phase: c.loadedAt === null ? "error" : "ready", error: r.error },
+        });
+      }));
+    },
+
+    operator: {
+      hide: (id, on = true) => mutate(id, "operator", "POST", `/cards/${id}/hide`, { on }),
+      publish: (id, opts = {}) => mutate(id, "operator", "POST", `/cards/${id}/publish`, opts),
+      setStage: (id, stage) => mutate(id, "operator", "POST", `/cards/${id}/stage`, { stage }),
+      markDuplicate: (id, of) => mutate(id, "operator", "POST", `/cards/${id}/duplicate`, { of }),
+    },
+
+    hydrate,
+    getCard,
+    stageName: (kind, stage) => messages.stages[kind][stage],
+    describe,
+    setLocale(next, over) {
+      setLocale(next, over);
+      set({});
+    },
+    get locale() {
+      return locale;
+    },
+    get messages() {
+      return messages;
+    },
+    get intl() {
+      return intl;
+    },
+  };
+  return client;
+}
