@@ -10,7 +10,7 @@
 import type { ResolvedConfig } from "./config.js";
 import { searchText } from "./search.js";
 import type { Storage } from "./storage.js";
-import { recordStageChange } from "./updates.js";
+import { createNotifier, pruneEvents, recordStageChange, type CardEvent } from "./updates.js";
 import {
   STAGES,
   type CardContext,
@@ -83,6 +83,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
   const { sql, transaction } = storage;
   const s = storage.schema;
   const tracker = config.raw.tracker;
+  const notify = createNotifier(config, sql, s);
   let lastLazyCheck = -Infinity;
 
   function report(error: unknown, where: string, cardId?: string) {
@@ -134,7 +135,8 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
     await sql(`DELETE FROM ${s}.withdrawals WHERE ref = $1`, [ref]);
   }
 
-  async function run(t: Tracker): Promise<SyncResult> {
+  /** `events` collects the committed card events for onUpdate. */
+  async function run(t: Tracker, events: CardEvent[]): Promise<SyncResult> {
     const result: SyncResult = { ...emptyResult(), ran: true };
     const deadline = Date.now() + RUN_BUDGET_MS;
     const note = (error: unknown, where: string, cardId?: string) => {
@@ -224,7 +226,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
          ORDER BY status_read_at NULLS FIRST, created_at, id LIMIT ${READ_CALLS_PER_RUN * REFS_PER_CALL}`,
         [],
       );
-      await readAll(t, rows.map(readRow), result);
+      await readAll(t, rows.map(readRow), result, events);
     });
     await phase("read", async () => {
       const rows = await sql(
@@ -235,7 +237,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
          ORDER BY status_read_at NULLS FIRST, created_at, id LIMIT ${COLD_READ_CALLS_PER_RUN * REFS_PER_CALL}`,
         [],
       );
-      await readAll(t, rows.map(readRow), result);
+      await readAll(t, rows.map(readRow), result, events);
     });
 
     // 5. Push changed weight snapshots, oldest change first.
@@ -267,7 +269,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
 
   const readRow = (r: Record<string, unknown>): ReadRow => ({ id: String(r.id), ref: String(r.tracker_ref), space: String(r.space) });
 
-  async function readAll(t: Tracker, rows: ReadRow[], result: SyncResult) {
+  async function readAll(t: Tracker, rows: ReadRow[], result: SyncResult, events: CardEvent[]) {
     for (let i = 0; i < rows.length; i += REFS_PER_CALL) {
       const batch = rows.slice(i, i + REFS_PER_CALL);
       const refs = batch.map((r) => r.ref);
@@ -285,7 +287,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
       // Omitted refs count as read too, so they rotate to the back.
       for (const row of batch) {
         const status = statuses.get(row.ref);
-        if (status && (await apply(row, status, startedAt))) result.changed++;
+        if (status && (await apply(row, status, startedAt, events))) result.changed++;
       }
       await sql(
         `UPDATE ${s}.cards SET status_read_at = greatest(status_read_at, $2::timestamptz) WHERE id = ANY($1::uuid[])`,
@@ -297,10 +299,12 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
   /**
    * Applies one tracker status to its card in one transaction. A status read
    * before the card was last read or moved is stale and changes nothing, so an
-   * overlapping older read never moves a card backwards. Returns whether anything changed.
+   * overlapping older read never moves a card backwards. Returns whether
+   * anything changed; a card event goes to `events` once committed.
    */
-  function apply(row: ReadRow, status: TrackerStatus, startedAt: string): Promise<boolean> {
-    return transaction(async (q) => {
+  async function apply(row: ReadRow, status: TrackerStatus, startedAt: string, events: CardEvent[]): Promise<boolean> {
+    let event: CardEvent | null = null;
+    const changed = await transaction(async (q) => {
       const [card] = await q(
         `SELECT stage, published_at IS NOT NULL AS published, duplicate_of, title, body,
            (status_read_at > $2::timestamptz OR stage_changed_at > $2::timestamptz) AS stale
@@ -311,7 +315,8 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
       let changed = false;
 
       if (STAGES.includes(status.stage as Stage) && status.stage !== card.stage) {
-        if (await recordStageChange(q, s, row.id, status.stage)) changed = true;
+        event = await recordStageChange(q, s, row.id, status.stage);
+        if (event) changed = true;
       }
 
       const published = status.published === true;
@@ -355,6 +360,8 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
       }
       return changed;
     });
+    if (event) events.push(event);
+    return changed;
   }
 
   async function pushWeights(t: Tracker, result: SyncResult) {
@@ -402,20 +409,20 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
     }
   }
 
-  /**
-   * Board-wide upkeep that runs with or without a tracker. Empty for now: the
-   * Updates feed adds card event pruning here.
-   */
-  async function housekeeping() {}
+  /** Board-wide upkeep that runs with or without a tracker: card event retention. */
+  async function housekeeping() {
+    await pruneEvents(sql, s);
+  }
 
   async function sync(options?: { force?: boolean }): Promise<SyncResult> {
     const force = options?.force === true;
     const claimed = await claim(force);
     if (claimed !== "ok") return { ...emptyResult(), reason: claimed };
     let result: SyncResult = { ...emptyResult(), ran: true };
+    const events: CardEvent[] = [];
     try {
       // Without a tracker only housekeeping runs, reported as ran: false, reason "no_tracker".
-      if (tracker) result = await run(tracker);
+      if (tracker) result = await run(tracker, events);
       else result = { ...emptyResult(), reason: "no_tracker" };
       try {
         await housekeeping();
@@ -426,6 +433,8 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
     } finally {
       await release(result.error);
     }
+    // After the lease is released; never awaited, so hooks cannot hold up sync.
+    notify(events);
     return result;
   }
 

@@ -8,7 +8,7 @@ export type BoardErrorCode =
   | "rate";
 
 export interface BoardErrorDetail {
-  field?: "kind" | "title" | "body" | "context" | "stage" | "of" | "on" | "space" | "user" | "q" | "row";
+  field?: "kind" | "title" | "body" | "context" | "stage" | "of" | "on" | "space" | "user" | "q" | "row" | "limit" | "cardIds";
   max?: number;
   limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute";
   retryAfter?: number;

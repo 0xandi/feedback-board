@@ -5,7 +5,17 @@ import { migrateTo, readVersion, SCHEMA_VERSION } from "./migrations.js";
 import { likePatterns, queryPrefixes, rank, searchText } from "./search.js";
 import { createStorage, type CardRow, type Viewer } from "./storage.js";
 import { createSync } from "./sync.js";
-import { follow, recordStageChange, unfollowVoter } from "./updates.js";
+import {
+  createNotifier,
+  follow,
+  markSeen,
+  readUpdates,
+  recordStageChange,
+  SEEN_IDS_MAX,
+  unfollowVoter,
+  UPDATES_MAX,
+  type CardEvent,
+} from "./updates.js";
 import {
   KINDS,
   STAGES,
@@ -22,6 +32,7 @@ import {
   type Sql,
   type Stage,
   type SyncResult,
+  type UpdatesResult,
   type UserExport,
 } from "./types.js";
 
@@ -32,6 +43,10 @@ export interface BoardApi {
   remove(user: BoardUser, cardId: string): Promise<void>;
   vote(user: BoardUser, cardId: string, on: boolean): Promise<{ card: Card }>;
   similar(user: BoardUser, options: { space?: string; kind: CardKind; text: string }): Promise<{ cards: Card[] }>;
+  /** Unseen updates on followed cards in the space. `limit` 0..50 (default 50); 0 only counts, in one query. */
+  updates(user: BoardUser, options?: { space?: string; limit?: number }): Promise<UpdatesResult>;
+  /** Marks updates seen: on `cardIds` only (at most 100; unknown ids are ignored), or all when omitted. */
+  markSeen(user: BoardUser, cardIds?: string[], options?: { space?: string }): Promise<{ unread: number }>;
   /** Operator, with or without a tracker. `on = false` undoes a hide. */
   hide(user: BoardUser, cardId: string, on?: boolean): Promise<{ card: Card }>;
   /** Operator, only without a tracker. A rewritten title or body replaces the card text. */
@@ -153,6 +168,7 @@ export function createBoard(input: BoardConfig): Board {
   const sql: Sql = raw.sql;
   const storage = createStorage({ sql, transaction: raw.transaction, schema: s });
   const syncer = createSync(config, storage);
+  const notify = createNotifier(config, sql, s);
   const tracked = raw.tracker !== undefined;
   let ready = false;
 
@@ -228,6 +244,11 @@ export function createBoard(input: BoardConfig): Board {
       await action(q, row, viewer);
     });
     return { card: await readCard(viewer, id) };
+  }
+
+  /** The acting operator does not get an update for their own stage change. */
+  async function seenByOperator(q: Sql, viewer: Viewer, events: CardEvent[]) {
+    if (events.length > 0) await markSeen(q, s, viewer.userId, viewer.space, events.map((e) => e.cardId));
   }
 
   const api: BoardApi = {
@@ -383,6 +404,42 @@ export function createBoard(input: BoardConfig): Board {
       return { cards: rank(rows.map((r) => r.card), prefixes) };
     },
 
+    async updates(user, options) {
+      await ensureReady();
+      const u = userOf(user);
+      if (options !== undefined && !isObject(options)) invalid("Send { space?, limit? }");
+      const space = spaceOf(options?.space ?? u.space);
+      const limit = options?.limit ?? UPDATES_MAX;
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0 || limit > UPDATES_MAX) {
+        invalid(`\`limit\` must be an integer from 0 to ${UPDATES_MAX}`, { field: "limit", max: UPDATES_MAX });
+      }
+      // Never as an operator: updates leave out hidden cards for everyone.
+      const { viewer, sc } = await viewerOf(u, space, false);
+      const result = await readUpdates(sql, s, viewer, sc.updateStages, limit);
+      syncer.afterRead();
+      return result;
+    },
+
+    async markSeen(user, cardIds, options) {
+      await ensureReady();
+      const u = userOf(user);
+      if (options !== undefined && !isObject(options)) invalid("Send { space? }");
+      const space = spaceOf(options?.space ?? u.space);
+      let ids: string[] | null = null;
+      if (cardIds !== undefined && cardIds !== null) {
+        if (!Array.isArray(cardIds)) invalid("`cardIds` must be an array of card ids", { field: "cardIds" });
+        if (cardIds.length > SEEN_IDS_MAX) {
+          invalid(`At most ${SEEN_IDS_MAX} card ids at a time`, { field: "cardIds", max: SEEN_IDS_MAX });
+        }
+        // Malformed ids are dropped, unknown ones match nothing: the answer reveals no card.
+        ids = cardIds.filter((id): id is string => typeof id === "string" && UUID.test(id)).map((id) => id.toLowerCase());
+      }
+      const { viewer, sc } = await viewerOf(u, space, false);
+      await markSeen(sql, s, u.id, space, ids);
+      const { unread } = await readUpdates(sql, s, viewer, sc.updateStages, 0);
+      return { unread };
+    },
+
     hide(user, cardId, on = true) {
       const hidden = booleanOf(on, true, "on");
       return operatorAction(user, cardId, { trackerAllowed: true }, (q, row) => storage.setHidden(q, row.card.id, hidden));
@@ -403,22 +460,27 @@ export function createBoard(input: BoardConfig): Board {
       });
     },
 
-    setStage(user, cardId, stage) {
-      return operatorAction(user, cardId, { trackerAllowed: false }, async (q, row) => {
+    async setStage(user, cardId, stage) {
+      const events: CardEvent[] = [];
+      const result = await operatorAction(user, cardId, { trackerAllowed: false }, async (q, row, viewer) => {
         if (!STAGES.includes(stage)) invalid(`Choose one of: ${STAGES.join(", ")}`, { field: "stage" });
         if (row.card.duplicateOf) {
           throw new BoardError("conflict", "A duplicate shows the stage of its card; unlink it first", { field: "stage" });
         }
-        await recordStageChange(q, s, row.card.id, stage);
-        for (const duplicate of await storage.duplicatesOf(q, row.card.id)) {
-          await recordStageChange(q, s, duplicate, stage);
+        for (const id of [row.card.id, ...(await storage.duplicatesOf(q, row.card.id))]) {
+          const event = await recordStageChange(q, s, id, stage);
+          if (event) events.push(event);
         }
+        await seenByOperator(q, viewer, events);
       });
+      notify(events, user.id);
+      return result;
     },
 
-    markDuplicate(user, cardId, of) {
+    async markDuplicate(user, cardId, of) {
       const target = of === null ? null : typeof of === "string" && UUID.test(of) ? of.toLowerCase() : undefined;
-      return operatorAction(
+      const events: CardEvent[] = [];
+      const result = await operatorAction(
         user,
         cardId,
         { trackerAllowed: false, lockIds: target ? [target] : [] },
@@ -435,9 +497,13 @@ export function createBoard(input: BoardConfig): Board {
             throw new BoardError("conflict", "This card has duplicates of its own", { field: "of" });
           }
           await storage.setDuplicateOf(q, row.card.id, target);
-          await recordStageChange(q, s, row.card.id, other.stage);
+          const event = await recordStageChange(q, s, row.card.id, other.stage);
+          if (event) events.push(event);
+          await seenByOperator(q, viewer, events);
         },
       );
+      notify(events, user.id);
+      return result;
     },
 
     async forgetUser(userId) {

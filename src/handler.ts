@@ -48,6 +48,11 @@ export function routes(api: BoardApi): Route[] {
       path: ["cards", ":id", "duplicate"],
       methods: { POST: { call: ({ user, id, body }) => api.markDuplicate(user, id, body.of as string | null) } },
     },
+    { path: ["updates"], methods: { GET: { call: ({ user, url }) => api.updates(user, { limit: limitOf(url) }) } } },
+    {
+      path: ["updates", "seen"],
+      methods: { POST: { call: ({ user, body }) => api.markSeen(user, body.cardIds as string[] | undefined) } },
+    },
     {
       path: ["similar"],
       methods: {
@@ -72,8 +77,17 @@ export const ROUTE_TABLE: readonly string[] = [
   "POST /cards/:id/stage",
   "POST /cards/:id/duplicate",
   "GET /similar",
+  "GET /updates",
+  "POST /updates/seen",
   "POST /sync",
 ];
+
+/** `?limit=` as a number: absent is undefined, anything but digits is NaN (rejected by the api). */
+function limitOf(url: URL): number | undefined {
+  const raw = url.searchParams.get("limit");
+  if (raw === null) return undefined;
+  return /^\d{1,3}$/.test(raw) ? Number(raw) : Number.NaN;
+}
 
 const HEADERS = { "cache-control": "no-store" };
 
@@ -124,6 +138,7 @@ async function readBody(request: Request): Promise<Body> {
   if (length > MAX_BODY) throw new BoardError("invalid", "The request body is too large");
   const text = await request.text();
   if (new TextEncoder().encode(text).length > MAX_BODY) throw new BoardError("invalid", "The request body is too large");
+  if (text.trim() === "") return {}; // still JSON content-type, so a cross-site form cannot send it
   let body: unknown;
   try {
     body = JSON.parse(text);

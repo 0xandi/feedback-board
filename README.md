@@ -106,13 +106,15 @@ Give the board a database role limited to its schema where you can.
 | DELETE | `/cards/:id` | author, while editable | | 204 |
 | POST | `/cards/:id/vote` | user, not on own card | `{ on }` | 200 `{ card }` |
 | GET | `/similar?kind=&q=` | user | | 200 `{ cards }` |
+| GET | `/updates?limit=` | user | | 200 `{ unread, updates }` |
+| POST | `/updates/seen` | user | `{ cardIds? }` or empty | 200 `{ unread }` |
 | POST | `/cards/:id/hide` | operator | `{ on? }` | 200 `{ card }` |
 | POST | `/cards/:id/publish` | operator, no tracker | `{ on?, title?, body? }` | 200 `{ card }` |
 | POST | `/cards/:id/stage` | operator, no tracker | `{ stage }` | 200 `{ card }` |
 | POST | `/cards/:id/duplicate` | operator, no tracker | `{ of: id \| null }` | 200 `{ card }` |
 | POST | `/sync` | cron, `Authorization: Bearer <syncSecret>` | | 200 |
 
-Writes need `content-type: application/json` and at most 64 KB. Every response has `cache-control: no-store`.
+Writes need `content-type: application/json` (an empty body counts as `{}`) and at most 64 KB. Every response has `cache-control: no-store`.
 
 Errors: `{ error: { code, message, detail? } }`. `message` is English and safe to show; translate by `code` and `detail`.
 
@@ -127,6 +129,15 @@ Errors: `{ error: { code, message, detail? } }`. `message` is English and safe t
 | `rate` | 429 | too many votes (`Retry-After` header) |
 
 Other errors are not caught: your framework logs them and answers 500.
+
+### Updates
+
+Authors follow their cards, voters follow from their vote until they withdraw it. Every stage change is recorded; a change into one of `updateStages` is an update for each follower who followed before it and can see the card (hidden cards, other spaces and cards their visibility mode hides never appear). The board sends nothing itself: show the updates however you like, and use `onUpdate` to forward them.
+
+- `GET /updates` (`api.updates(user, { limit? })`): `{ unread, updates: [{ cardId, kind, title, from, to, at }] }`, newest first, one entry per card (its latest unseen change). `limit` is 0 to 50, default 50. `unread` counts cards and can exceed the list. For a badge, ask with `?limit=0`: one query, no list. It also starts a lazy sync like `GET /cards`.
+- `POST /updates/seen` (`api.markSeen(user, cardIds?)`): marks those cards seen (at most 100 ids; unknown ones are ignored), or all of them without `cardIds`. Returns the new `{ unread }`.
+- An operator's own stage change is not an update for that operator.
+- Card events older than 180 days are never updates; sync deletes them (with or without a tracker).
 
 ### Server-only calls
 
@@ -159,6 +170,7 @@ Other errors are not caught: your framework logs them and answers 500.
 | `limits.votesPerMinute` | 30 | Vote toggles per user |
 | `limits.titleMax` / `bodyMax` | 120 / 4000 | Characters |
 | `onCardCreated` | none | `(card) => void`, after commit; gets `space`, `authorId` and `context` |
+| `onUpdate` | none | `(card, followers) => void`, once per update-worthy stage change, after commit and never awaited by sync; `card` is the update plus `eventId` and `space`, `followers` are user ids. At most once: the feed is the reliable channel |
 | `onError` | `console.error` | `(error, { where, cardId? })` for hook and sync failures |
 | `settings` | none | `(space) => { visibility?, kinds?, tabs?, showAuthors?, updateStages?, limits?: { cardsPerSpacePerDay? } }` |
 
