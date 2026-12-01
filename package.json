@@ -62,12 +62,14 @@
     "test": "vitest run",
     "check": "npm run typecheck && npm test",
     "check:deps": "node scripts/check-deps.mjs",
-    "check:all": "npm run check && npm run build && npm run check:deps && npm run check:size && publint --strict",
+    "check:all": "npm run check && npm run build && npm run check:deps && npm run check:size && npm run check:migrations && publint --strict",
     "contract": "npm run build && node scripts/contract.mjs",
     "changeset": "changeset",
-    "version-packages": "changeset version && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
+    "version-packages": "changeset version && node scripts/check-migrations-lock.mjs --update --release && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
     "check:size": "node scripts/check-size.mjs",
-    "test:browser": "npm run build && playwright test -c e2e/playwright.config.ts"
+    "test:browser": "npm run build && playwright test -c e2e/playwright.config.ts",
+    "check:migrations": "node scripts/check-migrations-lock.mjs",
+    "migrations:lock": "node scripts/check-migrations-lock.mjs --update"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
