@@ -1,5 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
-import { beforeEach } from "vitest";
+import { afterEach, beforeEach } from "vitest";
 
 import { createBoard, type BoardConfig, type BoardUser, type Sql, type Transaction } from "../src/index.js";
 
@@ -7,7 +7,8 @@ export const alice: BoardUser = { id: "alice" };
 export const bob: BoardUser = { id: "bob" };
 export const carol: BoardUser = { id: "carol" };
 export const op: BoardUser = { id: "op" };
-export const S = "feedback_board";
+/** The board schema of the current test database. */
+export let S = "feedback_board";
 
 export let pg: PGlite;
 export const sql: Sql = (text, params) => pg.query(text, params).then((r) => r.rows as Record<string, unknown>[]);
@@ -16,6 +17,10 @@ export const transaction: Transaction = (fn) =>
 
 beforeEach(async () => {
   pg = new PGlite();
+});
+
+afterEach(async () => {
+  await pg.close();
 });
 
 /** getUser for handler tests: the user id comes from an `x-user` header, the space from `x-space`. */
@@ -28,7 +33,7 @@ export const getUser: BoardConfig["getUser"] = (request) => {
 export const isOperator = (user: BoardUser) => user.id === "op" || user.id.startsWith("op-");
 
 export function make(extra: Partial<BoardConfig> = {}) {
-  return createBoard({ sql, transaction, getUser, isOperator, ...extra } as BoardConfig);
+  return createBoard({ sql, transaction, getUser, isOperator, schema: S, ...extra } as BoardConfig);
 }
 
 export async function board(extra: Partial<BoardConfig> = {}) {
