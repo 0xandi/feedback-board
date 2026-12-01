@@ -14,12 +14,18 @@ import { createBoard, fromJson } from "../dist/index.js";
 import { themeParts, themeTokens } from "../dist/contract.js";
 
 const ORIGIN = "http://fb.test";
-let script = "";
+/** Served path -> chunk; split like a host bundler would, so the operator tools are their own chunk. */
+const chunks = new Map<string, string>();
+let operatorChunk = "";
 
 test.beforeAll(async () => {
-  const out = await build({ entryPoints: ["dist/element.js"], bundle: true, format: "esm", write: false, logLevel: "silent" });
-  script = out.outputFiles[0]!.text;
+  const out = await build({ entryPoints: ["dist/element.js"], bundle: true, splitting: true, outdir: "out", format: "esm", write: false, metafile: true, logLevel: "silent" });
+  for (const f of out.outputFiles) chunks.set(`/${f.path.split("/").pop()}`, f.text);
+  operatorChunk = `/${Object.entries(out.metafile!.outputs).find(([, o]) => o.entryPoint === "dist/element-operator.js")![0].split("/").pop()}`;
 });
+
+/** Paths the page requested, per page. */
+const requested = new WeakMap<Page, string[]>();
 
 /** A board with a few cards, served to `page` as `user`. */
 async function open(page: Page, options: { dark?: boolean; user?: string } = {}) {
@@ -52,8 +58,9 @@ async function open(page: Page, options: { dark?: boolean; user?: string } = {})
   await page.route(`${ORIGIN}/**`, async (route) => {
     const req = route.request();
     const url = new URL(req.url());
+    requested.set(page, [...(requested.get(page) ?? []), url.pathname]);
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
-    if (url.pathname === "/element.js") return route.fulfill({ contentType: "text/javascript", body: script });
+    if (chunks.has(url.pathname)) return route.fulfill({ contentType: "text/javascript", body: chunks.get(url.pathname)! });
     const headers = { ...(await req.allHeaders()), "x-user": user };
     const res: Response = await board.handler(new Request(req.url(), { method: req.method(), headers, body: req.postData() ?? undefined }));
     return route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: await res.text() });
@@ -81,14 +88,19 @@ for (const dark of [false, true]) {
     await el.getByRole("tab", { name: "Changelog" }).click();
     await expect(el.getByRole("link", { name: "Read more" })).toBeVisible();
     expect(await axe(page)).toEqual([]);
+    // Users who are not operators never download the operator tools.
+    expect(requested.get(page)).not.toContain(operatorChunk);
   });
 }
 
-test("axe clean for an operator", async ({ page }) => {
+test("axe clean for an operator, with the operator tools loaded lazily", async ({ page }) => {
   const el = await open(page, { user: "op" });
   await el.getByRole("button", { name: "Details" }).first().click();
   await expect(el.getByText("Team actions").first()).toBeVisible();
+  expect(requested.get(page)).toContain(operatorChunk);
   expect(await axe(page)).toEqual([]);
+  await el.getByRole("button", { name: "Hide" }).first().click();
+  await expect(el.getByRole("button", { name: "Show again" }).first()).toBeVisible();
 });
 
 test("keyboard: tabs with arrows, visible focus, Escape returns focus", async ({ page }) => {

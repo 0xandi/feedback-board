@@ -197,7 +197,7 @@ Put `BoardProvider` in the layout (a client component) so a nav badge (`useUpdat
 
 ### Web component
 
-`feedback-board/element` registers `<feedback-board>`: the whole board (Feature requests, Bug reports, Changelog) in one tag, built on the client store. Under 16 KB min+gzip including the store and English.
+`feedback-board/element` registers `<feedback-board>`: the whole board (Feature requests, Bug reports, Changelog) in one tag, built on the client store. Under 16 KB min+gzip including the store and English. The operator controls (Hide, Publish, Stage, Duplicate, the card context) are a separate module the element loads with `import()` the first time the server says the viewer is an operator (under 2 KB more); other users never download it. Bundlers emit it as its own chunk, so serve it next to the element. If it cannot load, the element fires `board-error` with `action: "operator"` and tries again on `reload()`.
 
 ```html
 <script type="module">import "feedback-board/element";</script>

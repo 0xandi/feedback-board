@@ -475,7 +475,8 @@ describe("operator mode", () => {
     await vi.waitFor(() => expect(article(el, "Spam")).not.toBeNull());
     const art = article(el, "Spam")!;
     button(art, "Details")!.click();
-    expect(button(art, "Hide")).not.toBeNull();
+    // The operator tools load with import() on the first operator snapshot.
+    await vi.waitFor(() => expect(button(art, "Hide")).not.toBeNull());
     expect(button(art, "Publish")).toBeNull();
     expect(visible(art.querySelector("select"))).toBe(false);
   });
@@ -490,7 +491,7 @@ describe("operator mode", () => {
     const art = () => article(el, "Copy")!;
     expect(Array.from(art().querySelectorAll("[part=tag]")).map((t) => t.textContent)).toContain("Not published");
     button(art(), "Details")!.click();
-    expect(art().querySelector("dl")!.textContent).toBe("page/settings");
+    await vi.waitFor(() => expect(art().querySelector("dl")?.textContent).toBe("page/settings"));
 
     button(art(), "Publish")!.click();
     await vi.waitFor(() => expect(log.map((e) => e.detail.action)).toEqual(["publish"]));

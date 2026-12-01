@@ -28,12 +28,26 @@ describe("bundle", () => {
     expect(inputs.sort()).toEqual(["client", "locales/en-base", "messages", "react", "types"]);
   });
 
-  it("bundles /element under 16 KB min+gzip with the store and English, and no server module", async () => {
+  it("bundles /element under 16 KB min+gzip with the store and English, and no server module or operator code", async () => {
     const { gzip, inputs } = await measure("src/element.ts");
     expect(gzip).toBeLessThanOrEqual(BUDGETS["dist/element.js"]);
     expect(BUDGETS["dist/element.js"]).toBe(16 * 1024);
     const own = (inputs as string[]).map((f) => f.replace(/^src\//, "").replace(/\.ts$/, ""));
     expect(own.sort()).toEqual(["client", "element", "locales/en-base", "locales/en-ui", "messages"]);
+  });
+
+  it("splits the operator tools into one lazy chunk of their own under 2 KB", async () => {
+    const { lazy } = await measure("src/element.ts");
+    expect(lazy).toHaveLength(1);
+    expect(lazy[0].inputs).toEqual(["src/element-operator.ts"]);
+    const { gzip, inputs } = await measure("src/element-operator.ts");
+    expect(inputs).toEqual(["src/element-operator.ts"]);
+    expect(gzip).toBeLessThanOrEqual(BUDGETS["dist/element-operator.js"]);
+    expect(BUDGETS["dist/element-operator.js"]).toBe(2 * 1024);
+    // The built entry loads it only through import(), never with a static import.
+    const built = ts.transpileModule(readFileSync("src/element.ts", "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
+    expect(built).toContain('import("./element-operator.js")');
+    expect(built).not.toMatch(/^import[^(]*element-operator/m);
   });
 
   it.each(["en", "es", "fr", "pt", "it"])("bundles the %s locale module under 3 KB", async (code) => {
