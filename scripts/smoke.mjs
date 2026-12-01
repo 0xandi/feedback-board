@@ -10,11 +10,10 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-// Entries that do not import in Node yet. v0.1's /element extends HTMLElement at
-// module load; the Web component feature adds a guarded base class and removes
-// "./element" from this list. Typechecking still runs for these entries, and
-// an entry here that starts importing fails the run so the list stays honest.
-const NODE_IMPORT_PENDING = new Set(["./element"]);
+// Entries that do not import in Node yet (none: /element uses a guarded base
+// class). Typechecking still runs for these entries, and an entry here that
+// starts importing fails the run so the list stays honest.
+const NODE_IMPORT_PENDING = new Set([]);
 
 // Entries that import an optional peer. They run last, after the peers (and
 // their types) are installed; every other entry is checked without them, so
