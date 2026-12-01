@@ -1,4 +1,4 @@
-import { formatCardForTracker } from "../format.js";
+import { formatCardForTracker, parseTrackerBody } from "../format.js";
 import {
   TrackerBusyError,
   type OutgoingCard,
@@ -20,7 +20,7 @@ import {
  * sync files at most 4 cards per run and runs at most once a minute.
  */
 export interface ExponentialOptions {
-  /** e.g. "https://www.exponential.im" */
+  /** e.g. "https://www.exponential.im". Must be https; plain http only for localhost and 127.0.0.1. */
   baseUrl: string;
   /** The form's public slug. */
   formSlug: string;
@@ -45,6 +45,10 @@ const MAX_TEXT = 5000;
 /** Exponential's limit per status call and per update call (items in total). */
 const MAX_REFS = 50;
 const TIMEOUT_MS = 15_000;
+/** Bug titles are filed with this prefix; it is removed again from published text. */
+const BUG_PREFIX = "[Bug] ";
+/** Hosts that may use plain http (a local Exponential in development). */
+const LOCAL_HOSTS = ["localhost", "127.0.0.1"];
 
 const INSIGHT_STATUSES = ["INBOX", "TRIAGED", "LINKED", "DISMISSED"] as const;
 
@@ -61,6 +65,8 @@ export interface InsightStatus {
   /** The insight's own text, sent only when the insight itself is published (newer Exponential). */
   title?: string;
   body?: string;
+  /** For a duplicate, the canonical insight's ref, when Exponential sends one (not sent yet). */
+  canonicalRef?: string;
 }
 
 /**
@@ -92,11 +98,13 @@ function statusOf(row: Record<string, unknown>): TrackerStatus | null {
     // A duplicate's `published` is the canonical's; only its own flag may show it (FB-0009).
     published: duplicate ? row.selfPublished === true : row.published === true,
   };
-  // Exponential names no canonical: a duplicate shows as merged, with the canonical's stage.
-  // Text comes only for an insight published itself, so it is always its own.
+  // Without a canonical ref a duplicate shows with the canonical's stage only; with one, sync links it.
+  if (typeof row.canonicalRef === "string" && row.canonicalRef.length > 0) status.duplicateOf = row.canonicalRef;
+  // Text comes only for an insight published itself, so it is always its own. Filed text is
+  // turned back into card text: no user-input notice, no trailer, no bug prefix.
   if (status.published) {
-    if (typeof row.title === "string") status.title = row.title;
-    if (typeof row.body === "string") status.body = row.body;
+    if (typeof row.title === "string") status.title = row.title.startsWith(BUG_PREFIX) ? row.title.slice(BUG_PREFIX.length) : row.title;
+    if (typeof row.body === "string") status.body = parseTrackerBody(row.body);
   }
   return status;
 }
@@ -107,7 +115,20 @@ function chunks<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+/** Signed refs go to this URL: https only, plain http only for a local Exponential. */
+function checkBaseUrl(baseUrl: string): void {
+  let url: URL | null = null;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    // reported below
+  }
+  const ok = url !== null && (url.protocol === "https:" || (url.protocol === "http:" && LOCAL_HOSTS.includes(url.hostname)));
+  if (!ok) throw new Error("exponential: baseUrl must be an https URL (plain http only for localhost or 127.0.0.1)");
+}
+
 export function exponential(options: ExponentialOptions): Tracker {
+  checkBaseUrl(options.baseUrl);
   const base = options.baseUrl.replace(/\/+$/, "");
   const slug = encodeURIComponent(options.formSlug);
   const doFetch = options.fetch ?? fetch;
@@ -118,6 +139,8 @@ export function exponential(options: ExponentialOptions): Tracker {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      // A redirect would resend the refs to another URL.
+      redirect: "error",
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (response.status === 429) throw new TrackerBusyError();
@@ -137,7 +160,7 @@ export function exponential(options: ExponentialOptions): Tracker {
     async submit(card: OutgoingCard) {
       const { fields } = options;
       const formatted = formatCardForTracker(card, { maxLength: MAX_TEXT });
-      const title = (card.kind === "bug" ? `[Bug] ${formatted.title}` : formatted.title).slice(0, MAX_TEXT);
+      const title = (card.kind === "bug" ? `${BUG_PREFIX}${formatted.title}` : formatted.title).slice(0, MAX_TEXT);
       const data: Record<string, string> = { [fields.title]: title, [fields.body]: formatted.body };
       if (fields.kind) data[fields.kind] = card.kind;
 

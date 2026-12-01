@@ -150,6 +150,61 @@ describe("sync tracer bullet", () => {
   });
 });
 
+describe("Exponential published text", () => {
+  /** A fake Exponential form: keeps the filed text and answers the status read with it once published. */
+  function fakeExponential() {
+    const insight = { title: "", body: "", published: false };
+    const fetch = (async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      if (url.endsWith("/submit")) {
+        insight.title = body.data.title;
+        insight.body = body.data.body;
+        return Response.json({ ok: true, insightRef: "sig.ref.1" });
+      }
+      if (url.endsWith("/insights/status")) {
+        const text = insight.published ? { selfPublished: true, title: insight.title, body: insight.body } : {};
+        return Response.json({
+          ok: true,
+          insights: [{ ref: "sig.ref.1", status: "TRIAGED", published: insight.published, parked: false, duplicate: false, featureStatuses: [], ...text }],
+        });
+      }
+      return Response.json({ ok: true, updated: 0, withdrawn: 0 });
+    }) as unknown as typeof globalThis.fetch;
+    return { insight, tracker: exponential({ baseUrl: "https://exp.test", formSlug: "board", fields: { title: "title", body: "body" }, fetch }) };
+  }
+
+  it("shows a bug card published with its filed text unchanged as the original card text, without notice, trailer or prefix", async () => {
+    const { insight, tracker } = fakeExponential();
+    const b = await board({ tracker, source: "nuro", visibility: { bug: "public" } });
+    const { card } = await b.api.create(alice, {
+      kind: "bug", title: "Crash on save", body: "Saving a large file crashes.", locale: "en", context: { page: "/editor", appVersion: "2.1" }, shareable: true,
+    });
+    await pastEditWindow();
+    expect(await sync(b)).toMatchObject({ filed: 1 });
+    expect(insight.title).toBe("[Bug] Crash on save");
+    expect(insight.body).toContain("\npage: /editor\nappVersion: 2.1");
+
+    insight.published = true;
+    expect(await sync(b)).toMatchObject({ read: 1, changed: 1 });
+    const seen = (await b.api.list(bob, { kind: "bug" })).cards.find((c) => c.id === card.id);
+    expect(seen).toMatchObject({ published: true, title: "Crash on save", body: "Saving a large file crashes." });
+    expect(JSON.stringify(seen)).not.toMatch(/Written by a user|Kind: |page: |\[Bug\]/);
+  });
+
+  it("still replaces the card text with a team rewrite in the tracker", async () => {
+    const { insight, tracker } = fakeExponential();
+    const b = await board({ tracker, source: "nuro" });
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode", body: "Please", context: { page: "/settings" }, shareable: true });
+    await pastEditWindow();
+    await sync(b);
+
+    Object.assign(insight, { published: true, title: "Dark theme for the editor", body: "A dark theme for the whole editor." });
+    expect(await sync(b)).toMatchObject({ changed: 1 });
+    const seen = (await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === card.id);
+    expect(seen).toMatchObject({ published: true, title: "Dark theme for the editor", body: "A dark theme for the whole editor." });
+  });
+});
+
 describe("claim and lease", () => {
   it("runs one sync when two start at the same moment", async () => {
     const { b } = await setup();

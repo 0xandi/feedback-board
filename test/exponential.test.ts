@@ -1,3 +1,6 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { describe, expect, it } from "vitest";
 
 import { formatCardForTracker, TrackerBusyError, USER_INPUT_NOTICE, type OutgoingCard } from "../src/index.js";
@@ -144,10 +147,11 @@ describe("exponential tracker", () => {
     expect(states.has("r119")).toBe(false);
   });
 
-  it("shows a duplicate merged: canonical's stage, own publication only (unpublished without selfPublished), no link", async () => {
+  it("shows a duplicate merged: canonical's stage, own publication only (unpublished without selfPublished), linked only with a canonical ref", async () => {
     const insights = [
       row("old-dup", { published: true, duplicate: true, featureStatuses: ["IDEA"] }),
-      row("new-dup", { published: true, duplicate: true, selfPublished: false, canonicalRef: "ignored" }),
+      row("new-dup", { published: true, duplicate: true, selfPublished: false, canonicalRef: "canon.sig" }),
+      row("empty-ref", { duplicate: true, canonicalRef: "" }),
       row("own-dup", { published: false, duplicate: true, selfPublished: true, title: "Own text" }),
       row("plain", { published: true, selfPublished: true, title: "Rewritten", body: "Clean" }),
       row("unpublished", { title: "Draft" }),
@@ -156,7 +160,8 @@ describe("exponential tracker", () => {
     const states = await make(fn).statuses(insights.map((i) => i.ref));
     expect(Object.fromEntries(states)).toEqual({
       "old-dup": { stage: "planned", published: false },
-      "new-dup": { stage: "reviewing", published: false },
+      "new-dup": { stage: "reviewing", published: false, duplicateOf: "canon.sig" },
+      "empty-ref": { stage: "reviewing", published: false },
       "own-dup": { stage: "reviewing", published: true, title: "Own text" },
       plain: { stage: "reviewing", published: true, title: "Rewritten", body: "Clean" },
       unpublished: { stage: "reviewing", published: false },
@@ -206,6 +211,64 @@ describe("exponential tracker", () => {
     [{ status: "INBOX", featureStatuses: ["DEPRECATED"] }, "received"],
   ])("maps %o to %s", (insight, stage) => {
     expect(stageOf({ parked: false, ...insight })).toBe(stage);
+  });
+
+  it("returns a published insight's text as card text: no notice, no trailer, no [Bug] prefix", async () => {
+    const bug: OutgoingCard = { ...card, kind: "bug", title: "Crash on save", body: "It crashes.", context: { page: "/editor", appVersion: "2.1" }, locale: "en" };
+    const { fn, calls } = fakeFetch((url, body) =>
+      url.endsWith("/submit")
+        ? { json: { ok: true, insightRef: "sig" } }
+        : { json: { ok: true, insights: [row(body.refs[0], { published: true, selfPublished: true, title: filed.title, body: filed.details })] } },
+    );
+    const tracker = make(fn);
+    await tracker.submit(bug);
+    const filed = calls[0]!.body.data;
+    expect(filed.title).toBe("[Bug] Crash on save");
+    expect(filed.details).toContain("page: /editor");
+    expect(await tracker.statuses(["sig"])).toEqual(
+      new Map([["sig", { stage: "reviewing", published: true, title: "Crash on save", body: "It crashes." }]]),
+    );
+  });
+
+  it("keeps a team rewrite without trailer as it is", async () => {
+    const { fn } = fakeFetch(() => ({
+      json: { ok: true, insights: [row("sig", { published: true, title: "[Bug]Not a prefix", body: "Saving a large file crashes the editor.\n\n---\nNot a trailer" })] },
+    }));
+    expect((await make(fn).statuses(["sig"])).get("sig")).toEqual({
+      stage: "reviewing",
+      published: true,
+      title: "[Bug]Not a prefix",
+      body: "Saving a large file crashes the editor.\n\n---\nNot a trailer",
+    });
+  });
+
+  it.each(["http://example.com", "ftp://exp.test", "not a url", "http://localhost.example.com"])("rejects the base URL %s at startup", (baseUrl) => {
+    expect(() => make(fakeFetch(() => ({ json: {} })).fn, { baseUrl })).toThrow(/^exponential: baseUrl must be an https URL/);
+  });
+
+  it.each(["http://localhost:3000", "http://127.0.0.1:8080/", "https://exp.test"])("accepts the base URL %s", (baseUrl) => {
+    expect(() => make(fakeFetch(() => ({ json: {} })).fn, { baseUrl })).not.toThrow();
+  });
+
+  it("does not follow a redirect: a 307 answer to a status call is an error, and nothing is resent", async () => {
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      hits.push(req.url ?? "");
+      if (req.url?.startsWith("/api/")) {
+        res.writeHead(307, { location: "/elsewhere" }).end();
+      } else {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, insights: [] }));
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const tracker = exponential({ baseUrl: `http://127.0.0.1:${port}`, formSlug: "board", fields });
+      await expect(tracker.statuses(["sig"])).rejects.toThrow();
+      expect(hits).toEqual(["/api/forms/board/insights/status"]);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it("omits rows with an unknown status, so the card keeps its stage", async () => {
