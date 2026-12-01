@@ -20,5 +20,5 @@ Merging is owned by the board even when a tracker is connected (an amendment to 
 
 - `markDuplicate` becomes `merge` and works in tracker mode; "Duplicate" leaves the glossary.
 - Merge and unmerge are update events for the merged card's author and voters (extends FB-0012; still data only).
-- When the card that received merges is withdrawn, hidden or its author is forgotten (FB-0011), the cards merged into it stand on their own again.
+- Only a published card can receive merges, because the authors of merged cards see it. When it stops being visible to other users (its author un-shares it, the team unpublishes or hides it, it is deleted), the cards merged into it stand on their own again. A forgotten author (FB-0011) does not change this: published cards stay, anonymised.
 - Every user may vote on a card written by the team; operators may delete it only when nothing is merged into it, so no request is lost silently.
