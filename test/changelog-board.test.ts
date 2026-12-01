@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fromJson, fromRss, type ChangelogEntry, type ChangelogSource } from "../src/index.js";
+import { fromJson, fromRss, fromTracker, type ChangelogEntry, type ChangelogSource } from "../src/index.js";
 import nuro from "./fixtures/nuro-changelog.json";
 import { alice, make, request } from "./helpers.js";
 
@@ -213,5 +213,22 @@ describe("changelog cache", () => {
   it("keeps working when onError throws", async () => {
     const { b } = boardWith(counting(600, async () => { throw new Error("x"); }), { onError: () => { throw new Error("hook"); } });
     expect((await b.api.changelog()).stale).toBe(true);
+  });
+});
+
+describe("fromTracker", () => {
+  const base = { submit: async () => ({ ref: "r" }), statuses: async () => new Map(), weightCapability: "none" as const };
+
+  it("serves the tracker's changelog through the route", async () => {
+    const tracker = { ...base, changelog: async () => [entry("From the tracker", "2026-02-01"), { title: "", date: "x" } as never] };
+    const b = make({ tracker, changelog: fromTracker() });
+    expect(fromTracker()).toMatchObject({ name: "tracker", ttl: 600 });
+    const res = await request(b, "GET", "/changelog", { user: alice });
+    expect((await res.json()).entries).toEqual([entry("From the tracker", "2026-02-01")]);
+  });
+
+  it("throws at startup without a tracker or without tracker.changelog", () => {
+    expect(() => make({ changelog: fromTracker() })).toThrow(/fromTracker\(\)` needs a `tracker` with a `changelog\(\)`/);
+    expect(() => make({ tracker: base, changelog: fromTracker() })).toThrow(/fromTracker/);
   });
 });

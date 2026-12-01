@@ -119,6 +119,18 @@ export function fromJson(input: JsonData, options: { ttl?: number } = {}): Chang
   };
 }
 
+/** The tracker's own changelog (`tracker.changelog()`). No built-in tracker has one yet. */
+export function fromTracker(options: { ttl?: number } = {}): ChangelogSource {
+  return {
+    name: "tracker",
+    ttl: options.ttl ?? 600,
+    async read({ tracker }) {
+      if (!tracker?.changelog) throw new Error("the tracker has no changelog()");
+      return tracker.changelog();
+    },
+  };
+}
+
 function jsonEntries(data: unknown): ChangelogEntry[] {
   const list = Array.isArray(data) ? data : isObject(data) ? data.entries : undefined;
   if (!Array.isArray(list)) throw new Error("fromJson: expected { entries: [...] } or an array");

@@ -138,6 +138,9 @@ function validateChangelog(source: unknown, tracker: unknown) {
   ) {
     fail("`changelog` must be a changelog source like fromJson(data), fromRss(url) or fromTracker() (with `read` and a numeric `ttl`)");
   }
+  if (source.name === "tracker" && !(isObject(tracker) && typeof tracker.changelog === "function")) {
+    fail("`changelog: fromTracker()` needs a `tracker` with a `changelog()` method; use fromJson or fromRss instead");
+  }
 }
 
 /** Validates the config once and fills in defaults. Throws `Error("feedback-board: ...")`. */
