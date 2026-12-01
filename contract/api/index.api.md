@@ -10,6 +10,7 @@ export interface Board {
 }
 
 export interface BoardApi {
+    changelog(): Promise<ChangelogResult>;
     create(user: BoardUser, input: NewCard): Promise<{
         card: Card;
     }>;
@@ -149,7 +150,34 @@ export interface CardEdit {
 
 export type CardKind = "feature" | "bug";
 
-export type ChangelogSource = object;
+export interface ChangelogEntry {
+    date: string;
+    id: string;
+    sections: ChangelogSection[];
+    summary?: string;
+    title: string;
+    url?: string;
+}
+
+export interface ChangelogResult {
+    entries: ChangelogEntry[];
+    fetchedAt: string | null;
+    stale: boolean;
+}
+
+export interface ChangelogSection {
+    heading?: string;
+    items: string[];
+    kind: "features" | "improvements" | "fixes" | "other";
+}
+
+export interface ChangelogSource {
+    readonly name: string;
+    read(ctx: {
+        tracker?: Tracker;
+    }): Promise<ChangelogEntry[]>;
+    readonly ttl: number;
+}
 
 export function createBoard(input: BoardConfig): Board;
 
@@ -180,6 +208,16 @@ export interface FormattableCard {
     title: string;
 }
 
+export function fromJson(input: JsonChangelog, options?: {
+    ttl?: number;
+}): ChangelogSource;
+
+export function fromRss(url: string, options?: RssOptions): ChangelogSource;
+
+export function fromTracker(options?: {
+    ttl?: number;
+}): ChangelogSource;
+
 export interface ImportCard {
     authorId: string;
     body?: string;
@@ -190,6 +228,8 @@ export interface ImportCard {
     space?: string;
     title: string;
 }
+
+export type JsonChangelog = unknown | (() => unknown | Promise<unknown>);
 
 export const KINDS: readonly CardKind[];
 
@@ -237,6 +277,13 @@ export interface OutgoingCard {
     title: string;
 }
 
+export interface RssOptions {
+    fetch?: typeof fetch;
+    maxBytes?: number;
+    timeoutMs?: number;
+    ttl?: number;
+}
+
 export const SCHEMA_VERSION: number;
 
 export function schemaSql(schema?: string, fromVersion?: number): string[];
@@ -273,7 +320,7 @@ export interface SyncResult {
 export type Tab = CardKind | "changelog";
 
 export interface Tracker {
-    changelog?(): Promise<unknown[]>;
+    changelog?(): Promise<ChangelogEntry[]>;
     pushWeights?(snapshots: WeightSnapshot[]): Promise<void>;
     statuses(refs: string[]): Promise<Map<string, TrackerStatus>>;
     submit(card: OutgoingCard): Promise<{

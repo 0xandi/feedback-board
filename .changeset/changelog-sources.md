@@ -1,0 +1,5 @@
+---
+"feedback-board": minor
+---
+
+Changelog sources. New `changelog` config with `fromJson(data | loader)` (reads a JSON changelog such as nuro's unchanged; `public: false` hides an entry), `fromRss(url, { ttl, timeoutMs, maxBytes, fetch })` (RSS 2.0 and Atom 1.0, no dependencies, 5 s timeout and 1 MB cap, bodies turned into plain-text sections) and `fromTracker()` (the tracker's `changelog()`; `createBoard` throws when it has none). New `api.changelog()` and `GET /changelog` returning `{ entries, fetchedAt, stale }`: at most 50 entries, newest first, plain text only, http(s) urls only, cached per board instance with a TTL, one read at a time, background refresh through `waitUntil`, and on a failing source the last good copy with `stale: true`, a 60 s retry backoff and the error to `onError` (`where: "changelog"`). Breaking: `Tracker.changelog()` now returns `ChangelogEntry[]`, `ChangelogSource` is a real interface (`name`, `ttl`, `read`) and `createBoard` rejects a `changelog` value that is not one; without a source `info.tabs` leaves out `"changelog"`. New exported types `ChangelogEntry`, `ChangelogSection`, `ChangelogResult`, `RssOptions`, `JsonChangelog`.

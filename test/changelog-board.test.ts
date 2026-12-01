@@ -232,3 +232,37 @@ describe("fromTracker", () => {
     expect(() => make({ tracker: base, changelog: fromTracker() })).toThrow(/fromTracker/);
   });
 });
+
+describe("fromJson loader", () => {
+  it("reads the loader again after its ttl (default 600 s)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let version = 1;
+      const loader = async () => ({ entries: [{ title: `v${version}`, date: "2026-01-01" }] });
+      const source = fromJson(loader);
+      expect(source.ttl).toBe(600);
+      const { b, settle } = boardWith(source);
+      expect((await b.api.changelog()).entries[0]?.title).toBe("v1");
+      version = 2;
+      vi.advanceTimersByTime(599_000);
+      expect((await b.api.changelog()).entries[0]?.title).toBe("v1");
+      vi.advanceTimersByTime(2_000);
+      await b.api.changelog();
+      await settle();
+      expect((await b.api.changelog()).entries[0]?.title).toBe("v2");
+      expect(fromJson(() => [], { ttl: 5 }).ttl).toBe(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs the README example as written", async () => {
+    // README "Changelog": createBoard({ ..., changelog: fromJson(changelog) }) with an imported JSON file.
+    const b = make({ changelog: fromJson(nuro) });
+    const { entries, stale } = await b.api.changelog();
+    expect(stale).toBe(false);
+    expect(entries.map((e) => [e.title, e.sections.map((s) => s.kind)])).toEqual([
+      ["Week 26 Updates: Change log and Spain", ["features", "improvements", "fixes"]],
+    ]);
+  });
+});

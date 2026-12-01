@@ -98,23 +98,26 @@ export function normaliseEntries(input: unknown): ChangelogEntry[] {
   return entries.slice(0, MAX_ENTRIES);
 }
 
-type JsonData = unknown;
+/** The parsed changelog, or a loader that returns it (read again after `ttl`). */
+export type JsonChangelog = unknown | (() => unknown | Promise<unknown>);
 
 /**
  * Reads a changelog you already keep as JSON, unchanged: `{ entries: [...] }`
  * or a bare array of `{ id?, title, date, public?, url?, summary?, features?,
  * improvements?, fixes?, sections? }`. `public: false` hides an entry.
- * Pass the parsed data (`import changelog from "./changelog.json"`).
+ * Pass the parsed data (`import changelog from "./changelog.json"`, read once)
+ * or a loader (`() => db.changelog()`, read again after `ttl`, default 600 s).
  */
-export function fromJson(input: JsonData, options: { ttl?: number } = {}): ChangelogSource {
-  if (!isObject(input) && !Array.isArray(input)) {
-    throw new Error("feedback-board: fromJson needs the parsed changelog data");
+export function fromJson(input: JsonChangelog, options: { ttl?: number } = {}): ChangelogSource {
+  const loader = typeof input === "function";
+  if (!loader && !isObject(input) && !Array.isArray(input)) {
+    throw new Error("feedback-board: fromJson needs the parsed changelog data or a loader function");
   }
   return {
     name: "json",
-    ttl: options.ttl ?? Infinity,
+    ttl: options.ttl ?? (loader ? 600 : Infinity),
     async read() {
-      return jsonEntries(input);
+      return jsonEntries(loader ? await (input as () => unknown)() : input);
     },
   };
 }
