@@ -3,7 +3,7 @@ import {
   type OutgoingCard,
   type Stage,
   type Tracker,
-  type TrackerState,
+  type TrackerStatus,
 } from "../types.js";
 
 /**
@@ -12,8 +12,8 @@ import {
  * status" switched on. No API key: each card is filed through the form intake,
  * and its status is read back with the signed reference the intake returns.
  *
- * Exponential limits a form to 5 submissions per minute per IP, so keep
- * `pushPerSync` at 4 or less and call `sync()` at most once a minute.
+ * Exponential limits a form to 5 submissions per minute per IP, so sync
+ * files at most 4 cards per run and runs at most once a minute.
  */
 export interface ExponentialOptions {
   /** e.g. "https://www.exponential.im" */
@@ -75,6 +75,8 @@ export function exponential(options: ExponentialOptions): Tracker {
   }
 
   return {
+    // Weight push arrives with the Tracker interface feature.
+    weightCapability: "none",
     async submit(card: OutgoingCard) {
       const { fields } = options;
       const title =
@@ -97,12 +99,12 @@ export function exponential(options: ExponentialOptions): Tracker {
     },
 
     async statuses(refs: string[]) {
-      const states = new Map<string, TrackerState>();
+      const states = new Map<string, TrackerStatus>();
       if (refs.length === 0) return states;
       const json = await post("/insights/status", { refs });
       const insights = Array.isArray(json.insights) ? (json.insights as InsightStatus[]) : [];
       for (const insight of insights) {
-        states.set(insight.ref, { stage: stageOf(insight), public: insight.published === true });
+        states.set(insight.ref, { stage: stageOf(insight), published: insight.published === true });
       }
       return states;
     },

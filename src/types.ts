@@ -13,12 +13,22 @@ export type Sql = (
   params: unknown[],
 ) => Promise<Record<string, unknown>[]>;
 
+/**
+ * Runs `fn` on one connection inside BEGIN ... COMMIT, rolls back when `fn`
+ * throws and rethrows. The board never sends BEGIN or COMMIT through `sql`,
+ * because a pooled `sql` may use a different connection per call.
+ */
+export type Transaction = <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>;
+
 /** The signed-in user, as the host knows them. The board stores only the id. */
 export interface BoardUser {
   id: string;
+  /** The user's space. Default "default". Never read from the request. */
+  space?: string;
 }
 
 export type CardKind = "feature" | "bug";
+export const KINDS: readonly CardKind[] = ["feature", "bug"];
 
 /**
  * Where a card is in its life, independent of the tracker behind it. A tracker
@@ -41,51 +51,150 @@ export const STAGES: readonly Stage[] = [
   "closed",
 ];
 
+/** Per kind, which published cards other users see (FB-0009). */
+export type VisibilityMode = "public" | "resolved" | "private";
+export type Tab = CardKind | "changelog";
+
+/** Facts about where a card was created, shown to operators only. */
+export type CardContext = Record<string, string>;
+
 export interface NewCard {
   kind: CardKind;
   title: string;
   body?: string;
+  context?: CardContext;
+  locale?: string;
   /** How long the user spent filling the form, in ms (some trackers check it). */
   fillMs?: number;
 }
 
-/** What a user sees. Never carries another user's id. */
+export interface CardEdit {
+  title?: string;
+  body?: string;
+}
+
+/** What a user or operator sees. JSON-safe. Never carries an author id or a ref. */
 export interface Card {
   id: string;
   kind: CardKind;
   title: string;
   body: string;
+  locale: string | null;
   stage: Stage;
-  votes: number;
+  stageChangedAt: string;
+  published: boolean;
+  duplicateOf: string | null;
+  /** Number of voters. */
+  voters: number;
+  /** Sum of vote factors; equals `voters` in V1. */
+  weight: number;
   votedByMe: boolean;
   mine: boolean;
+  /** Own card, received, unpublished, not hidden and not filed with the tracker. */
+  editable: boolean;
   /** Only when `showAuthors` is on and `resolveNames` knows the author. */
   authorName?: string;
   createdAt: string;
+  updatedAt: string;
+  /** Operators only. */
+  context?: CardContext | null;
+  /** Operators only. */
+  hidden?: boolean;
+  /** Operators only: the card has been filed with the tracker. */
+  filed?: boolean;
 }
 
-/** What the board hands a tracker. No user id, no scope id. */
+/** What `onCardCreated` receives. */
+export interface CreatedCard extends Card {
+  space: string;
+  authorId: string;
+}
+
+export interface ListInfo {
+  operator: boolean;
+  tracker: boolean;
+  kinds: CardKind[];
+  tabs: Tab[];
+  visibility: Record<CardKind, VisibilityMode>;
+  showAuthors: boolean;
+  titleMax: number;
+  bodyMax: number;
+}
+
+export interface ListResult {
+  cards: Card[];
+  info: ListInfo;
+}
+
+export interface Limits {
+  /** Per user, across all spaces, rolling 24 h window from the first create. Default 10. */
+  cardsPerDay: number;
+  /** Per user, across spaces; open = not done or closed, not hidden. Default 20. */
+  openCardsPerUser: number;
+  /** Default 500. */
+  cardsPerSpacePerDay: number;
+  /** Vote toggles (on and off) per user. Default 30. */
+  votesPerMinute: number;
+  /** Default 120 (minimum 3). */
+  titleMax: number;
+  /** Default 4000. */
+  bodyMax: number;
+}
+
+/** Per-space overrides returned by `settings(space)`. */
+export interface SpaceSettings {
+  visibility?: Partial<Record<CardKind, VisibilityMode>>;
+  kinds?: CardKind[];
+  tabs?: Tab[];
+  showAuthors?: boolean;
+  updateStages?: Stage[];
+  limits?: { cardsPerSpacePerDay?: number };
+}
+
+/** What the board hands a tracker. No user id, name, space or ref. */
 export interface OutgoingCard {
   kind: CardKind;
   title: string;
   body: string;
+  context: CardContext | null;
+  locale: string | null;
   fillMs: number | null;
 }
 
-export interface TrackerState {
+export interface TrackerStatus {
   stage: Stage;
-  /** True when the tracker says the card may be shown to other users. */
-  public: boolean;
+  /** The card's own publication. */
+  published: boolean;
+  /** Ref of the canonical record, when the tracker knows it. */
+  duplicateOf?: string;
+  /** Published text, when the team rewrote it in the tracker. */
+  title?: string;
+  body?: string;
+}
+
+export interface WeightSnapshot {
+  ref: string;
+  source: string;
+  voters: number;
+  segments?: Record<string, number>;
+  weight: number;
+  updatedAt: string;
 }
 
 export interface Tracker {
-  /** Files the card. Returns the tracker's reference for later status reads. */
+  /** Files the card. Returns the tracker's reference for later reads and writes. */
   submit(card: OutgoingCard): Promise<{ ref: string }>;
-  /** Current state per ref. Refs the tracker does not answer for are omitted. */
-  statuses(refs: string[]): Promise<Map<string, TrackerState>>;
+  /** Current status per ref. Refs the tracker does not answer for are omitted. */
+  statuses(refs: string[]): Promise<Map<string, TrackerStatus>>;
+  /** Removes a filed card from the tracker (author delete, forgetUser). */
+  withdraw?(ref: string): Promise<void>;
+  pushWeights?(snapshots: WeightSnapshot[]): Promise<void>;
+  weightCapability: "native" | "field" | "comment" | "none";
+  /** Shape owned by the Changelog sources feature. */
+  changelog?(): Promise<unknown[]>;
 }
 
-/** Thrown by a tracker when it asks us to slow down; sync stops pushing for this run. */
+/** Thrown by a tracker when it asks us to slow down; sync stops for this run. */
 export class TrackerBusyError extends Error {
   constructor(message = "tracker is rate limiting") {
     super(message);
@@ -93,38 +202,97 @@ export class TrackerBusyError extends Error {
   }
 }
 
-export interface BoardConfig {
-  sql: Sql;
-  /** Leave out to keep cards local (no sync, stages never move). */
-  tracker?: Tracker;
-  /** Postgres schema for the board's tables. Default "feedback_board". */
-  schema?: string;
-  /**
-   * Which other users' cards a user sees. A user always sees their own.
-   * - "approved" (default): only cards the tracker marked public
-   * - "all": every card of a public kind in the same scope
-   */
-  visibility?: "approved" | "all";
-  /** Kinds other users may see at all. Default ["feature"]: bugs stay private. */
-  publicKinds?: CardKind[];
-  /** Show author names on cards. Needs `resolveNames`. Default false. */
-  showAuthors?: boolean;
-  /** Host lookup from user ids to display names, used only when `showAuthors` is on. */
-  resolveNames?: (userIds: string[]) => Promise<Map<string, string>>;
-  limits?: {
-    /** Cards one user may create per scope per 24 hours. Default 10. */
-    cardsPerDay?: number;
-    titleMax?: number;
-    bodyMax?: number;
-  };
-  /** Cards pushed to the tracker per `sync()` call. Default 4. */
-  pushPerSync?: number;
+export interface SyncResult {
+  ran: boolean;
+  reason?: "no_tracker" | "running" | "recent";
+  filed: number;
+  failed: number;
+  read: number;
+  changed: number;
+  weights: number;
+  throttled: boolean;
+  error?: string;
 }
 
-export interface SyncResult {
-  pushed: number;
-  failed: number;
-  updated: number;
-  /** True when the tracker asked us to slow down; the rest goes next run. */
-  throttled: boolean;
+/** Shape owned by the Changelog sources feature. */
+export type ChangelogSource = object;
+
+export interface BoardConfig {
+  sql: Sql;
+  transaction: Transaction;
+  getUser: (request: Request) => BoardUser | null | Promise<BoardUser | null>;
+  /** Default: nobody is an operator. */
+  isOperator?: (user: BoardUser) => boolean | Promise<boolean>;
+  /** Postgres schema for the board's tables. Default "feedback_board". */
+  schema?: string;
+  tracker?: Tracker;
+  changelog?: ChangelogSource;
+  /** e.g. Next's `after` or a platform `waitUntil`, for work after the response. */
+  waitUntil?: (promise: Promise<unknown>) => void;
+  /** Enables POST /sync with `Authorization: Bearer <syncSecret>`. At least 16 characters. */
+  syncSecret?: string;
+  /** Label for weight snapshots. Required when the tracker pushes weight. */
+  source?: string;
+  /** Host lookup from user ids to display names, used only when `showAuthors` is on. */
+  resolveNames?: (ids: string[]) => Promise<Map<string, string>>;
+  /** Default { feature: "public", bug: "public" }. Only published cards are ever shown to others. */
+  visibility?: Partial<Record<CardKind, VisibilityMode>>;
+  /** Kinds users may create. Default ["feature", "bug"]. */
+  kinds?: CardKind[];
+  /** Tabs the client shows. Default ["feature", "bug", "changelog"]. */
+  tabs?: Tab[];
+  /** Show author names. Needs `resolveNames`. Default false. */
+  showAuthors?: boolean;
+  /** Stages that count as updates. Default ["planned", "done", "closed"]. */
+  updateStages?: Stage[];
+  limits?: Partial<Limits>;
+  /** Runs after a card is created (after commit). Never fails the request. */
+  onCardCreated?: (card: CreatedCard) => void | Promise<void>;
+  /** Shape owned by the Updates feed feature. */
+  onUpdate?: (...args: never[]) => void | Promise<void>;
+  /** Hook, sync and source failures. Default console.error. */
+  onError?: (error: unknown, where: { where: string; cardId?: string }) => void;
+  /** Per-space overrides of display and visibility keys. */
+  settings?: (space: string) => SpaceSettings | Promise<SpaceSettings>;
+}
+
+export interface UserExport {
+  userId: string;
+  exportedAt: string;
+  cards: {
+    id: string;
+    space: string;
+    kind: CardKind;
+    title: string;
+    body: string;
+    locale: string | null;
+    context: CardContext | null;
+    stage: Stage;
+    published: boolean;
+    hidden: boolean;
+    createdAt: string;
+    updatedAt: string;
+  }[];
+  votes: { cardId: string; cardTitle?: string; segment: string | null; factor: number; createdAt: string }[];
+  follows: { cardId: string; since: string; seenAt: string }[];
+}
+
+export interface ForgetResult {
+  votes: number;
+  follows: number;
+  cardsDeleted: number;
+  cardsAnonymised: number;
+}
+
+/** One row for `importCards`: imported cards are unpublished and skip limits. */
+export interface ImportCard {
+  authorId: string;
+  space?: string;
+  kind: CardKind;
+  title: string;
+  body?: string;
+  locale?: string;
+  context?: CardContext;
+  /** ISO date; default now. */
+  createdAt?: string;
 }

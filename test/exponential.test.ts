@@ -68,7 +68,7 @@ describe("exponential tracker", () => {
     const states = await tracker.statuses(["a", "b"]);
 
     expect(calls[0]).toEqual({ url: "https://e/api/forms/f/insights/status", body: { refs: ["a", "b"] } });
-    expect(states).toEqual(new Map([["a", { stage: "in_progress", public: true }]]));
+    expect(states).toEqual(new Map([["a", { stage: "in_progress", published: true }]]));
   });
 
   it.each([

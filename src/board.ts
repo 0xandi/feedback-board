@@ -1,0 +1,500 @@
+import { configFor, resolveConfig, type SpaceConfig } from "./config.js";
+import { BoardError, notFound } from "./errors.js";
+import { createHandler } from "./handler.js";
+import { migrateTo, readVersion, SCHEMA_VERSION } from "./migrations.js";
+import { likePatterns, queryPrefixes, rank, searchText } from "./search.js";
+import { createStorage, type CardRow, type Viewer } from "./storage.js";
+import { createSync } from "./sync.js";
+import { follow, recordStageChange, unfollowVoter } from "./updates.js";
+import {
+  KINDS,
+  STAGES,
+  type BoardConfig,
+  type BoardUser,
+  type Card,
+  type CardContext,
+  type CardEdit,
+  type CardKind,
+  type ForgetResult,
+  type ImportCard,
+  type ListResult,
+  type NewCard,
+  type Sql,
+  type Stage,
+  type SyncResult,
+  type UserExport,
+} from "./types.js";
+
+export interface BoardApi {
+  list(user: BoardUser, options: { space?: string; kind: CardKind }): Promise<ListResult>;
+  create(user: BoardUser, input: NewCard): Promise<{ card: Card }>;
+  edit(user: BoardUser, cardId: string, input: CardEdit): Promise<{ card: Card }>;
+  remove(user: BoardUser, cardId: string): Promise<void>;
+  vote(user: BoardUser, cardId: string, on: boolean): Promise<{ card: Card }>;
+  similar(user: BoardUser, options: { space?: string; kind: CardKind; text: string }): Promise<{ cards: Card[] }>;
+  /** Operator, with or without a tracker. `on = false` undoes a hide. */
+  hide(user: BoardUser, cardId: string, on?: boolean): Promise<{ card: Card }>;
+  /** Operator, only without a tracker. A rewritten title or body replaces the card text. */
+  publish(user: BoardUser, cardId: string, options?: { on?: boolean; title?: string; body?: string }): Promise<{ card: Card }>;
+  /** Operator, only without a tracker. Moves the card's duplicates too. */
+  setStage(user: BoardUser, cardId: string, stage: Stage): Promise<{ card: Card }>;
+  /** Operator, only without a tracker. `null` unlinks (the stage stays). */
+  markDuplicate(user: BoardUser, cardId: string, of: string | null): Promise<{ card: Card }>;
+  /** FB-0011: deletes the user's votes, follows and unpublished cards; anonymises published ones. All spaces. */
+  forgetUser(userId: string): Promise<ForgetResult>;
+  /** FB-0011: the user's cards, votes and follows. All spaces. */
+  exportUser(userId: string): Promise<UserExport>;
+  /** Server only: inserts unpublished cards with their author follow, skipping limits. */
+  importCards(rows: ImportCard[]): Promise<{ ids: string[] }>;
+  sync(options?: { force?: boolean }): Promise<SyncResult>;
+  /** Brings the schema to the latest version. Safe to call on every start. */
+  migrate(): Promise<{ from: number; to: number }>;
+}
+
+export interface Board {
+  /** Web-standard handler; mount it under any base path. */
+  handler(request: Request): Promise<Response>;
+  api: BoardApi;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONTEXT_KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
+const LOCALE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
+const MIN_TITLE = 3;
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+function invalid(message: string, detail?: BoardError["detail"]): never {
+  throw new BoardError("invalid", message, detail);
+}
+
+function cardIdOf(id: unknown): string {
+  if (typeof id !== "string" || !UUID.test(id)) throw notFound();
+  return id.toLowerCase();
+}
+
+function spaceOf(space: unknown): string {
+  const value = space ?? "default";
+  if (typeof value !== "string" || value.length < 1 || value.length > 200) {
+    invalid("The space must be 1 to 200 characters", { field: "space" });
+  }
+  return value;
+}
+
+function userOf(user: unknown): BoardUser & { space: string } {
+  if (!isObject(user) || typeof user.id !== "string" || user.id.length === 0) {
+    throw new BoardError("unauthorized", "Sign in to use the board");
+  }
+  return { id: user.id, space: spaceOf(user.space) };
+}
+
+function titleOf(value: unknown, max: number): string {
+  const title = typeof value === "string" ? value.trim() : "";
+  if (title.length < MIN_TITLE) invalid("The title is too short", { field: "title" });
+  if (title.length > max) invalid(`The title can have at most ${max} characters`, { field: "title", max });
+  return title;
+}
+
+function bodyOf(value: unknown, max: number): string {
+  if (value !== undefined && value !== null && typeof value !== "string") invalid("The description must be text", { field: "body" });
+  const body = typeof value === "string" ? value.trim() : "";
+  if (body.length > max) invalid(`The description can have at most ${max} characters`, { field: "body", max });
+  return body;
+}
+
+function contextOf(value: unknown): CardContext | null {
+  if (value === undefined || value === null) return null;
+  const bad = () => invalid("The context must be an object of short text values", { field: "context" });
+  if (!isObject(value)) bad();
+  const entries = Object.entries(value);
+  if (entries.length > 20) bad();
+  const context: CardContext = {};
+  for (const [key, v] of entries) {
+    if (!CONTEXT_KEY.test(key) || typeof v !== "string") bad();
+    context[key] = (v as string).trim().slice(0, 500);
+  }
+  if (new TextEncoder().encode(JSON.stringify(context)).length > 4096) bad();
+  return context;
+}
+
+function localeOf(value: unknown): string | null {
+  return typeof value === "string" && value.length <= 35 && LOCALE.test(value) ? value : null;
+}
+
+function fillMsOf(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.min(Math.round(value), 86_400_000))
+    : null;
+}
+
+function kindOf(value: unknown, allowed: readonly CardKind[] = KINDS): CardKind {
+  if (!allowed.includes(value as CardKind)) invalid(`Choose one of: ${allowed.join(", ")}`, { field: "kind" });
+  return value as CardKind;
+}
+
+function booleanOf(value: unknown, fallback: boolean, field: "on"): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean") invalid(`\`${field}\` must be true or false`, { field });
+  return value;
+}
+
+/** The card without operator fields. */
+function plain(card: Card): Card {
+  const { context: _c, hidden: _h, filed: _f, ...rest } = card;
+  return rest;
+}
+
+export function createBoard(input: BoardConfig): Board {
+  const config = resolveConfig(input);
+  const raw = config.raw;
+  const { limits } = config;
+  const s = config.schema;
+  const sql: Sql = raw.sql;
+  const storage = createStorage({ sql, transaction: raw.transaction, schema: s });
+  const syncer = createSync(config, storage);
+  const tracked = raw.tracker !== undefined;
+  let ready = false;
+
+  async function ensureReady() {
+    if (ready) return;
+    const version = await readVersion(sql, s);
+    if (version < SCHEMA_VERSION) {
+      throw new Error(`feedback-board: database schema is at version ${version}, this release needs ${SCHEMA_VERSION}; run migrate()`);
+    }
+    ready = true;
+  }
+
+  /** Runs a hook after commit. Its failure goes to onError and never fails the request. */
+  function fire(where: string, cardId: string | undefined, fn: () => unknown) {
+    const promise = Promise.resolve()
+      .then(fn)
+      .catch((error) => {
+        try {
+          config.onError(error, cardId ? { where, cardId } : { where });
+        } catch {
+          // a throwing onError must not surface either
+        }
+      });
+    try {
+      raw.waitUntil?.(promise);
+    } catch (error) {
+      config.onError(error, { where: "waitUntil" });
+    }
+  }
+
+  async function isOperator(user: BoardUser): Promise<boolean> {
+    return raw.isOperator ? (await raw.isOperator(user)) === true : false;
+  }
+
+  async function viewerOf(user: BoardUser & { space: string }, space: string, operator: boolean): Promise<{ viewer: Viewer; sc: SpaceConfig }> {
+    const sc = await configFor(config, space);
+    return { viewer: { userId: user.id, space, operator, visibility: sc.visibility }, sc };
+  }
+
+  /** Author-only actions: not there or invisible is not_found, not yours is forbidden, not editable is conflict. */
+  function assertEditable(row: (CardRow & { visible: boolean }) | null, userId: string): CardRow {
+    if (!row) throw notFound();
+    if (row.authorId !== userId) {
+      if (row.visible) throw new BoardError("forbidden", "Only the author can change this card");
+      throw notFound();
+    }
+    if (!row.card.editable) throw new BoardError("conflict", "This card can no longer be changed");
+    return row;
+  }
+
+  async function readCard(viewer: Viewer, id: string, q: Sql = sql): Promise<Card> {
+    const row = await storage.get(q, viewer, id);
+    if (!row) throw notFound();
+    return row.card;
+  }
+
+  async function operatorAction(
+    user: BoardUser,
+    cardId: unknown,
+    options: { trackerAllowed: boolean; lockIds?: string[] },
+    action: (q: Sql, row: CardRow, viewer: Viewer) => Promise<void>,
+  ): Promise<{ card: Card }> {
+    await ensureReady();
+    const u = userOf(user);
+    if (!(await isOperator(u))) throw new BoardError("forbidden", "Only operators can do this");
+    if (tracked && !options.trackerAllowed) throw new BoardError("forbidden", "The tracker decides this");
+    const id = cardIdOf(cardId);
+    const { viewer } = await viewerOf(u, u.space, true);
+    await raw.transaction(async (q) => {
+      if (options.lockIds) await storage.lockCards(q, [id, ...options.lockIds]);
+      const row = await storage.get(q, viewer, id, true);
+      if (!row) throw notFound();
+      await action(q, row, viewer);
+    });
+    return { card: await readCard(viewer, id) };
+  }
+
+  const api: BoardApi = {
+    async list(user, options) {
+      await ensureReady();
+      const u = userOf(user);
+      const space = spaceOf(options?.space ?? u.space);
+      const kind = kindOf(options?.kind);
+      const operator = await isOperator(u);
+      const { viewer, sc } = await viewerOf(u, space, operator);
+      const rows = await storage.list(viewer, kind);
+      if (sc.showAuthors && raw.resolveNames && rows.length > 0) {
+        const ids = [...new Set(rows.map((r) => r.authorId).filter((id): id is string => id !== null))];
+        const names = ids.length > 0 ? await raw.resolveNames(ids) : new Map<string, string>();
+        for (const row of rows) {
+          const name = row.authorId === null ? undefined : names.get(row.authorId);
+          if (name) row.card.authorName = name;
+        }
+      }
+      syncer.afterRead();
+      return {
+        cards: rows.map((r) => r.card),
+        info: {
+          operator,
+          tracker: tracked,
+          kinds: sc.kinds,
+          tabs: sc.tabs,
+          visibility: sc.visibility,
+          showAuthors: sc.showAuthors,
+          titleMax: limits.titleMax,
+          bodyMax: limits.bodyMax,
+        },
+      };
+    },
+
+    async create(user, input) {
+      await ensureReady();
+      const u = userOf(user);
+      const { viewer, sc } = await viewerOf(u, u.space, true);
+      if (!isObject(input)) invalid("Send a card", { field: "title" });
+      const kind = kindOf(input.kind, sc.kinds);
+      const title = titleOf(input.title, limits.titleMax);
+      const body = bodyOf(input.body, limits.bodyMax);
+      const context = contextOf(input.context);
+      const locale = localeOf(input.locale);
+      const fillMs = fillMsOf(input.fillMs);
+
+      const id = await raw.transaction(async (q) => {
+        await storage.lockCreates(q);
+        if ((await storage.openCardsOf(q, u.id)) >= limits.openCardsPerUser) {
+          throw new BoardError("limit", "You have many open cards. Please wait until some are resolved.", {
+            limit: "openCardsPerUser",
+            max: limits.openCardsPerUser,
+          });
+        }
+        if ((await storage.cardsTodayIn(q, u.space)) >= sc.cardsPerSpacePerDay) {
+          throw new BoardError("limit", "This board received many cards today. Please try again tomorrow.", {
+            limit: "cardsPerSpacePerDay",
+            max: sc.cardsPerSpacePerDay,
+          });
+        }
+        const counted = await storage.countAction(q, u.id, "create", "1 day");
+        if (counted.count > limits.cardsPerDay) {
+          throw new BoardError("limit", "You have added a lot of cards today. Please try again tomorrow.", {
+            limit: "cardsPerDay",
+            max: limits.cardsPerDay,
+            retryAfter: counted.retryAfter,
+          });
+        }
+        return storage.insertCard(q, {
+          space: u.space, authorId: u.id, kind, title, body, searchText: searchText(title, body),
+          locale, context, fillMs,
+        });
+      });
+
+      // Read as the author with operator fields, for the hook; the author gets the plain card.
+      const full = await readCard(viewer, id);
+      if (raw.onCardCreated) {
+        const hook = raw.onCardCreated;
+        fire("onCardCreated", id, () => hook({ ...full, space: u.space, authorId: u.id }));
+      }
+      return { card: plain(full) };
+    },
+
+    async edit(user, cardId, input) {
+      await ensureReady();
+      const u = userOf(user);
+      const id = cardIdOf(cardId);
+      if (!isObject(input) || (input.title === undefined && input.body === undefined)) {
+        invalid("Send a title or a description", { field: "title" });
+      }
+      const title = input.title === undefined ? undefined : titleOf(input.title, limits.titleMax);
+      const body = input.body === undefined ? undefined : bodyOf(input.body, limits.bodyMax);
+      const { viewer } = await viewerOf(u, u.space, false);
+      await raw.transaction(async (q) => {
+        const row = assertEditable(await storage.getInSpace(q, viewer, id, true), u.id);
+        await storage.updateText(q, id, {
+          title, body, searchText: searchText(title ?? row.card.title, body ?? row.card.body),
+        });
+      });
+      return { card: await readCard(viewer, id) };
+    },
+
+    async remove(user, cardId) {
+      await ensureReady();
+      const u = userOf(user);
+      const id = cardIdOf(cardId);
+      const { viewer } = await viewerOf(u, u.space, false);
+      await raw.transaction(async (q) => {
+        assertEditable(await storage.getInSpace(q, viewer, id, true), u.id);
+        await storage.deleteCard(q, id);
+      });
+    },
+
+    async vote(user, cardId, on) {
+      await ensureReady();
+      const u = userOf(user);
+      const id = cardIdOf(cardId);
+      if (typeof on !== "boolean") invalid("`on` must be true or false", { field: "on" });
+      const { viewer } = await viewerOf(u, u.space, false);
+      const card = await raw.transaction(async (q) => {
+        const counted = await storage.countAction(q, u.id, "vote", "1 minute");
+        if (counted.count > limits.votesPerMinute) {
+          throw new BoardError("rate", "You are voting very fast. Please wait a moment.", {
+            limit: "votesPerMinute",
+            max: limits.votesPerMinute,
+            retryAfter: counted.retryAfter,
+          });
+        }
+        const row = await storage.get(q, viewer, id, true);
+        if (!row || row.hidden) throw notFound();
+        if (row.authorId === u.id) throw new BoardError("forbidden", "You cannot vote on your own card");
+        if (await storage.setVote(q, id, u.id, on)) {
+          if (on) await follow(q, s, id, u.id);
+          else await unfollowVoter(q, s, id, u.id);
+        }
+        return readCard(viewer, id, q);
+      });
+      return { card };
+    },
+
+    async similar(user, options) {
+      await ensureReady();
+      const u = userOf(user);
+      const space = spaceOf(options?.space ?? u.space);
+      const kind = kindOf(options?.kind);
+      const text = options?.text;
+      if (typeof text !== "string") invalid("Send the text to match", { field: "q" });
+      const prefixes = queryPrefixes(text);
+      if (prefixes.length === 0) return { cards: [] };
+      const { viewer } = await viewerOf(u, space, false);
+      const rows = await storage.similar(viewer, kind, likePatterns(prefixes));
+      return { cards: rank(rows.map((r) => r.card), prefixes) };
+    },
+
+    hide(user, cardId, on = true) {
+      const hidden = booleanOf(on, true, "on");
+      return operatorAction(user, cardId, { trackerAllowed: true }, (q, row) => storage.setHidden(q, row.card.id, hidden));
+    },
+
+    publish(user, cardId, options = {}) {
+      if (!isObject(options)) invalid("Send { on, title?, body? }", { field: "on" });
+      const published = booleanOf(options.on, true, "on");
+      const title = options.title === undefined ? undefined : titleOf(options.title, limits.titleMax);
+      const body = options.body === undefined ? undefined : bodyOf(options.body, limits.bodyMax);
+      return operatorAction(user, cardId, { trackerAllowed: false }, async (q, row) => {
+        await storage.setPublished(q, row.card.id, published);
+        if (title !== undefined || body !== undefined) {
+          await storage.updateText(q, row.card.id, {
+            title, body, searchText: searchText(title ?? row.card.title, body ?? row.card.body),
+          });
+        }
+      });
+    },
+
+    setStage(user, cardId, stage) {
+      return operatorAction(user, cardId, { trackerAllowed: false }, async (q, row) => {
+        if (!STAGES.includes(stage)) invalid(`Choose one of: ${STAGES.join(", ")}`, { field: "stage" });
+        if (row.card.duplicateOf) {
+          throw new BoardError("conflict", "A duplicate shows the stage of its card; unlink it first", { field: "stage" });
+        }
+        await recordStageChange(q, s, row.card.id, stage);
+        for (const duplicate of await storage.duplicatesOf(q, row.card.id)) {
+          await recordStageChange(q, s, duplicate, stage);
+        }
+      });
+    },
+
+    markDuplicate(user, cardId, of) {
+      const target = of === null ? null : typeof of === "string" && UUID.test(of) ? of.toLowerCase() : undefined;
+      return operatorAction(
+        user,
+        cardId,
+        { trackerAllowed: false, lockIds: target ? [target] : [] },
+        async (q, row, viewer) => {
+          if (target === undefined) invalid("`of` must be a card id or null", { field: "of" });
+          if (target === null) return storage.setDuplicateOf(q, row.card.id, null);
+          if (target === row.card.id) throw new BoardError("conflict", "A card cannot duplicate itself", { field: "of" });
+          const locked = await storage.lockCards(q, [target]);
+          const other = locked.get(target);
+          if (!other) throw new BoardError("not_found", "Card not found", { field: "of" });
+          if (other.space !== viewer.space) throw new BoardError("conflict", "The card is in another space", { field: "of" });
+          if (other.duplicateOf) throw new BoardError("conflict", "That card is itself a duplicate", { field: "of" });
+          if ((await storage.duplicatesOf(q, row.card.id)).length > 0) {
+            throw new BoardError("conflict", "This card has duplicates of its own", { field: "of" });
+          }
+          await storage.setDuplicateOf(q, row.card.id, target);
+          await recordStageChange(q, s, row.card.id, other.stage);
+        },
+      );
+    },
+
+    async forgetUser(userId) {
+      await ensureReady();
+      if (typeof userId !== "string" || userId.length === 0) invalid("Send a user id", { field: "user" });
+      const { withdrawRefs, ...result } = await raw.transaction((q) => storage.forgetUser(q, userId));
+      const withdraw = raw.tracker?.withdraw?.bind(raw.tracker);
+      if (withdraw) for (const ref of withdrawRefs) fire("withdraw", undefined, () => withdraw(ref));
+      return result;
+    },
+
+    async exportUser(userId) {
+      await ensureReady();
+      if (typeof userId !== "string" || userId.length === 0) invalid("Send a user id", { field: "user" });
+      const data = await storage.exportUser(userId);
+      return { userId, exportedAt: new Date().toISOString(), ...data };
+    },
+
+    async importCards(rows) {
+      await ensureReady();
+      if (!Array.isArray(rows)) invalid("Send an array of cards", { field: "row" });
+      const cards = rows.map((row, i) => {
+        try {
+          if (!isObject(row)) invalid("Each row must be an object", { field: "row" });
+          if (typeof row.authorId !== "string" || row.authorId.length === 0) invalid("Each row needs an authorId", { field: "user" });
+          const createdAt = row.createdAt === undefined ? null : row.createdAt;
+          if (createdAt !== null && (typeof createdAt !== "string" || !Number.isFinite(Date.parse(createdAt)))) {
+            invalid("createdAt must be an ISO date", { field: "row" });
+          }
+          const title = titleOf(row.title, limits.titleMax);
+          const body = bodyOf(row.body, limits.bodyMax);
+          return {
+            space: spaceOf(row.space), authorId: row.authorId, kind: kindOf(row.kind), title, body,
+            searchText: searchText(title, body), locale: localeOf(row.locale), context: contextOf(row.context),
+            fillMs: null, createdAt,
+          };
+        } catch (error) {
+          if (error instanceof BoardError) throw new BoardError(error.code, `Row ${i}: ${error.message}`, error.detail);
+          throw error;
+        }
+      });
+      const ids = await raw.transaction(async (q) => {
+        const out: string[] = [];
+        for (const card of cards) out.push(await storage.insertCard(q, card));
+        return out;
+      });
+      return { ids };
+    },
+
+    sync: (options) => syncer.sync(options),
+
+    async migrate() {
+      const result = await migrateTo(raw.transaction, s);
+      ready = true;
+      return result;
+    },
+  };
+
+  return { api, handler: createHandler({ api, config }) };
+}
