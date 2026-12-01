@@ -86,6 +86,7 @@ export interface BoardConfig {
     resolveNames?: (ids: string[]) => Promise<Map<string, string>>;
     schema?: string;
     settings?: (space: string) => SpaceSettings | Promise<SpaceSettings>;
+    shareDefault?: Partial<Record<CardKind, boolean>>;
     showAuthors?: boolean;
     source?: string;
     sql: Sql;
@@ -107,7 +108,7 @@ export class BoardError extends Error {
 export type BoardErrorCode = "invalid" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "limit" | "rate";
 
 export interface BoardErrorDetail {
-    field?: "kind" | "title" | "body" | "context" | "stage" | "of" | "on" | "space" | "user" | "q" | "row" | "limit" | "cardIds";
+    field?: "kind" | "title" | "body" | "context" | "stage" | "of" | "on" | "space" | "user" | "q" | "row" | "limit" | "cardIds" | "shareable";
     limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute";
     max?: number;
     retryAfter?: number;
@@ -132,6 +133,7 @@ export interface Card {
     locale: string | null;
     mine: boolean;
     published: boolean;
+    shareable?: boolean;
     stage: Stage;
     stageChangedAt: string;
     title: string;
@@ -145,6 +147,7 @@ export type CardContext = Record<string, string>;
 
 export interface CardEdit {
     body?: string;
+    shareable?: boolean;
     title?: string;
 }
 
@@ -205,6 +208,7 @@ export interface FormattableCard {
     context: CardContext | null;
     kind: CardKind;
     locale: string | null;
+    shareable: boolean;
     title: string;
 }
 
@@ -246,6 +250,7 @@ export interface ListInfo {
     bodyMax: number;
     kinds: CardKind[];
     operator: boolean;
+    shareDefault: Record<CardKind, boolean>;
     showAuthors: boolean;
     tabs: Tab[];
     titleMax: number;
@@ -264,6 +269,7 @@ export interface NewCard {
     fillMs?: number;
     kind: CardKind;
     locale?: string;
+    shareable?: boolean;
     title: string;
 }
 
@@ -274,6 +280,7 @@ export interface OutgoingCard {
     key: string;
     kind: CardKind;
     locale: string | null;
+    shareable: boolean;
     title: string;
 }
 
@@ -375,6 +382,7 @@ export interface UserExport {
         locale: string | null;
         context: CardContext | null;
         stage: Stage;
+        shareable: boolean;
         published: boolean;
         hidden: boolean;
         createdAt: string;
@@ -395,6 +403,11 @@ export interface UserExport {
         createdAt: string;
     }[];
 }
+
+export const VISIBILITY_LINE: {
+    readonly shared: "Visibility: shared on the public board";
+    readonly teamOnly: "Visibility: team only (author did not share)";
+};
 
 export type VisibilityMode = "public" | "resolved" | "private";
 

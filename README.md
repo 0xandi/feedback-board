@@ -7,7 +7,8 @@ It is a library, not a service. It runs inside your app, on your Postgres databa
 ## What it does
 
 - Users add cards (feature request or bug report) and always see their own, at every stage.
-- Other users see a card only once it is **published** (by the tracker, or by an operator when there is no tracker), and only as the kind's visibility mode allows: `public` (all published cards), `resolved` (only once done) or `private` (only your own).
+- The author decides whether a card may ever be shown to others: "Share on the public board" (`shareable`), unticked by default for both kinds. The author can change it at any time, also after publishing; un-sharing hides the card from others at once. Votes already cast stay.
+- Other users see a card only when it is **shareable** and **published** (by the tracker, or by an operator when there is no tracker), and only as the kind's visibility mode allows: `public` (all published cards), `resolved` (only once done) or `private` (only your own).
 - One vote per user per card, revocable, never on your own card. Each card keeps its voter count and weight.
 - Spaces keep customers apart: a user only ever sees, votes on or acts on cards of their own space.
 - Typing a new card can show similar existing cards to vote on instead (plain text matching, no AI).
@@ -101,8 +102,8 @@ Give the board a database role limited to its schema where you can.
 | Method | Path | Who | Body | Success |
 |---|---|---|---|---|
 | GET | `/cards?kind=feature` | user | | 200 `{ cards, info }` |
-| POST | `/cards` | user | `{ kind, title, body?, context?, locale?, fillMs? }` | 201 `{ card }` |
-| PATCH | `/cards/:id` | author, while editable | `{ title?, body? }` | 200 `{ card }` |
+| POST | `/cards` | user | `{ kind, title, body?, context?, locale?, fillMs?, shareable? }` | 201 `{ card }` |
+| PATCH | `/cards/:id` | author; `title`/`body` while editable, `shareable` at any time | `{ title?, body?, shareable? }` | 200 `{ card }` |
 | DELETE | `/cards/:id` | author, while editable | | 204 |
 | POST | `/cards/:id/vote` | user, not on own card | `{ on }` | 200 `{ card }` |
 | GET | `/similar?kind=&q=` | user | | 200 `{ cards }` |
@@ -110,7 +111,7 @@ Give the board a database role limited to its schema where you can.
 | POST | `/updates/seen` | user | `{ cardIds? }` or empty | 200 `{ unread }` |
 | GET | `/changelog` | user, with a `changelog` source | | 200 `{ entries, fetchedAt, stale }` |
 | POST | `/cards/:id/hide` | operator | `{ on? }` | 200 `{ card }` |
-| POST | `/cards/:id/publish` | operator, no tracker | `{ on?, title?, body? }` | 200 `{ card }` |
+| POST | `/cards/:id/publish` | operator, no tracker; 409 when the author did not share the card | `{ on?, title?, body? }` | 200 `{ card }` |
 | POST | `/cards/:id/stage` | operator, no tracker | `{ stage }` | 200 `{ card }` |
 | POST | `/cards/:id/duplicate` | operator, no tracker | `{ of: id \| null }` | 200 `{ card }` |
 | POST | `/sync` | cron, `Authorization: Bearer <syncSecret>` | | 200 |
@@ -213,6 +214,7 @@ English is built in. `import pt from "feedback-board/locales/pt"` (also `es`, `f
 | `syncSecret` | none | Enables `POST /sync` (at least 16 characters) |
 | `waitUntil` | none | e.g. Next's `after`, for lazy sync and hooks after the response |
 | `visibility` | `{ feature: "public", bug: "public" }` | Per kind: `public`, `resolved` or `private` |
+| `shareDefault` | `{ feature: false, bug: false }` | Per kind, whether "Share on the public board" starts ticked (sent as `info.shareDefault`) |
 | `kinds` | `["feature", "bug"]` | Kinds users may create |
 | `tabs` | `["feature", "bug", "changelog"]` | Tabs the client shows |
 | `showAuthors` / `resolveNames` | `false` / none | Show author names, looked up by `(ids) => Map<id, name>` |
@@ -259,7 +261,7 @@ createBoard({
 
 Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed; a card that fails 5 times is left with its last error. Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change (Exponential stores the voter count per insight; weight stays in the board for now). A duplicate in Exponential shows on the board with the canonical's stage and stays unpublished unless it was published itself. Refs never leave the server.
 
-**Writing your own adapter:** implement `Tracker` (`submit`, `statuses`, `weightCapability`, optional `pushWeights` and `withdraw`) and send card text through `formatCardForTracker(card, { maxLength })`, which marks it as untrusted user input for AI agents in the tracker. Throw `TrackerBusyError` when the tracker rate-limits. `OutgoingCard.key` is stable per card; send it as an idempotency key if the tracker has one.
+**Writing your own adapter:** implement `Tracker` (`submit`, `statuses`, `weightCapability`, optional `pushWeights` and `withdraw`) and send card text through `formatCardForTracker(card, { maxLength })`, which marks it as untrusted user input for AI agents in the tracker. Its trailer states the author's sharing choice at filing on the line after `Kind:` (`VISIBILITY_LINE.shared` or `.teamOnly`); later changes are enforced by the board only, so a tracker-published card that is not shareable stays hidden from other users. Throw `TrackerBusyError` when the tracker rate-limits. `OutgoingCard.key` is stable per card; send it as an idempotency key if the tracker has one.
 
 ## Changelog
 
