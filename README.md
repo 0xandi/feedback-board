@@ -184,7 +184,7 @@ Give the board a database role limited to its schema where you can.
 | GET | `/cards/:id` | operator | | 200 `{ card, merged }`: the card with context, and the cards merged into it |
 | POST | `/sync` | cron, `Authorization: Bearer <syncSecret>` | | 200 |
 
-Writes need `content-type: application/json` (an empty body counts as `{}`) and at most 64 KB. Every response has `cache-control: no-store`, except `GET /changelog` (`private, max-age=60`).
+Writes need `content-type: application/json` (an empty body counts as `{}`) and at most 64 KB; a longer body, also a chunked one, is cut off after 64 KB and answered 400, as is a `content-length` that is not a number. Every response has `cache-control: no-store`, except `GET /changelog` (`private, max-age=60`).
 
 Errors: `{ error: { code, message, detail? } }`. `message` is English and safe to show; translate by `code` and `detail`.
 
@@ -196,7 +196,7 @@ Errors: `{ error: { code, message, detail? } }`. `message` is English and safe t
 | `not_found` | 404 | unknown route or card not visible in your space |
 | `conflict` | 409 | the card can no longer be changed; bad duplicate link |
 | `limit` | 422 | a card cap (`detail.limit`, `detail.retryAfter`) |
-| `rate` | 429 | too many votes or operator key requests (`Retry-After` header) |
+| `rate` | 429 | too many votes, similar-card searches or operator key requests (`detail.limit`, `detail.retryAfter`, `Retry-After` header) |
 
 Other errors are not caught: your framework logs them and answers 500.
 
@@ -247,7 +247,7 @@ Authors follow their cards, voters follow from their vote until they withdraw it
 - `api.exportUser(userId)`: the user's cards, votes and follows as JSON.
 - `api.importCards(rows)`: one-off import of old feedback as unpublished cards (keeps `createdAt`, skips limits).
 - `api.refile(cardId)`: files a card again that sync stopped (clears its attempts, error and backoff); the next sync sends it. No route. See "Filing failures" below.
-- `api.migrate()`: brings the schema to the latest version. Forward only; parallel calls are safe.
+- `api.migrate()`: brings the schema to the latest version. Forward only; parallel calls are safe. Each migration waits at most 5 seconds for a table lock (`lock_timeout`), so it never queues your app's queries behind it; when a long transaction holds the lock, it throws an error naming the table: run it again when that transaction has ended.
 
 ## Browser
 
@@ -362,6 +362,7 @@ English is built in (the store carries kinds, stages and errors; the element add
 | `limits.openCardsPerUser` | 20 | Cards not done, closed or hidden, across spaces |
 | `limits.cardsPerSpacePerDay` | 500 | Per space |
 | `limits.votesPerMinute` | 30 | Vote toggles per user |
+| `limits.similarPerMinute` | 60 | Similar-card searches (`GET /similar`) per user; a backstop, as the client debounces |
 | `limits.titleMax` / `bodyMax` | 120 / 4000 | Characters |
 | `limits.operatorKeyRequestsPerMinute` | 120 | Requests per operator key |
 | `operatorKeys` | none | Hashed keys for the CLI: `parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS)` or `[{ name, sha256, expires, readOnly? }]`; `expires` at most one year ahead |
