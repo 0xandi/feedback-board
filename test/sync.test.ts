@@ -125,7 +125,8 @@ describe("claim and lease", () => {
     const { b } = await setup();
     const results = await Promise.all([b.api.sync(), b.api.sync()]);
     expect(results.map((r) => r.ran).sort()).toEqual([false, true]);
-    expect(results.find((r) => !r.ran)).toMatchObject({ reason: "running" });
+    // On a real pool the first run may finish before the second claims; then it sees "recent".
+    expect(["running", "recent"]).toContain(results.find((r) => !r.ran)?.reason);
   });
 
   it("refuses a sync within 60 s of the last one unless forced", async () => {
