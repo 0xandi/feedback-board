@@ -18,6 +18,10 @@ _Avoid_: Scope, tenant, workspace, organisation
 A host user the host marks as part of the team running the board. Operators can hide cards and, without a tracker, publish them and move their stage.
 _Avoid_: Admin, moderator, owner
 
+**Operator key**:
+A secret that lets the CLI (and an agent using it) act as an operator over the board's HTTP routes. Full rights by default, optionally read-only; the host stores only its hash.
+_Avoid_: API key, token, access token
+
 ### Cards
 
 **Card**:
@@ -64,7 +68,15 @@ _Avoid_: Deleted, banned
 
 **Duplicate**:
 A card the team linked to another card or tracker record that asks for the same thing. It shows the stage of the one it defers to.
-_Avoid_: Merged, copy
+_Avoid_: Copy
+
+**Topic**:
+A card the team writes in its own words to group user cards that ask for the same thing. Topics are what other users see and vote on; the user cards merged into a topic stay private to their authors.
+_Avoid_: Header card, epic, theme, idea
+
+**Merged**:
+A user card the team placed under a topic. Its author sees "merged into" the topic and follows it; its votes count toward the topic.
+_Avoid_: Duplicate (a tracker-side link), grouped, child
 
 ### Votes and weight
 
