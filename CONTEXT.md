@@ -47,8 +47,12 @@ _Avoid_: Metadata, environment
 Where a card is in its life: received, reviewing, planned, in progress, done, closed. Shown as columns; the done column is labelled Shipped (features) or Fixed (bugs).
 _Avoid_: Status (the tracker's own word), state, column
 
+**Shareable**:
+A card whose author allowed it to be shown to other users once the team has reviewed it. Chosen by the author when writing the card ("Share on the public board"), off by default. A card that is not shareable is never shown to other users, whatever the tracker says.
+_Avoid_: Public, opt-in, consent flag
+
 **Published**:
-A card the team has reviewed and released for other users to see. Unpublished cards are visible only to their author and operators.
+A shareable card the team has reviewed and released for other users to see. Unpublished cards are visible only to their author and operators.
 _Avoid_: Approved, public, visible
 
 **Visibility mode**:
