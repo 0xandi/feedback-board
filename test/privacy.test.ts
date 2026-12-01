@@ -1,0 +1,97 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { alice, assertVoteInvariant, bob, board, carol, op, published, sql, S } from "./helpers.js";
+
+describe("forgetUser", () => {
+  it("deletes votes, follows, rate rows and unpublished cards; anonymises published ones", async () => {
+    const b = await board();
+    const kept = await published(b, alice, "Published by Alice");
+    await b.api.create(alice, { kind: "feature", title: "Unpublished by Alice" });
+    const hiddenOwn = await b.api.create(alice, { kind: "feature", title: "Hidden by Alice" });
+    await b.api.hide(op, hiddenOwn.card.id);
+    const bobs = await published(b, bob, "Bob's card");
+    await b.api.vote(alice, bobs.id, true);
+    await b.api.vote(carol, bobs.id, true);
+    await b.api.vote(carol, kept.id, true);
+
+    expect(await b.api.forgetUser("alice")).toEqual({ votes: 1, follows: 4, cardsDeleted: 2, cardsAnonymised: 1 });
+    await assertVoteInvariant();
+    expect((await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === bobs.id)).toMatchObject({ voters: 1 });
+    expect(await sql(`SELECT 1 FROM ${S}.follows WHERE user_id = 'alice'`, [])).toEqual([]);
+    expect(await sql(`SELECT 1 FROM ${S}.rate_limits WHERE user_id = 'alice'`, [])).toEqual([]);
+    expect(await sql(`SELECT 1 FROM ${S}.cards WHERE author_id = 'alice'`, [])).toEqual([]);
+    const [row] = await sql(`SELECT author_id, title, weight_changed_at FROM ${S}.cards WHERE id = $1`, [bobs.id]);
+    expect(row?.weight_changed_at).not.toBeNull();
+    expect((await b.api.list(alice, { kind: "feature" })).cards.find((c) => c.id === kept.id)).toMatchObject({ mine: false });
+    expect((await b.api.vote(bob, kept.id, true)).card.voters).toBe(2);
+  });
+
+  it("withdraws deleted cards that were filed with the tracker", async () => {
+    const withdraw = vi.fn(async () => {});
+    const waitUntil = vi.fn();
+    const tracker = { submit: async () => ({ ref: "r" }), statuses: async () => new Map(), withdraw, weightCapability: "none" as const };
+    const b = await board({ tracker, waitUntil });
+    await b.api.create(alice, { kind: "feature", title: "Filed card" });
+    await sql(`UPDATE ${S}.cards SET tracker_ref = 'ref-9'`, []);
+    await b.api.forgetUser("alice");
+    await Promise.all(waitUntil.mock.calls.map((c) => c[0]));
+    expect(withdraw).toHaveBeenCalledWith("ref-9");
+  });
+});
+
+describe("exportUser", () => {
+  it("returns the user's cards, votes and follows as plain JSON", async () => {
+    const b = await board();
+    const own = await b.api.create({ id: "alice", space: "x" }, { kind: "bug", title: "Alice bug", context: { url: "/a" } });
+    const pub = await published(b, bob, "Bob published");
+    const { card: unpub } = await b.api.create(bob, { kind: "feature", title: "Bob unpublished" });
+    await b.api.vote(alice, pub.id, true);
+    await sql(`INSERT INTO ${S}.votes (card_id, user_id) VALUES ($1, 'alice')`, [unpub.id]);
+
+    const data = await b.api.exportUser("alice");
+    expect(JSON.parse(JSON.stringify(data))).toEqual(data);
+    expect(data.cards).toEqual([
+      expect.objectContaining({ id: own.card.id, space: "x", kind: "bug", title: "Alice bug", context: { url: "/a" }, published: false, hidden: false }),
+    ]);
+    expect(data.votes).toEqual([
+      expect.objectContaining({ cardId: pub.id, cardTitle: "Bob published", segment: null, factor: 1 }),
+      expect.not.objectContaining({ cardTitle: expect.anything() }),
+    ]);
+    expect(data.follows.map((f) => f.cardId).sort()).toEqual([own.card.id, pub.id].sort());
+    expect(JSON.stringify(data)).not.toContain("tracker");
+  });
+});
+
+describe("importCards", () => {
+  it("inserts private cards with author follows, keeps created_at and skips limits", async () => {
+    const b = await board({ limits: { cardsPerDay: 1 } });
+    const { ids } = await b.api.importCards([
+      { authorId: "alice", kind: "feature", title: "Old one", createdAt: "2025-01-02T03:04:05.000Z" },
+      { authorId: "alice", kind: "bug", title: "Old two", space: "x" },
+    ]);
+    expect(ids).toHaveLength(2);
+    const [card] = (await b.api.list(alice, { kind: "feature" })).cards;
+    expect(card).toMatchObject({ title: "Old one", published: false, createdAt: "2025-01-02T03:04:05.000Z" });
+    expect((await b.api.list(bob, { kind: "feature" })).cards).toEqual([]);
+    expect(await sql(`SELECT count(*)::int AS n FROM ${S}.follows WHERE user_id = 'alice'`, [])).toEqual([{ n: 2 }]);
+    await expect(b.api.importCards([{ authorId: "a", kind: "feature", title: "x" }])).rejects.toMatchObject({ code: "invalid" });
+  });
+});
+
+describe("no author ids or refs in results", () => {
+  it("keeps author ids and refs out of every card", async () => {
+    const b = await board();
+    const card = await published(b, alice, "Some card");
+    await sql(`UPDATE ${S}.cards SET tracker_ref = 'secret-ref'`, []);
+    const results = [
+      await b.api.list(bob, { kind: "feature" }),
+      await b.api.list(op, { kind: "feature" }),
+      await b.api.vote(bob, card.id, true),
+      await b.api.similar(bob, { kind: "feature", text: "some card" }),
+      await b.api.hide(op, card.id),
+    ];
+    const text = JSON.stringify(results);
+    expect(text).not.toContain("alice");
+    expect(text).not.toContain("secret-ref");
+  });
+});

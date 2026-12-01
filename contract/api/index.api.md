@@ -5,70 +5,227 @@
 ```ts
 
 export interface Board {
-    create(user: BoardUser, scope: string, input: NewCard): Promise<Card>;
-    list(user: BoardUser, scope: string): Promise<Card[]>;
-    migrate(): Promise<void>;
-    sync(): Promise<SyncResult>;
-    vote(user: BoardUser, scope: string, cardId: string, on: boolean): Promise<number>;
+    api: BoardApi;
+    handler(request: Request): Promise<Response>;
+}
+
+export interface BoardApi {
+    create(user: BoardUser, input: NewCard): Promise<{
+        card: Card;
+    }>;
+    edit(user: BoardUser, cardId: string, input: CardEdit): Promise<{
+        card: Card;
+    }>;
+    exportUser(userId: string): Promise<UserExport>;
+    forgetUser(userId: string): Promise<ForgetResult>;
+    hide(user: BoardUser, cardId: string, on?: boolean): Promise<{
+        card: Card;
+    }>;
+    importCards(rows: ImportCard[]): Promise<{
+        ids: string[];
+    }>;
+    list(user: BoardUser, options: {
+        space?: string;
+        kind: CardKind;
+    }): Promise<ListResult>;
+    markDuplicate(user: BoardUser, cardId: string, of: string | null): Promise<{
+        card: Card;
+    }>;
+    migrate(): Promise<{
+        from: number;
+        to: number;
+    }>;
+    publish(user: BoardUser, cardId: string, options?: {
+        on?: boolean;
+        title?: string;
+        body?: string;
+    }): Promise<{
+        card: Card;
+    }>;
+    remove(user: BoardUser, cardId: string): Promise<void>;
+    setStage(user: BoardUser, cardId: string, stage: Stage): Promise<{
+        card: Card;
+    }>;
+    similar(user: BoardUser, options: {
+        space?: string;
+        kind: CardKind;
+        text: string;
+    }): Promise<{
+        cards: Card[];
+    }>;
+    sync(options?: {
+        force?: boolean;
+    }): Promise<SyncResult>;
+    vote(user: BoardUser, cardId: string, on: boolean): Promise<{
+        card: Card;
+    }>;
 }
 
 export interface BoardConfig {
-    limits?: {
-        cardsPerDay?: number;
-        titleMax?: number;
-        bodyMax?: number;
-    };
-    publicKinds?: CardKind[];
-    pushPerSync?: number;
-    resolveNames?: (userIds: string[]) => Promise<Map<string, string>>;
+    changelog?: ChangelogSource;
+    getUser: (request: Request) => BoardUser | null | Promise<BoardUser | null>;
+    isOperator?: (user: BoardUser) => boolean | Promise<boolean>;
+    kinds?: CardKind[];
+    limits?: Partial<Limits>;
+    onCardCreated?: (card: CreatedCard) => void | Promise<void>;
+    onError?: (error: unknown, where: {
+        where: string;
+        cardId?: string;
+    }) => void;
+    onUpdate?: (...args: never[]) => void | Promise<void>;
+    resolveNames?: (ids: string[]) => Promise<Map<string, string>>;
     schema?: string;
+    settings?: (space: string) => SpaceSettings | Promise<SpaceSettings>;
     showAuthors?: boolean;
+    source?: string;
     sql: Sql;
+    syncSecret?: string;
+    tabs?: Tab[];
     tracker?: Tracker;
-    visibility?: "approved" | "all";
+    transaction: Transaction;
+    updateStages?: Stage[];
+    visibility?: Partial<Record<CardKind, VisibilityMode>>;
+    waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 export class BoardError extends Error {
-    constructor(code: "invalid" | "limit" | "not_found", message: string);
-    code: "invalid" | "limit" | "not_found";
+    constructor(code: BoardErrorCode, message: string, detail?: BoardErrorDetail);
+    code: BoardErrorCode;
+    detail?: BoardErrorDetail;
+}
+
+export type BoardErrorCode = "invalid" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "limit" | "rate";
+
+export interface BoardErrorDetail {
+    field?: "kind" | "title" | "body" | "context" | "stage" | "of" | "on" | "space" | "user" | "q" | "row";
+    limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute";
+    max?: number;
+    retryAfter?: number;
 }
 
 export interface BoardUser {
     id: string;
+    space?: string;
 }
 
 export interface Card {
     authorName?: string;
     body: string;
+    context?: CardContext | null;
     createdAt: string;
+    duplicateOf: string | null;
+    editable: boolean;
+    filed?: boolean;
+    hidden?: boolean;
     id: string;
     kind: CardKind;
+    locale: string | null;
     mine: boolean;
+    published: boolean;
     stage: Stage;
+    stageChangedAt: string;
     title: string;
+    updatedAt: string;
     votedByMe: boolean;
-    votes: number;
+    voters: number;
+    weight: number;
+}
+
+export type CardContext = Record<string, string>;
+
+export interface CardEdit {
+    body?: string;
+    title?: string;
 }
 
 export type CardKind = "feature" | "bug";
 
-export function createBoard(config: BoardConfig): Board;
+export type ChangelogSource = object;
+
+export function createBoard(input: BoardConfig): Board;
+
+export interface CreatedCard extends Card {
+    authorId: string;
+    space: string;
+}
+
+export interface ForgetResult {
+    cardsAnonymised: number;
+    cardsDeleted: number;
+    follows: number;
+    votes: number;
+}
+
+export interface ImportCard {
+    authorId: string;
+    body?: string;
+    context?: CardContext;
+    createdAt?: string;
+    kind: CardKind;
+    locale?: string;
+    space?: string;
+    title: string;
+}
+
+export const KINDS: readonly CardKind[];
+
+export interface Limits {
+    bodyMax: number;
+    cardsPerDay: number;
+    cardsPerSpacePerDay: number;
+    openCardsPerUser: number;
+    titleMax: number;
+    votesPerMinute: number;
+}
+
+export interface ListInfo {
+    bodyMax: number;
+    kinds: CardKind[];
+    operator: boolean;
+    showAuthors: boolean;
+    tabs: Tab[];
+    titleMax: number;
+    tracker: boolean;
+    visibility: Record<CardKind, VisibilityMode>;
+}
+
+export interface ListResult {
+    cards: Card[];
+    info: ListInfo;
+}
 
 export interface NewCard {
     body?: string;
+    context?: CardContext;
     fillMs?: number;
     kind: CardKind;
+    locale?: string;
     title: string;
 }
 
 export interface OutgoingCard {
     body: string;
+    context: CardContext | null;
     fillMs: number | null;
     kind: CardKind;
+    locale: string | null;
     title: string;
 }
 
-export function schemaSql(schema?: string): string[];
+export const SCHEMA_VERSION: number;
+
+export function schemaSql(schema?: string, fromVersion?: number): string[];
+
+export interface SpaceSettings {
+    kinds?: CardKind[];
+    limits?: {
+        cardsPerSpacePerDay?: number;
+    };
+    showAuthors?: boolean;
+    tabs?: Tab[];
+    updateStages?: Stage[];
+    visibility?: Partial<Record<CardKind, VisibilityMode>>;
+}
 
 export type Sql = (text: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
 
@@ -77,26 +234,84 @@ export type Stage = "received" | "reviewing" | "planned" | "in_progress" | "done
 export const STAGES: readonly Stage[];
 
 export interface SyncResult {
+    changed: number;
+    error?: string;
     failed: number;
-    pushed: number;
+    filed: number;
+    ran: boolean;
+    read: number;
+    reason?: "no_tracker" | "running" | "recent";
     throttled: boolean;
-    updated: number;
+    weights: number;
 }
 
+export type Tab = CardKind | "changelog";
+
 export interface Tracker {
-    statuses(refs: string[]): Promise<Map<string, TrackerState>>;
+    changelog?(): Promise<unknown[]>;
+    pushWeights?(snapshots: WeightSnapshot[]): Promise<void>;
+    statuses(refs: string[]): Promise<Map<string, TrackerStatus>>;
     submit(card: OutgoingCard): Promise<{
         ref: string;
     }>;
+    weightCapability: "native" | "field" | "comment" | "none";
+    withdraw?(ref: string): Promise<void>;
 }
 
 export class TrackerBusyError extends Error {
     constructor(message?: string);
 }
 
-export interface TrackerState {
-    public: boolean;
+export interface TrackerStatus {
+    body?: string;
+    duplicateOf?: string;
+    published: boolean;
     stage: Stage;
+    title?: string;
+}
+
+export type Transaction = <T>(fn: (sql: Sql) => Promise<T>) => Promise<T>;
+
+export interface UserExport {
+    cards: {
+        id: string;
+        space: string;
+        kind: CardKind;
+        title: string;
+        body: string;
+        locale: string | null;
+        context: CardContext | null;
+        stage: Stage;
+        published: boolean;
+        hidden: boolean;
+        createdAt: string;
+        updatedAt: string;
+    }[];
+    exportedAt: string;
+    follows: {
+        cardId: string;
+        since: string;
+        seenAt: string;
+    }[];
+    userId: string;
+    votes: {
+        cardId: string;
+        cardTitle?: string;
+        segment: string | null;
+        factor: number;
+        createdAt: string;
+    }[];
+}
+
+export type VisibilityMode = "public" | "resolved" | "private";
+
+export interface WeightSnapshot {
+    ref: string;
+    segments?: Record<string, number>;
+    source: string;
+    updatedAt: string;
+    voters: number;
+    weight: number;
 }
 
 // (No @packageDocumentation comment for this package)

@@ -1,23 +1,28 @@
 # feedback-board
 
-A minimal in-app board for feature requests and bugs. Users add cards, see their own cards move, and vote on other users' cards. Cards go to your tracker (Exponential first), and status changes come back.
+An in-app board for feature requests and bug reports. Users add cards, vote, and see the stage of what they asked for. Cards go to your tracker (Exponential first), and stages come back.
 
 It is a library, not a service. It runs inside your app, on your Postgres database, behind your login. There is nothing extra to host and no second user database.
 
 ## What it does
 
-- Users add cards (feature or bug) and always see their own.
-- Other users see a card only when you allow it (`visibility`), and only for public kinds (bugs stay private by default).
-- One vote per user per card. No voting on your own card.
-- Cards are grouped by a scope you choose: an organisation, a workspace, or one value for the whole app.
-- `sync()` sends new cards to the tracker and pulls their status back. Cards move between columns when the status changes there.
+- Users add cards (feature request or bug report) and always see their own, at every stage.
+- Other users see a card only once it is **published** (by the tracker, or by an operator when there is no tracker), and only as the kind's visibility mode allows: `public` (all published cards), `resolved` (only once done) or `private` (only your own).
+- One vote per user per card, revocable, never on your own card. Each card keeps its voter count and weight.
+- Spaces keep customers apart: a user only ever sees, votes on or acts on cards of their own space.
+- Typing a new card can show similar existing cards to vote on instead (plain text matching, no AI).
+- Authors can edit or delete their card until it is published, moved or filed with the tracker.
+- Operators can hide cards; without a tracker they also publish (optionally rewritten), set the stage and mark duplicates.
+- Caps on cards and votes hold under parallel requests.
+- `forgetUser` and `exportUser` for account deletion and access requests.
 
 ## What it does not do
 
-- No login, sessions or user table. Your app passes `{ id }` of the signed-in user.
-- No HTML. Titles and bodies are plain text. The UI sets them with `textContent` only.
-- No user data to the tracker. The tracker receives kind, title, body and fill time. No user id, no name, no scope.
-- No SQL built from input. Every value is a query parameter.
+- No login, sessions or user table. Your `getUser(request)` returns `{ id, space? }` of the signed-in user.
+- No HTML. Card text is plain text; the UI sets it with `textContent` only. **If you render card text yourself, never insert it as HTML.**
+- No user data to the tracker: no user id, name or space.
+- No SQL built from input. Every value is a query parameter; the schema name is validated.
+- No mail or push notifications.
 
 ## Install
 
@@ -25,122 +30,147 @@ It is a library, not a service. It runs inside your app, on your Postgres databa
 npm install feedback-board
 ```
 
+Node 22 or later, Postgres 14 or later.
+
 ## Server
 
 ```ts
 import { createBoard } from "feedback-board";
-import { exponential } from "feedback-board/exponential";
 
 const board = createBoard({
-  sql: (text, params) => pool.query(text, params).then((r) => r.rows), // node-postgres
-  // sql: (text, params) => prisma.$queryRawUnsafe(text, ...params),   // Prisma
-  tracker: exponential({
-    baseUrl: "https://www.exponential.im",
-    formSlug: "acme-feedback",
-    fields: { title: "title", body: "details" },
-  }),
-  visibility: "approved", // other users see a card once it is published in the tracker
-  publicKinds: ["feature"],
-  showAuthors: false,
+  sql: (text, params) => pool.query(text, params).then((r) => r.rows),
+  transaction, // see the recipes below
+  getUser: async (request) => {
+    const session = await auth(request);
+    return session ? { id: session.userId, space: session.orgId } : null; // space is optional
+  },
+  isOperator: (user) => admins.has(user.id),
+  visibility: { feature: "public", bug: "private" },
+  onCardCreated: (card) => notifyTeam(card), // runs after commit, never fails the request
 });
 
-await board.migrate(); // or run schemaSql() through your migration tool
-
-setInterval(() => board.sync().catch(console.error), 60_000);
+await board.api.migrate(); // on startup; or paste schemaSql() into your migration tool
 ```
 
-Expose three calls through your own API, using your own auth:
+Mount the handler under any path. Next.js, `app/api/feedback/[...path]/route.ts`:
 
 ```ts
-// Express example. `req.user` and `req.user.orgId` come from your auth.
-app.get("/api/board", async (req, res) => {
-  res.json(await board.list({ id: req.user.id }, req.user.orgId));
-});
-app.post("/api/board", async (req, res) => {
-  res.json(await board.create({ id: req.user.id }, req.user.orgId, req.body));
-});
-app.post("/api/board/:id/vote", async (req, res) => {
-  res.json(await board.vote({ id: req.user.id }, req.user.orgId, req.params.id, req.body.on === true));
-});
+export const GET = board.handler;
+export const POST = board.handler;
+export const PATCH = board.handler;
+export const DELETE = board.handler;
 ```
 
-`BoardError` carries a `code` (`invalid`, `limit`, `not_found`) and a message that is safe to show the user.
+Server code can call `board.api.*` directly; it returns the same JSON as the routes.
 
-## UI
+### Transaction recipes
 
-A custom element. It works in React, Vue, Svelte or plain HTML.
+`transaction(fn)` must run `fn` on one connection inside `BEGIN ... COMMIT`, roll back when `fn` throws, and rethrow. The board never sends `BEGIN` through `sql`, because a pooled `sql` may use a different connection per call.
 
-```html
-<feedback-board heading="Ideas and bugs"></feedback-board>
-<script type="module">
-  import "feedback-board/element";
-  const post = (url, body) =>
-    fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
-      .then((r) => r.json());
-  document.querySelector("feedback-board").api = {
-    list: () => fetch("/api/board").then((r) => r.json()),
-    create: (input) => post("/api/board", input),
-    vote: (id, on) => post(`/api/board/${id}/vote`, { on }),
-  };
-</script>
+```ts
+// node-postgres
+const sql = (text, params) => pool.query(text, params).then((r) => r.rows);
+const transaction = async (fn) => {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn((t, p) => client.query(t, p).then((r) => r.rows));
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+// Prisma (interactive transaction)
+const sql = (text, params) => prisma.$queryRawUnsafe(text, ...params);
+const transaction = (fn) => prisma.$transaction((tx) => fn((t, p) => tx.$queryRawUnsafe(t, ...p)));
+
+// PGlite
+const sql = (text, params) => pg.query(text, params).then((r) => r.rows);
+const transaction = (fn) => pg.transaction((tx) => fn((t, p) => tx.query(t, p).then((r) => r.rows)));
 ```
 
-Columns default to Received, Planned, In progress and Done. Set `element.columns = [{ label, stages: [...] }]` to change them. Colours, font and radius are CSS custom properties (`--fb-bg`, `--fb-fg`, `--fb-accent`, ...).
+Give the board a database role limited to its schema where you can.
+
+### Routes
+
+| Method | Path | Who | Body | Success |
+|---|---|---|---|---|
+| GET | `/cards?kind=feature` | user | | 200 `{ cards, info }` |
+| POST | `/cards` | user | `{ kind, title, body?, context?, locale?, fillMs? }` | 201 `{ card }` |
+| PATCH | `/cards/:id` | author, while editable | `{ title?, body? }` | 200 `{ card }` |
+| DELETE | `/cards/:id` | author, while editable | | 204 |
+| POST | `/cards/:id/vote` | user, not on own card | `{ on }` | 200 `{ card }` |
+| GET | `/similar?kind=&q=` | user | | 200 `{ cards }` |
+| POST | `/cards/:id/hide` | operator | `{ on? }` | 200 `{ card }` |
+| POST | `/cards/:id/publish` | operator, no tracker | `{ on?, title?, body? }` | 200 `{ card }` |
+| POST | `/cards/:id/stage` | operator, no tracker | `{ stage }` | 200 `{ card }` |
+| POST | `/cards/:id/duplicate` | operator, no tracker | `{ of: id \| null }` | 200 `{ card }` |
+| POST | `/sync` | cron, `Authorization: Bearer <syncSecret>` | | 200 |
+
+Writes need `content-type: application/json` and at most 64 KB. Every response has `cache-control: no-store`.
+
+Errors: `{ error: { code, message, detail? } }`. `message` is English and safe to show; translate by `code` and `detail`.
+
+| Code | Status | When |
+|---|---|---|
+| `invalid` | 400 | bad input (`detail.field`, `detail.max`) |
+| `unauthorized` | 401 | no user |
+| `forbidden` | 403 | not an operator, the tracker owns the action, or not your card |
+| `not_found` | 404 | unknown route or card not visible in your space |
+| `conflict` | 409 | the card can no longer be changed; bad duplicate link |
+| `limit` | 422 | a card cap (`detail.limit`, `detail.retryAfter`) |
+| `rate` | 429 | too many votes (`Retry-After` header) |
+
+Other errors are not caught: your framework logs them and answers 500.
+
+### Server-only calls
+
+- `api.forgetUser(userId)`: deletes the user's votes, follows and unpublished cards, removes the author from their published cards (all spaces). Call it from your account deletion.
+- `api.exportUser(userId)`: the user's cards, votes and follows as JSON.
+- `api.importCards(rows)`: one-off import of old feedback as unpublished cards (keeps `createdAt`, skips limits).
+- `api.migrate()`: brings the schema to the latest version. Forward only; parallel calls are safe.
 
 ## Configuration
 
 | Option | Default | Meaning |
 |---|---|---|
 | `sql` | required | Runs one parameterised statement, returns rows |
-| `tracker` | none | Where cards go. Without one, cards stay local |
-| `schema` | `feedback_board` | Postgres schema for the two tables |
-| `visibility` | `approved` | `approved`: others see a card once the tracker marks it public. `all`: others see every card of a public kind |
-| `publicKinds` | `["feature"]` | Kinds other users may see at all |
-| `showAuthors` | `false` | Show author names (needs `resolveNames`) |
-| `resolveNames` | none | `(ids) => Map<id, name>` from your user table |
-| `limits.cardsPerDay` | 10 | Per user per scope |
+| `transaction` | required | Runs a function in one transaction (recipes above) |
+| `getUser` | required | `(request) => { id, space? } \| null` |
+| `isOperator` | nobody | `(user) => boolean` |
+| `schema` | `feedback_board` | Postgres schema for the board's tables |
+| `tracker` | none | Where cards go. Without one, operators publish and move cards |
+| `source` | none | Label for weight snapshots; required when the tracker pushes weight |
+| `syncSecret` | none | Enables `POST /sync` (at least 16 characters) |
+| `waitUntil` | none | e.g. Next's `after`, for hooks after the response |
+| `visibility` | `{ feature: "public", bug: "public" }` | Per kind: `public`, `resolved` or `private` |
+| `kinds` | `["feature", "bug"]` | Kinds users may create |
+| `tabs` | `["feature", "bug", "changelog"]` | Tabs the client shows |
+| `showAuthors` / `resolveNames` | `false` / none | Show author names, looked up by `(ids) => Map<id, name>` |
+| `updateStages` | `["planned", "done", "closed"]` | Stages that count as updates for followers |
+| `limits.cardsPerDay` | 10 | Per user, across spaces, rolling 24 hours |
+| `limits.openCardsPerUser` | 20 | Cards not done, closed or hidden, across spaces |
+| `limits.cardsPerSpacePerDay` | 500 | Per space |
+| `limits.votesPerMinute` | 30 | Vote toggles per user |
 | `limits.titleMax` / `bodyMax` | 120 / 4000 | Characters |
-| `pushPerSync` | 4 | Cards sent to the tracker per `sync()` |
+| `onCardCreated` | none | `(card) => void`, after commit; gets `space`, `authorId` and `context` |
+| `onError` | `console.error` | `(error, { where, cardId? })` for hook failures |
+| `settings` | none | `(space) => { visibility?, kinds?, tabs?, showAuthors?, updateStages?, limits?: { cardsPerSpacePerDay? } }` |
+
+`createBoard` checks the config at startup and throws a `feedback-board: ...` error for missing or unknown keys and bad values.
 
 ## Stages
 
-Every tracker maps its own states onto six stages: `received`, `reviewing`, `planned`, `in_progress`, `done`, `closed`.
+Six stages: `received`, `reviewing`, `planned`, `in_progress`, `done`, `closed`. A duplicate shows the stage of the card it defers to.
 
 ## Trackers
 
-### Exponential
-
-Uses a public Exponential form. No API key.
-
-1. In Exponential, create a form with a title field (and optionally a details field and a kind field).
-2. Add the destination "Create product insight" and switch on "Let the submitter follow the insight's status".
-3. Pass the form's slug and field keys to `exponential()`.
-
-Each card becomes an insight in the product's inbox. The intake returns a signed reference, and `sync()` trades it for the insight's state:
-
-| Exponential | Stage |
-|---|---|
-| Insight dismissed | closed |
-| A linked feature is shipped | done |
-| A linked feature is in progress | in_progress |
-| Insight linked to a feature | planned |
-| Insight triaged | reviewing |
-| Otherwise | received |
-
-A card becomes visible to other users (with `visibility: "approved"`) when the insight is published in Exponential.
-
-Exponential accepts 5 form submissions per minute per IP. Keep `pushPerSync` at 4 or less and run `sync()` once a minute. Cards wait in the database until they are sent.
-
-### Your own
-
-```ts
-const tracker = {
-  async submit(card) { /* file it, return { ref } */ },
-  async statuses(refs) { /* return Map<ref, { stage, public }> */ },
-};
-```
-
-Throw `TrackerBusyError` from either to make `sync()` stop and continue next run.
+The tracker interface, sync and the Exponential adapter are being rebuilt on this core; until then `sync()` with a tracker throws. See `src/trackers/exponential.ts`.
 
 ## Development
 

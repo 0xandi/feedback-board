@@ -1,0 +1,11 @@
+DELETE /cards/:id
+GET /cards
+GET /similar
+PATCH /cards/:id
+POST /cards
+POST /cards/:id/duplicate
+POST /cards/:id/hide
+POST /cards/:id/publish
+POST /cards/:id/stage
+POST /cards/:id/vote
+POST /sync

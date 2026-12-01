@@ -1,0 +1,190 @@
+/**
+ * Versioned, forward-only migrations in the board's own Postgres schema
+ * (FB-0002). Run them with `board.api.migrate()`, or paste the output of
+ * `schemaSql()` into your own migration tool. A released migration is never
+ * edited; a change is a new version. Every statement must be valid inside a
+ * transaction.
+ */
+import type { Sql, Transaction } from "./types.js";
+
+const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/;
+
+export function assertSchemaName(name: string): string {
+  if (!IDENTIFIER.test(name)) {
+    throw new Error(`feedback-board: schema name must match ${IDENTIFIER} (got "${name}")`);
+  }
+  return name;
+}
+
+export interface Migration {
+  version: number;
+  name: string;
+  up(schema: string): string[];
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: "v1 schema",
+    up: (s) => [
+      `CREATE TABLE ${s}.cards (
+        id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        space             text NOT NULL DEFAULT 'default',
+        author_id         text,
+        kind              text NOT NULL CHECK (kind IN ('feature','bug')),
+        title             text NOT NULL,
+        body              text NOT NULL DEFAULT '',
+        search_text       text NOT NULL DEFAULT '',
+        locale            text,
+        context           jsonb,
+        attachments       jsonb NOT NULL DEFAULT '[]',
+        fill_ms           integer,
+        stage             text NOT NULL DEFAULT 'received'
+                          CHECK (stage IN ('received','reviewing','planned','in_progress','done','closed')),
+        stage_changed_at  timestamptz NOT NULL DEFAULT now(),
+        published_at      timestamptz,
+        hidden_at         timestamptz,
+        duplicate_of      uuid REFERENCES ${s}.cards (id) ON DELETE SET NULL,
+        vote_count        integer NOT NULL DEFAULT 0,
+        weight            numeric NOT NULL DEFAULT 0,
+        weight_changed_at timestamptz,
+        tracker_ref       text,
+        sync_attempts     integer NOT NULL DEFAULT 0,
+        sync_error        text,
+        status_read_at    timestamptz,
+        weight_pushed_at  timestamptz,
+        created_at        timestamptz NOT NULL DEFAULT now(),
+        updated_at        timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX cards_list_idx ON ${s}.cards (space, kind, vote_count DESC, created_at DESC)`,
+      `CREATE INDEX cards_author_idx ON ${s}.cards (author_id, created_at)`,
+      `CREATE INDEX cards_space_day_idx ON ${s}.cards (space, created_at)`,
+      `CREATE INDEX cards_unfiled_idx ON ${s}.cards (created_at) WHERE tracker_ref IS NULL`,
+      `CREATE INDEX cards_ref_idx ON ${s}.cards (tracker_ref) WHERE tracker_ref IS NOT NULL`,
+      `CREATE INDEX cards_duplicate_idx ON ${s}.cards (duplicate_of) WHERE duplicate_of IS NOT NULL`,
+      `CREATE TABLE ${s}.votes (
+        card_id    uuid NOT NULL REFERENCES ${s}.cards (id) ON DELETE CASCADE,
+        user_id    text NOT NULL,
+        segment    text,
+        factor     numeric NOT NULL DEFAULT 1 CHECK (factor >= 0),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (card_id, user_id)
+      )`,
+      `CREATE INDEX votes_user_idx ON ${s}.votes (user_id)`,
+      `CREATE TABLE ${s}.follows (
+        user_id    text NOT NULL,
+        card_id    uuid NOT NULL REFERENCES ${s}.cards (id) ON DELETE CASCADE,
+        seen_at    timestamptz NOT NULL DEFAULT now(),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (user_id, card_id)
+      )`,
+      `CREATE INDEX follows_card_idx ON ${s}.follows (card_id)`,
+      `CREATE TABLE ${s}.card_events (
+        id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        card_id    uuid NOT NULL REFERENCES ${s}.cards (id) ON DELETE CASCADE,
+        from_stage text NOT NULL,
+        to_stage   text NOT NULL,
+        at         timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX card_events_card_idx ON ${s}.card_events (card_id, at DESC)`,
+      `CREATE INDEX card_events_at_idx ON ${s}.card_events (at)`,
+      `CREATE TABLE ${s}.sync_state (
+        id                  smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+        last_synced_at      timestamptz,
+        running_until       timestamptz,
+        last_error          text,
+        last_weight_push_at timestamptz
+      )`,
+      `INSERT INTO ${s}.sync_state (id) VALUES (1)`,
+      `CREATE TABLE ${s}.rate_limits (
+        user_id      text NOT NULL,
+        action       text NOT NULL CHECK (action IN ('create','vote')),
+        window_start timestamptz NOT NULL,
+        count        integer NOT NULL,
+        PRIMARY KEY (user_id, action)
+      )`,
+    ],
+  },
+];
+
+export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
+
+function prelude(s: string): string[] {
+  return [
+    `CREATE SCHEMA IF NOT EXISTS ${s}`,
+    `CREATE TABLE IF NOT EXISTS ${s}.migrations (
+      version    int PRIMARY KEY,
+      name       text NOT NULL,
+      applied_at timestamptz NOT NULL DEFAULT now()
+    )`,
+  ];
+}
+
+/** Text form of `"name"`, quoted for SQL. Names are code constants, never input. */
+const literal = (text: string) => `'${text.replace(/'/g, "''")}'`;
+
+/**
+ * Every statement `migrate()` runs after `fromVersion`, in order, each
+ * migration followed by the insert that records it. For hosts with their own
+ * migration tool: paste the output of each board release into a new migration.
+ */
+export function schemaSql(schema = "feedback_board", fromVersion = 0): string[] {
+  const s = assertSchemaName(schema);
+  const statements = prelude(s);
+  for (const m of MIGRATIONS) {
+    if (m.version <= fromVersion) continue;
+    statements.push(
+      ...m.up(s),
+      `INSERT INTO ${s}.migrations (version, name) VALUES (${m.version}, ${literal(m.name)}) ON CONFLICT DO NOTHING`,
+    );
+  }
+  return statements;
+}
+
+async function currentVersion(q: Sql, s: string): Promise<number> {
+  const [exists] = await q(`SELECT to_regclass($1) IS NOT NULL AS ok`, [`${s}.migrations`]);
+  if (!exists?.ok) return 0;
+  const [row] = await q(`SELECT coalesce(max(version), 0)::int AS v FROM ${s}.migrations`, []);
+  return Number(row?.v ?? 0);
+}
+
+/**
+ * Applies migrations up to `target`, one transaction per migration under the
+ * migrate advisory lock, so parallel runners apply each migration once.
+ * Exported for the release pipeline's upgrade tests; hosts call `api.migrate()`.
+ */
+export async function migrateTo(
+  transaction: Transaction,
+  schema: string,
+  target: number = SCHEMA_VERSION,
+): Promise<{ from: number; to: number }> {
+  const s = assertSchemaName(schema);
+  let from: number | undefined;
+  for (;;) {
+    const step = await transaction(async (q) => {
+      await q(`SELECT pg_advisory_xact_lock(hashtext($1), 0)`, [s]);
+      const version = await currentVersion(q, s);
+      if (version === 0) {
+        const [legacy] = await q(`SELECT to_regclass($1) IS NOT NULL AS ok`, [`${s}.cards`]);
+        if (legacy?.ok) {
+          throw new Error(
+            `feedback-board: a v0.1 schema exists in ${s}; v0.1 was never released, drop the schema and run migrate() again`,
+          );
+        }
+      }
+      const next = MIGRATIONS.find((m) => m.version > version);
+      if (!next || version >= target) return { version, applied: false };
+      for (const statement of prelude(s)) await q(statement, []);
+      for (const statement of next.up(s)) await q(statement, []);
+      await q(`INSERT INTO ${s}.migrations (version, name) VALUES ($1, $2)`, [next.version, next.name]);
+      return { version: next.version, applied: true, before: version };
+    });
+    if (from === undefined) from = "before" in step ? step.before! : step.version;
+    if (!step.applied) return { from, to: step.version };
+  }
+}
+
+/** The schema version recorded in the database (0 when none). */
+export function readVersion(sql: Sql, schema: string): Promise<number> {
+  return currentVersion(sql, schema);
+}

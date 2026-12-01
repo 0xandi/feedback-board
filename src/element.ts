@@ -158,13 +158,13 @@ export class FeedbackBoardElement extends HTMLElement {
     const vote = el("button", {
       className: "vote",
       type: "button",
-      textContent: `▲ ${card.votes}`,
+      textContent: `▲ ${card.voters}`,
       disabled: card.mine,
       title: card.mine ? "Your card" : card.votedByMe ? "Remove your vote" : "I want this too",
       onclick: async () => {
         if (!this.#api || card.mine) return;
         try {
-          card.votes = await this.#api.vote(card.id, !card.votedByMe);
+          card.voters = await this.#api.vote(card.id, !card.votedByMe);
           card.votedByMe = !card.votedByMe;
         } catch (error) {
           this.#error = (error as Error)?.message || "Could not save the vote";
