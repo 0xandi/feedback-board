@@ -1,0 +1,114 @@
+name: Release
+
+# Push to main:
+# - changesets pending -> open or update the "Version packages" pull request.
+# - no changesets pending and this push changed the package version (the Version
+#   packages pull request was merged) -> run the publish job.
+#
+# DRY RUN: publish packs the tarball, smoke-tests it, runs `npm publish --dry-run`
+# and uploads the tarball as a workflow artifact. Nothing reaches npm, and no npm
+# token exists. The real publish (environment npm-publish with Andi as reviewer,
+# id-token: write, trusted publishing with provenance, `changeset publish`, tags
+# and GitHub release) is switched on in the "Real publish" slice; see
+# .github/RELEASING.md.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: version packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release: ${{ steps.release.outputs.release }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: open or update the Version packages pull request
+        id: changesets
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          version-script: npm run version-packages
+          commit-message: "chore: version packages"
+          pr-title: Version packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: did this push change the package version?
+        id: release
+        if: steps.changesets.outputs.has-changesets == 'false'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          now=$(node -p 'require("./package.json").version')
+          before=$(git show "$BEFORE:package.json" 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>{try{console.log(JSON.parse(s).version)}catch{console.log("")}})' || true)
+          echo "version before: ${before:-unknown}, now: $now"
+          echo "version=$now" >> "$GITHUB_OUTPUT"
+          if [ "$before" != "$now" ]; then echo "release=true" >> "$GITHUB_OUTPUT"; else echo "release=false" >> "$GITHUB_OUTPUT"; fi
+
+  publish:
+    name: publish (dry run)
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No registry-url here: setup-node would write an .npmrc with NODE_AUTH_TOKEN,
+      # which overrides trusted publishing (OIDC) once real publishing is on.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: npm supports trusted publishing (>= 11.5.1)
+        run: |
+          v=$(npm --version)
+          echo "npm $v"
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number);process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$v" \
+            || { echo "::error::npm $v is older than 11.5.1"; exit 1; }
+      - run: npm ci
+      - run: npm run check:all
+      - name: pack
+        id: pack
+        run: |
+          mkdir -p pack
+          npm pack --pack-destination pack
+          echo "tarball=$(ls pack/*.tgz)" >> "$GITHUB_OUTPUT"
+      - name: arethetypeswrong
+        run: npx attw --profile esm-only "$TARBALL"
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+      - name: smoke test every subpath from the tarball
+        run: node scripts/smoke.mjs "$TARBALL"
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+      - name: npm publish --dry-run
+        run: npm publish --dry-run "$TARBALL"
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-tarball-${{ needs.version.outputs.version }}
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 30
