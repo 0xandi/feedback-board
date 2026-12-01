@@ -1,6 +1,6 @@
 /**
- * What `feedback-board/client` and `/react` ship: the client bundle stays under
- * its budget and pulls in no server module; `/react` keeps "use client".
+ * What `feedback-board/client`, `/element`, `/react` and the locales ship: each
+ * stays under its budget and pulls in no server module; `/react` keeps "use client".
  */
 import { readFileSync } from "node:fs";
 import ts from "typescript";
@@ -17,7 +17,7 @@ describe("bundle", () => {
     expect(gzip).toBeLessThanOrEqual(BUDGETS["dist/client.js"]);
     expect(BUDGETS["dist/client.js"]).toBe(5 * 1024);
     const own = (inputs as string[]).map((f) => f.replace(/^src\//, "").replace(/\.ts$/, ""));
-    expect(own.sort()).toEqual(["client", "locales/en", "messages"]);
+    expect(own.sort()).toEqual(["client", "locales/en-base", "messages"]);
     for (const m of SERVER_MODULES) expect(own.some((f) => f.startsWith(m))).toBe(false);
   });
 
@@ -25,7 +25,20 @@ describe("bundle", () => {
     const { build } = await import("esbuild");
     const result = await build({ entryPoints: ["src/react.ts"], bundle: true, write: false, metafile: true, external: ["react"], format: "esm", logLevel: "silent" });
     const inputs = Object.keys(result.metafile.inputs).map((f) => f.replace(/^src\//, "").replace(/\.ts$/, ""));
-    expect(inputs.sort()).toEqual(["client", "locales/en", "messages", "react", "types"]);
+    expect(inputs.sort()).toEqual(["client", "locales/en-base", "messages", "react", "types"]);
+  });
+
+  it("bundles /element under 12 KB min+gzip with the store and English, and no server module", async () => {
+    const { gzip, inputs } = await measure("src/element.ts");
+    expect(gzip).toBeLessThanOrEqual(BUDGETS["dist/element.js"]);
+    expect(BUDGETS["dist/element.js"]).toBe(12 * 1024);
+    const own = (inputs as string[]).map((f) => f.replace(/^src\//, "").replace(/\.ts$/, ""));
+    expect(own.sort()).toEqual(["client", "element", "locales/en-base", "locales/en-ui", "messages"]);
+  });
+
+  it.each(["en", "es", "fr", "pt", "it"])("bundles the %s locale module under 3 KB", async (code) => {
+    const { gzip } = await measure(`src/locales/${code}.ts`);
+    expect(gzip).toBeLessThanOrEqual(3 * 1024);
   });
 
   it('keeps the "use client" directive at the top of the built /react file', () => {
