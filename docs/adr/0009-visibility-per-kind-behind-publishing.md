@@ -11,6 +11,10 @@ Other users only ever see published cards: published by the tracker (Exponential
 
 A card is shown to other users only when two things are true: its author ticked "Share on the public board" (the card is **shareable**) and the team published it. The checkbox is unticked by default for both kinds, because a pre-ticked box is not valid consent; hosts may change the default per kind in config. The board enforces it: a card that is not shareable is never shown to others, even if the tracker marks it published. The author may change it at any time, also after filing and publishing, because withdrawing consent must always be possible; un-sharing hides the card from others at once. The tracker receives the choice at filing time in the card trailer ("Visibility: team only (author did not share)"); later changes are enforced by the board only.
 
+## Amendment (2026-12-01): operators can publish with a tracker too
+
+With a tracker, operators also publish and unpublish on the board (CLI `publish`/`unpublish`, the web component, `api.publish`). The board keeps its own operator decision next to the tracker's state: not set (follow the tracker), published, or unpublished. A card is shown to other users when it is shareable and either the operator published it, or no operator decision is set and the tracker marks it published. `unpublish` hides the card at once, whatever the tracker says. Sync never changes the operator decision. Text the operator gives with `publish` (title, body) wins over text from the tracker. The stage stays tracker-owned when a tracker is configured, because two writers would conflict on every sync.
+
 ## Considered options
 
 - **v0.1's `visibility: "all"`:** showed unreviewed cards of public kinds to everyone. Removed.
