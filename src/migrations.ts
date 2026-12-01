@@ -105,6 +105,25 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    version: 2,
+    name: "filing marker and pending withdrawals",
+    // filing_since: set just before a card is submitted to the tracker and
+    // cleared once the answer is stored, so a run that dies in between is
+    // detected and a concurrent run never files the same card.
+    // withdrawals: refs of deleted filed cards whose withdraw from the tracker
+    // has not succeeded yet (FB-0011). The card row is gone, so the ref waits here.
+    up: (s) => [
+      `ALTER TABLE ${s}.cards ADD COLUMN filing_since timestamptz`,
+      `CREATE TABLE ${s}.withdrawals (
+        ref          text PRIMARY KEY,
+        attempts     integer NOT NULL DEFAULT 0,
+        last_error   text,
+        attempted_at timestamptz,
+        created_at   timestamptz NOT NULL DEFAULT now()
+      )`,
+    ],
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

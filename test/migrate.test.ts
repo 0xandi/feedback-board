@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { SCHEMA_VERSION, schemaSql } from "../src/index.js";
+import { MIGRATIONS, migrateTo } from "../src/migrations.js";
 // @ts-expect-error plain JS helper shared with the contract snapshot
 import { introspect } from "../scripts/introspect.mjs";
-import { board, make, sql, S } from "./helpers.js";
+import { board, make, sql, S, transaction } from "./helpers.js";
 
 const columns = (): Promise<string> => introspect(sql, S);
 const versions = () => sql(`SELECT version, name FROM ${S}.migrations ORDER BY version`, []);
@@ -13,13 +14,19 @@ describe("migrate", () => {
     const b = make();
     expect(await b.api.migrate()).toEqual({ from: 0, to: SCHEMA_VERSION });
     expect(await b.api.migrate()).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
-    expect((await versions()).map((r) => r.version)).toEqual([1]);
+    expect((await versions()).map((r) => r.version)).toEqual(MIGRATIONS.map((m) => m.version));
   });
 
   it("applies each migration once under parallel runs", async () => {
     const b = make();
     await Promise.all([b.api.migrate(), b.api.migrate(), make().api.migrate()]);
-    expect((await versions()).map((r) => r.version)).toEqual([1]);
+    expect((await versions()).map((r) => r.version)).toEqual(MIGRATIONS.map((m) => m.version));
+  });
+
+  it("upgrades a version 1 schema to the latest", async () => {
+    await migrateTo(transaction, S, 1);
+    expect(await make().api.migrate()).toEqual({ from: 1, to: SCHEMA_VERSION });
+    expect(await sql(`SELECT count(*)::int AS n FROM ${S}.withdrawals`, [])).toEqual([{ n: 0 }]);
   });
 
   it("refuses a v0.1 schema", async () => {
