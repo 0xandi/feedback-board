@@ -1,26 +1,92 @@
-column cards.author_id text not null
+column card_events.at timestamp with time zone not null default now()
+column card_events.card_id uuid not null
+column card_events.from_stage text not null
+column card_events.id bigint not null
+column card_events.to_stage text not null
+column cards.attachments jsonb not null default '[]'::jsonb
+column cards.author_id text
 column cards.body text not null default ''::text
+column cards.context jsonb
 column cards.created_at timestamp with time zone not null default now()
+column cards.duplicate_of uuid
 column cards.fill_ms integer
+column cards.hidden_at timestamp with time zone
 column cards.id uuid not null default gen_random_uuid()
-column cards.is_public boolean not null default false
 column cards.kind text not null
-column cards.scope text not null
+column cards.locale text
+column cards.published_at timestamp with time zone
+column cards.search_text text not null default ''::text
+column cards.space text not null default 'default'::text
 column cards.stage text not null default 'received'::text
+column cards.stage_changed_at timestamp with time zone not null default now()
+column cards.status_read_at timestamp with time zone
 column cards.sync_attempts integer not null default 0
 column cards.sync_error text
 column cards.title text not null
 column cards.tracker_ref text
 column cards.updated_at timestamp with time zone not null default now()
+column cards.vote_count integer not null default 0
+column cards.weight numeric not null default 0
+column cards.weight_changed_at timestamp with time zone
+column cards.weight_pushed_at timestamp with time zone
+column follows.card_id uuid not null
+column follows.created_at timestamp with time zone not null default now()
+column follows.seen_at timestamp with time zone not null default now()
+column follows.user_id text not null
+column migrations.applied_at timestamp with time zone not null default now()
+column migrations.name text not null
+column migrations.version integer not null
+column rate_limits.action text not null
+column rate_limits.count integer not null
+column rate_limits.user_id text not null
+column rate_limits.window_start timestamp with time zone not null
+column sync_state.id smallint not null default 1
+column sync_state.last_error text
+column sync_state.last_synced_at timestamp with time zone
+column sync_state.last_weight_push_at timestamp with time zone
+column sync_state.running_until timestamp with time zone
 column votes.card_id uuid not null
 column votes.created_at timestamp with time zone not null default now()
+column votes.factor numeric not null default 1
+column votes.segment text
 column votes.user_id text not null
+constraint card_events.card_events_card_id_fkey FOREIGN KEY (card_id) REFERENCES <schema>.cards(id) ON DELETE CASCADE
+constraint card_events.card_events_pkey PRIMARY KEY (id)
+constraint cards.cards_duplicate_of_fkey FOREIGN KEY (duplicate_of) REFERENCES <schema>.cards(id) ON DELETE SET NULL
+constraint cards.cards_kind_check CHECK ((kind = ANY (ARRAY['feature'::text, 'bug'::text])))
 constraint cards.cards_pkey PRIMARY KEY (id)
+constraint cards.cards_stage_check CHECK ((stage = ANY (ARRAY['received'::text, 'reviewing'::text, 'planned'::text, 'in_progress'::text, 'done'::text, 'closed'::text])))
+constraint follows.follows_card_id_fkey FOREIGN KEY (card_id) REFERENCES <schema>.cards(id) ON DELETE CASCADE
+constraint follows.follows_pkey PRIMARY KEY (user_id, card_id)
+constraint migrations.migrations_pkey PRIMARY KEY (version)
+constraint rate_limits.rate_limits_action_check CHECK ((action = ANY (ARRAY['create'::text, 'vote'::text])))
+constraint rate_limits.rate_limits_pkey PRIMARY KEY (user_id, action)
+constraint sync_state.sync_state_id_check CHECK ((id = 1))
+constraint sync_state.sync_state_pkey PRIMARY KEY (id)
 constraint votes.votes_card_id_fkey FOREIGN KEY (card_id) REFERENCES <schema>.cards(id) ON DELETE CASCADE
+constraint votes.votes_factor_check CHECK ((factor >= (0)::numeric))
 constraint votes.votes_pkey PRIMARY KEY (card_id, user_id)
+index card_events.card_events_at_idx CREATE INDEX card_events_at_idx ON <schema>.card_events USING btree (at)
+index card_events.card_events_card_idx CREATE INDEX card_events_card_idx ON <schema>.card_events USING btree (card_id, at DESC)
+index card_events.card_events_pkey CREATE UNIQUE INDEX card_events_pkey ON <schema>.card_events USING btree (id)
+index cards.cards_author_idx CREATE INDEX cards_author_idx ON <schema>.cards USING btree (author_id, created_at)
+index cards.cards_duplicate_idx CREATE INDEX cards_duplicate_idx ON <schema>.cards USING btree (duplicate_of) WHERE (duplicate_of IS NOT NULL)
+index cards.cards_list_idx CREATE INDEX cards_list_idx ON <schema>.cards USING btree (space, kind, vote_count DESC, created_at DESC)
 index cards.cards_pkey CREATE UNIQUE INDEX cards_pkey ON <schema>.cards USING btree (id)
-index cards.cards_scope_idx CREATE INDEX cards_scope_idx ON <schema>.cards USING btree (scope, created_at DESC)
-index cards.cards_unsynced_idx CREATE INDEX cards_unsynced_idx ON <schema>.cards USING btree (created_at) WHERE (tracker_ref IS NULL)
+index cards.cards_ref_idx CREATE INDEX cards_ref_idx ON <schema>.cards USING btree (tracker_ref) WHERE (tracker_ref IS NOT NULL)
+index cards.cards_space_day_idx CREATE INDEX cards_space_day_idx ON <schema>.cards USING btree (space, created_at)
+index cards.cards_unfiled_idx CREATE INDEX cards_unfiled_idx ON <schema>.cards USING btree (created_at) WHERE (tracker_ref IS NULL)
+index follows.follows_card_idx CREATE INDEX follows_card_idx ON <schema>.follows USING btree (card_id)
+index follows.follows_pkey CREATE UNIQUE INDEX follows_pkey ON <schema>.follows USING btree (user_id, card_id)
+index migrations.migrations_pkey CREATE UNIQUE INDEX migrations_pkey ON <schema>.migrations USING btree (version)
+index rate_limits.rate_limits_pkey CREATE UNIQUE INDEX rate_limits_pkey ON <schema>.rate_limits USING btree (user_id, action)
+index sync_state.sync_state_pkey CREATE UNIQUE INDEX sync_state_pkey ON <schema>.sync_state USING btree (id)
 index votes.votes_pkey CREATE UNIQUE INDEX votes_pkey ON <schema>.votes USING btree (card_id, user_id)
+index votes.votes_user_idx CREATE INDEX votes_user_idx ON <schema>.votes USING btree (user_id)
+table card_events
 table cards
+table follows
+table migrations
+table rate_limits
+table sync_state
 table votes

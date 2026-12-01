@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { SCHEMA_VERSION, schemaSql } from "../src/index.js";
+// @ts-expect-error plain JS helper shared with the contract snapshot
+import { introspect } from "../scripts/introspect.mjs";
 import { board, make, sql, S } from "./helpers.js";
 
-const columns = () =>
-  sql(
-    `SELECT table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns
-     WHERE table_schema = $1 ORDER BY table_name, column_name`,
-    [S],
-  );
+const columns = (): Promise<string> => introspect(sql, S);
 const versions = () => sql(`SELECT version, name FROM ${S}.migrations ORDER BY version`, []);
 
 describe("migrate", () => {

@@ -1,26 +1,27 @@
-import { PGlite } from "@electric-sql/pglite";
 import { afterEach, beforeEach } from "vitest";
 
 import { createBoard, type BoardConfig, type BoardUser, type Sql, type Transaction } from "../src/index.js";
+import { testDb, type TestDb } from "./db.js";
 
 export const alice: BoardUser = { id: "alice" };
 export const bob: BoardUser = { id: "bob" };
 export const carol: BoardUser = { id: "carol" };
 export const op: BoardUser = { id: "op" };
+
+let db: TestDb;
 /** The board schema of the current test database. */
 export let S = "feedback_board";
 
-export let pg: PGlite;
-export const sql: Sql = (text, params) => pg.query(text, params).then((r) => r.rows as Record<string, unknown>[]);
-export const transaction: Transaction = (fn) =>
-  pg.transaction((tx) => fn((t, p) => tx.query(t, p).then((r) => r.rows as Record<string, unknown>[])));
+export const sql: Sql = (text, params) => db.sql(text, params);
+export const transaction: Transaction = (fn) => db.transaction(fn);
 
 beforeEach(async () => {
-  pg = new PGlite();
+  db = await testDb();
+  S = db.schema;
 });
 
 afterEach(async () => {
-  await pg.close();
+  await db.close();
 });
 
 /** getUser for handler tests: the user id comes from an `x-user` header, the space from `x-space`. */
