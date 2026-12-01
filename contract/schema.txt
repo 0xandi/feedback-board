@@ -9,6 +9,7 @@ column cards.body text not null default ''::text
 column cards.context jsonb
 column cards.created_at timestamp with time zone not null default now()
 column cards.duplicate_of uuid
+column cards.filing_since timestamp with time zone
 column cards.fill_ms integer
 column cards.hidden_at timestamp with time zone
 column cards.id uuid not null default gen_random_uuid()
@@ -50,6 +51,11 @@ column votes.created_at timestamp with time zone not null default now()
 column votes.factor numeric not null default 1
 column votes.segment text
 column votes.user_id text not null
+column withdrawals.attempted_at timestamp with time zone
+column withdrawals.attempts integer not null default 0
+column withdrawals.created_at timestamp with time zone not null default now()
+column withdrawals.last_error text
+column withdrawals.ref text not null
 constraint card_events.card_events_card_id_fkey FOREIGN KEY (card_id) REFERENCES <schema>.cards(id) ON DELETE CASCADE
 constraint card_events.card_events_pkey PRIMARY KEY (id)
 constraint cards.cards_duplicate_of_fkey FOREIGN KEY (duplicate_of) REFERENCES <schema>.cards(id) ON DELETE SET NULL
@@ -66,6 +72,7 @@ constraint sync_state.sync_state_pkey PRIMARY KEY (id)
 constraint votes.votes_card_id_fkey FOREIGN KEY (card_id) REFERENCES <schema>.cards(id) ON DELETE CASCADE
 constraint votes.votes_factor_check CHECK ((factor >= (0)::numeric))
 constraint votes.votes_pkey PRIMARY KEY (card_id, user_id)
+constraint withdrawals.withdrawals_pkey PRIMARY KEY (ref)
 index card_events.card_events_at_idx CREATE INDEX card_events_at_idx ON <schema>.card_events USING btree (at)
 index card_events.card_events_card_idx CREATE INDEX card_events_card_idx ON <schema>.card_events USING btree (card_id, at DESC)
 index card_events.card_events_pkey CREATE UNIQUE INDEX card_events_pkey ON <schema>.card_events USING btree (id)
@@ -83,6 +90,7 @@ index rate_limits.rate_limits_pkey CREATE UNIQUE INDEX rate_limits_pkey ON <sche
 index sync_state.sync_state_pkey CREATE UNIQUE INDEX sync_state_pkey ON <schema>.sync_state USING btree (id)
 index votes.votes_pkey CREATE UNIQUE INDEX votes_pkey ON <schema>.votes USING btree (card_id, user_id)
 index votes.votes_user_idx CREATE INDEX votes_user_idx ON <schema>.votes USING btree (user_id)
+index withdrawals.withdrawals_pkey CREATE UNIQUE INDEX withdrawals_pkey ON <schema>.withdrawals USING btree (ref)
 table card_events
 table cards
 table follows
@@ -90,3 +98,4 @@ table migrations
 table rate_limits
 table sync_state
 table votes
+table withdrawals
