@@ -38,9 +38,13 @@ export interface CardRow {
   hidden: boolean;
   filed: boolean;
   trackerRef: string | null;
+  /** Sync is sending the card to the tracker right now (its filing marker is within the lease). */
+  filing: boolean;
 }
 
 export const RECENT_DAYS = 90;
+/** How long a filing marker holds; an older one belongs to a run that died. */
+export const FILING_LEASE = "5 minutes";
 const LIST_LIMIT = 500;
 const SIMILAR_CANDIDATES = 200;
 
@@ -85,7 +89,7 @@ function columns(s: string, p: Params, userId: string): string {
   const user = p.add(userId);
   return `c.id, c.space, c.author_id, c.kind, c.title, c.body, c.locale, c.context, c.stage,
     c.stage_changed_at, c.published_at IS NOT NULL AS published, c.hidden_at IS NOT NULL AS hidden,
-    c.tracker_ref, c.duplicate_of, c.shareable, c.vote_count, c.weight, c.created_at, c.updated_at,
+    c.tracker_ref, coalesce(c.filing_since >= now() - interval '${FILING_LEASE}', false) AS filing, c.duplicate_of, c.shareable, c.vote_count, c.weight, c.created_at, c.updated_at,
     EXISTS (SELECT 1 FROM ${s}.votes v WHERE v.card_id = c.id AND v.user_id = ${user}) AS voted`;
 }
 
@@ -95,6 +99,7 @@ function toRow(r: Record<string, unknown>, userId: string, operator: boolean): C
   const published = Boolean(r.published);
   const hidden = Boolean(r.hidden);
   const trackerRef = r.tracker_ref == null ? null : String(r.tracker_ref);
+  const filing = Boolean(r.filing);
   const stage = r.stage as Stage;
   const card: Card = {
     id: String(r.id),
@@ -110,7 +115,7 @@ function toRow(r: Record<string, unknown>, userId: string, operator: boolean): C
     weight: num(r.weight),
     votedByMe: Boolean(r.voted),
     mine,
-    editable: mine && stage === "received" && !published && !hidden && trackerRef === null,
+    editable: mine && stage === "received" && !published && !hidden && trackerRef === null && !filing,
     createdAt: iso(r.created_at),
     updatedAt: iso(r.updated_at),
   };
@@ -120,7 +125,7 @@ function toRow(r: Record<string, unknown>, userId: string, operator: boolean): C
     card.hidden = hidden;
     card.filed = trackerRef !== null;
   }
-  return { card, authorId, space: String(r.space), hidden, filed: trackerRef !== null, trackerRef };
+  return { card, authorId, space: String(r.space), hidden, filed: trackerRef !== null, trackerRef, filing };
 }
 
 export interface NewCardRow {

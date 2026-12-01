@@ -9,7 +9,7 @@
  */
 import type { ResolvedConfig } from "./config.js";
 import { searchText } from "./search.js";
-import type { Storage } from "./storage.js";
+import { FILING_LEASE, type Storage } from "./storage.js";
 import { createNotifier, pruneEvents, recordStageChange, type CardEvent } from "./updates.js";
 import {
   STAGES,
@@ -30,7 +30,12 @@ export const READ_CALLS_PER_RUN = 10;
 export const COLD_READ_CALLS_PER_RUN = 1;
 export const WEIGHT_CALLS_PER_RUN = 4;
 export const WITHDRAW_PER_RUN = 4;
-export const MAX_FILE_ATTEMPTS = 5;
+/** Minutes before a rejected card is filed again, per failed attempt; then sync stops trying. */
+export const FILE_BACKOFF_MINUTES = [1, 5, 30, 120, 720];
+/** The first try and one retry per backoff step. */
+export const MAX_FILE_ATTEMPTS = FILE_BACKOFF_MINUTES.length + 1;
+/** `sync_error` of a card stopped because the tracker may have filed it; `api.refile` clears it. */
+export const OUTCOME_UNKNOWN = "outcome unknown";
 /** The author's edit window: a card is filed only once it is this old. */
 const FILE_AFTER = "5 minutes";
 const SYNC_GAP = "60 seconds";
@@ -50,6 +55,7 @@ const json = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
 
 /** By name too, so an adapter built against another copy of the package still counts. */
 const isBusy = (error: unknown) => error instanceof Error && error.name === "TrackerBusyError";
+const isRejected = (error: unknown) => error instanceof Error && error.name === "TrackerRejectedError";
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -94,7 +100,8 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
     }
   }
 
-  async function claim(force: boolean): Promise<"ok" | "running" | "recent"> {
+  /** "ok" with the lease it set (its end in microseconds, the run's token), or why not. */
+  async function claim(force: boolean): Promise<{ lease: string } | "running" | "recent"> {
     return transaction(async (q) => {
       const [lock] = await q(`SELECT pg_try_advisory_xact_lock(hashtext($1), ${SYNC_LOCK_KEY}) AS ok`, [s]);
       if (!lock?.ok) return "running";
@@ -102,17 +109,22 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
         `UPDATE ${s}.sync_state SET last_synced_at = now(), running_until = now() + interval '${LEASE}'
          WHERE (running_until IS NULL OR running_until < now())
            AND ($1::boolean OR last_synced_at IS NULL OR last_synced_at < now() - interval '${SYNC_GAP}')
-         RETURNING 1`,
+         RETURNING (extract(epoch FROM running_until) * 1000000)::bigint::text AS lease`,
         [force],
       );
-      if (claimed.length > 0) return "ok";
+      if (claimed[0]) return { lease: String(claimed[0].lease) };
       const [state] = await q(`SELECT coalesce(running_until >= now(), false) AS running FROM ${s}.sync_state`, []);
       return state?.running ? "running" : "recent";
     });
   }
 
-  async function release(error: string | undefined) {
-    await sql(`UPDATE ${s}.sync_state SET running_until = NULL, last_error = $1`, [error ?? null]);
+  /** Clears only the lease this run set: after it expired, another run may hold a newer one. */
+  async function release(lease: string, error: string | undefined) {
+    await sql(
+      `UPDATE ${s}.sync_state SET running_until = NULL, last_error = $1
+       WHERE (extract(epoch FROM running_until) * 1000000)::bigint = $2::bigint`,
+      [error ?? null, lease],
+    );
   }
 
   /** Queues refs for withdrawal inside the caller's transaction (forgetUser, or a card deleted while filing). */
@@ -156,18 +168,24 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
 
     // 1. File cards older than the edit window, oldest first. Each card is
     // marked (filing_since) in its own statement before the tracker call, so
-    // a concurrent run skips it and a run that died after submit() but before
-    // storing the ref is seen next time: that retry counts as an attempt and
-    // carries the same key. Without tracker-side dedupe (Exponential's intake
-    // has none) a death in that gap can still file the card twice.
+    // a concurrent run skips it, the author can no longer edit or delete it,
+    // and a run that died after submit() but before storing the ref is seen
+    // next time: that retry counts as an attempt and carries the same key.
+    // Without tracker-side dedupe (Exponential's intake has none) a death in
+    // that gap can still file the card twice.
+    // A TrackerRejectedError (the tracker did not file it) is retried after a
+    // backoff; any other error may have filed it, so the card stops with
+    // OUTCOME_UNKNOWN until the host checks the tracker and calls refile().
     await phase("file", async () => {
       const candidates = await sql(
         `SELECT id FROM ${s}.cards
          WHERE tracker_ref IS NULL AND hidden_at IS NULL AND sync_attempts < $1
+           AND sync_error IS DISTINCT FROM $2
+           AND (next_file_at IS NULL OR next_file_at <= now())
            AND created_at < now() - interval '${FILE_AFTER}'
-           AND (filing_since IS NULL OR filing_since < now() - interval '${LEASE}')
+           AND (filing_since IS NULL OR filing_since < now() - interval '${FILING_LEASE}')
          ORDER BY created_at, id LIMIT ${FILE_PER_RUN}`,
-        [MAX_FILE_ATTEMPTS],
+        [MAX_FILE_ATTEMPTS, OUTCOME_UNKNOWN],
       );
       for (const candidate of candidates) {
         const id = String(candidate.id);
@@ -176,7 +194,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
              sync_attempts = sync_attempts + (filing_since IS NOT NULL)::int,
              sync_error = CASE WHEN filing_since IS NOT NULL THEN 'interrupted while filing' ELSE sync_error END
            WHERE id = $1::uuid AND tracker_ref IS NULL AND hidden_at IS NULL
-             AND (filing_since IS NULL OR filing_since < now() - interval '${LEASE}')
+             AND (filing_since IS NULL OR filing_since < now() - interval '${FILING_LEASE}')
            RETURNING kind, title, body, context, locale, fill_ms, shareable`,
           [id],
         );
@@ -201,15 +219,36 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
             throw error;
           }
           result.failed++;
-          await sql(
-            `UPDATE ${s}.cards SET sync_attempts = sync_attempts + 1, sync_error = $2, filing_since = NULL WHERE id = $1::uuid`,
-            [id, safeMessage(error, [])],
-          );
-          note(error, "sync.file", id);
+          if (isRejected(error)) {
+            // The backoff step is the number of failed attempts so far (capped at the last step).
+            await sql(
+              `UPDATE ${s}.cards SET sync_attempts = sync_attempts + 1, sync_error = $2, filing_since = NULL,
+                 next_file_at = now() + (ARRAY[${FILE_BACKOFF_MINUTES.join(",")}])[least(sync_attempts + 1, ${FILE_BACKOFF_MINUTES.length})]
+                   * interval '1 minute'
+               WHERE id = $1::uuid`,
+              [id, safeMessage(error, [])],
+            );
+            note(error, "sync.file", id);
+          } else {
+            await sql(
+              `UPDATE ${s}.cards SET sync_attempts = sync_attempts + 1, sync_error = $2, filing_since = NULL, next_file_at = NULL
+               WHERE id = $1::uuid`,
+              [id, OUTCOME_UNKNOWN],
+            );
+            note(
+              new Error(
+                `feedback-board: the tracker may have filed card ${id} (${safeMessage(error, [])}); not retried. ` +
+                  "Check the tracker, then call api.refile(cardId) if it is not there.",
+                { cause: error },
+              ),
+              "sync.file",
+              id,
+            );
+          }
           continue;
         }
         const stored = await sql(
-          `UPDATE ${s}.cards SET tracker_ref = $2, sync_error = NULL, filing_since = NULL
+          `UPDATE ${s}.cards SET tracker_ref = $2, sync_error = NULL, filing_since = NULL, next_file_at = NULL
            WHERE id = $1::uuid AND tracker_ref IS NULL RETURNING 1`,
           [id, ref],
         );
@@ -418,7 +457,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
   async function sync(options?: { force?: boolean }): Promise<SyncResult> {
     const force = options?.force === true;
     const claimed = await claim(force);
-    if (claimed !== "ok") return { ...emptyResult(), reason: claimed };
+    if (typeof claimed === "string") return { ...emptyResult(), reason: claimed };
     let result: SyncResult = { ...emptyResult(), ran: true };
     const events: CardEvent[] = [];
     try {
@@ -432,7 +471,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
         report(error, "sync.housekeeping");
       }
     } finally {
-      await release(result.error);
+      await release(claimed.lease, result.error);
     }
     // After the lease is released; never awaited, so hooks cannot hold up sync.
     notify(events);

@@ -4,7 +4,7 @@ import { BoardError, notFound } from "./errors.js";
 import { createHandler } from "./handler.js";
 import { migrateTo, readVersion, SCHEMA_VERSION } from "./migrations.js";
 import { likePatterns, queryPrefixes, rank, searchText } from "./search.js";
-import { createStorage, type CardRow, type Viewer } from "./storage.js";
+import { createStorage, FILING_LEASE, type CardRow, type Viewer } from "./storage.js";
 import { createSync } from "./sync.js";
 import {
   createNotifier,
@@ -76,6 +76,12 @@ export interface BoardApi {
   exportUser(userId: string): Promise<UserExport>;
   /** Server only: inserts unpublished cards with their author follow, skipping limits. */
   importCards(rows: ImportCard[]): Promise<{ ids: string[] }>;
+  /**
+   * Server only: files a card again that sync stopped, clearing its attempts,
+   * error and backoff. For a card stopped with "outcome unknown", check the
+   * tracker first: the card may already be there.
+   */
+  refile(cardId: string): Promise<void>;
   sync(options?: { force?: boolean }): Promise<SyncResult>;
   /** The changelog, newest first. Takes no user: call it after your own session check. */
   changelog(): Promise<ChangelogResult>;
@@ -268,9 +274,13 @@ export function createBoard(input: BoardConfig): Board {
     return row;
   }
 
-  /** As `assertAuthor`, and not editable is conflict. */
+  /**
+   * As `assertAuthor`, and not editable is conflict. Called on the locked row,
+   * so a card sync marked for filing meanwhile is seen here.
+   */
   function assertEditable(row: (CardRow & { visible: boolean }) | null, userId: string): CardRow {
     const own = assertAuthor(row, userId);
+    if (own.filing) throw new BoardError("conflict", "This card is being sent to the team");
     if (!own.card.editable) throw new BoardError("conflict", "This card can no longer be changed");
     return own;
   }
@@ -658,6 +668,22 @@ export function createBoard(input: BoardConfig): Board {
         return out;
       });
       return { ids };
+    },
+
+    async refile(cardId) {
+      await ensureReady();
+      const id = cardIdOf(cardId);
+      await raw.transaction(async (q) => {
+        const [row] = await q(
+          `SELECT tracker_ref IS NOT NULL AS filed, coalesce(filing_since >= now() - interval '${FILING_LEASE}', false) AS filing
+           FROM ${s}.cards WHERE id = $1 FOR UPDATE`,
+          [id],
+        );
+        if (!row) throw notFound();
+        if (row.filed) throw new BoardError("conflict", "This card is already filed");
+        if (row.filing) throw new BoardError("conflict", "This card is being sent to the team");
+        await q(`UPDATE ${s}.cards SET sync_attempts = 0, sync_error = NULL, next_file_at = NULL WHERE id = $1`, [id]);
+      });
     },
 
     async sync(options) {

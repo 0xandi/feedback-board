@@ -141,6 +141,13 @@ export const MIGRATIONS: readonly Migration[] = [
       `ALTER TABLE ${s}.rate_limits ADD CONSTRAINT rate_limits_action_check CHECK (action IN ('create','vote','operator'))`,
     ],
   },
+  {
+    version: 5,
+    name: "filing backoff",
+    // next_file_at: after the tracker rejected a card, sync files it again
+    // no earlier than this (backoff). NULL means due now.
+    up: (s) => [`ALTER TABLE ${s}.cards ADD COLUMN next_file_at timestamptz`],
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
