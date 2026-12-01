@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/acme/widget/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/acme/widget/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/acme/widget/releases.atom"/>
+  <title>Release notes from widget</title>
+  <updated>2026-11-20T09:12:44Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/123456/v1.2.0</id>
+    <updated>2026-11-20T09:12:44Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/acme/widget/releases/tag/v1.2.0"/>
+    <title>v1.2.0</title>
+    <content type="html">&lt;p&gt;A release with &lt;strong&gt;two&lt;/strong&gt; changes.&lt;/p&gt;
+&lt;h2&gt;What&amp;#39;s Changed&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;Add export by &lt;a class=&quot;user-mention notranslate&quot; href=&quot;https://github.com/octo&quot;&gt;@octo&lt;/a&gt; in &lt;a href=&quot;https://github.com/acme/widget/pull/42&quot;&gt;#42&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;Fix crash on empty list&lt;br&gt;when offline&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href=&quot;https://github.com/acme/widget/compare/v1.1.0...v1.2.0&quot;&gt;&lt;tt&gt;v1.1.0...v1.2.0&lt;/tt&gt;&lt;/a&gt;&lt;/p&gt;</content>
+    <author>
+      <name>octo</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/1?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/123456/v1.1.0</id>
+    <updated>2026-10-01T08:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/acme/widget/releases/tag/v1.1.0"/>
+    <title>v1.1.0</title>
+    <content type="html">&lt;p&gt;No notes.&lt;/p&gt;</content>
+  </entry>
+</feed>

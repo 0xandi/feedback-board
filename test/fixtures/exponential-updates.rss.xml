@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>Acme &amp; Co updates</title>
+    <link>https://app.test/updates/acme</link>
+    <description>What Acme &amp; Co shipped, week by week.</description>
+    <language>en</language>
+    <lastBuildDate>Fri, 02 Oct 2026 12:00:00 GMT</lastBuildDate>
+    <atom:link href="https://app.test/updates/acme/feed.xml" rel="self" type="application/rss+xml"/>
+    <item>
+      <title>Week 40: Bulk edit</title>
+      <link>https://app.test/updates/acme/u2</link>
+      <guid isPermaLink="true">https://app.test/updates/acme/u2</guid>
+      <pubDate>Fri, 02 Oct 2026 10:00:00 GMT</pubDate>
+      <description>Week 40: Bulk edit We shipped bulk editing and faster search.</description>
+      <content:encoded>&lt;h1&gt;Week 40: Bulk edit&lt;/h1&gt;
+&lt;p&gt;We shipped bulk editing and faster search.&lt;/p&gt;
+&lt;h2&gt;Highlights&lt;/h2&gt;
+&lt;h3&gt;&lt;a href=&quot;https://app.test/t/1&quot;&gt;Bulk edit lands&lt;/a&gt;&lt;/h3&gt;
+&lt;p&gt;Edit many tickets at once &amp;amp; undo it.&lt;/p&gt;
+&lt;h2&gt;Also shipped&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;a href=&quot;https://app.test/t/2&quot;&gt;Faster search&lt;/a&gt;&lt;/strong&gt;: results in half the time&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Dark mode&lt;/strong&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;a href=&quot;https://app.test/updates/acme/shipped&quot;&gt;+3 more changes&lt;/a&gt;&lt;/p&gt;</content:encoded>
+    </item>
+    <item>
+      <title>Bulk edit &quot;lands&quot; ]]&gt; &lt;script&gt;</title>
+      <link>https://app.test/updates/acme/u1</link>
+      <guid isPermaLink="true">https://app.test/updates/acme/u1</guid>
+      <pubDate>Fri, 25 Sep 2026 10:00:00 GMT</pubDate>
+      <description>Edit many tickets at once.</description>
+      <content:encoded>&lt;p&gt;&lt;em&gt;Edit many tickets&lt;/em&gt; at &lt;a href=&quot;https://app/x&quot;&gt;once&lt;/a&gt;.&lt;/p&gt;</content:encoded>
+    </item>
+  </channel>
+</rss>

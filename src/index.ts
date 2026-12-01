@@ -4,3 +4,4 @@ export { BoardError, type BoardErrorCode, type BoardErrorDetail } from "./errors
 export { schemaSql, SCHEMA_VERSION } from "./migrations.js";
 export { formatCardForTracker, USER_INPUT_NOTICE, type FormattableCard } from "./format.js";
 export { fromJson } from "./changelog.js";
+export { fromRss, type RssOptions } from "./feed.js";

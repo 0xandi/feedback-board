@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fromJson, type ChangelogEntry, type ChangelogSource } from "../src/index.js";
+import { fromJson, fromRss, type ChangelogEntry, type ChangelogSource } from "../src/index.js";
 import nuro from "./fixtures/nuro-changelog.json";
 import { alice, make, request } from "./helpers.js";
 
@@ -193,6 +194,20 @@ describe("changelog cache", () => {
     await vi.advanceTimersByTimeAsync(10_001);
     expect(await pending).toEqual({ entries: [], fetchedAt: null, stale: true });
     expect(String(errors[0])).toMatch(/took longer than 10 s/);
+  });
+
+  it("serves a feed through fromRss and reports its failures by host only", async () => {
+    const xml = readFileSync(new URL("./fixtures/github-releases.atom.xml", import.meta.url), "utf8");
+    let status = 200;
+    const fetch = (async () => new Response(xml, { status })) as unknown as typeof globalThis.fetch;
+    const { b, errors, settle } = boardWith(fromRss("https://github.test/acme/widget/releases.atom?token=t0k", { fetch, ttl: 0 }));
+    const res = await request(b, "GET", "/changelog", { user: alice });
+    expect((await res.json()).entries.map((e: ChangelogEntry) => e.title)).toEqual(["v1.2.0", "v1.1.0"]);
+    status = 503;
+    await b.api.changelog();
+    await settle();
+    expect(await b.api.changelog()).toMatchObject({ stale: true, entries: [{ title: "v1.2.0" }, { title: "v1.1.0" }] });
+    expect(String(errors[0])).toBe("Error: feedback-board: changelog source rss failed: github.test answered 503");
   });
 
   it("keeps working when onError throws", async () => {
