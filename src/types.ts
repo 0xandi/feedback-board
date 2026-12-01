@@ -220,6 +220,31 @@ export interface SyncResult {
   error?: string;
 }
 
+/** A stage change on a followed card that the follower has not seen yet. */
+export interface Update {
+  cardId: string;
+  kind: CardKind;
+  /** The card's current title. */
+  title: string;
+  from: Stage;
+  to: Stage;
+  /** When the stage changed, ISO 8601. */
+  at: string;
+}
+
+export interface UpdatesResult {
+  /** Cards with an unseen update; can exceed `updates.length`. */
+  unread: number;
+  /** Newest first, one per card (its latest unseen update). */
+  updates: Update[];
+}
+
+/** What `onUpdate` receives. `eventId` is stable, for hosts that deduplicate. */
+export interface UpdatedCard extends Update {
+  eventId: string;
+  space: string;
+}
+
 /** Shape owned by the Changelog sources feature. */
 export type ChangelogSource = object;
 
@@ -254,8 +279,13 @@ export interface BoardConfig {
   limits?: Partial<Limits>;
   /** Runs after a card is created (after commit). Never fails the request. */
   onCardCreated?: (card: CreatedCard) => void | Promise<void>;
-  /** Shape owned by the Updates feed feature. */
-  onUpdate?: (...args: never[]) => void | Promise<void>;
+  /**
+   * Runs once per stage change into `updateStages`, after commit and off the
+   * sync path, with the ids of the followers who can see the card. At most
+   * once: a crash between commit and call loses the call. Never fails or
+   * delays sync; failures go to `onError`.
+   */
+  onUpdate?: (card: UpdatedCard, followers: string[]) => void | Promise<void>;
   /** Hook, sync and source failures. Default console.error. */
   onError?: (error: unknown, where: { where: string; cardId?: string }) => void;
   /** Per-space overrides of display and visibility keys. */

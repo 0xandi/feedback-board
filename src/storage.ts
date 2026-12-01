@@ -43,7 +43,7 @@ const LIST_LIMIT = 500;
 const SIMILAR_CANDIDATES = 200;
 
 /** Collects parameters and hands out their $n placeholders. */
-class Params {
+export class Params {
   values: unknown[] = [];
   add(value: unknown): string {
     this.values.push(value);
@@ -60,12 +60,13 @@ const json = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
  * lookups and the Updates feed. Same space; operators see everything there;
  * others never see hidden cards, always see their own, and see other users'
  * cards only once published and allowed by the kind's mode (FB-0007, FB-0009).
+ * `userSql` replaces the viewer's id with a column (one predicate per follower).
  */
-export function visibleSql(p: Params, v: Viewer): string {
+export function visibleSql(p: Params, v: Viewer, userSql?: string): string {
   const kinds = (mode: VisibilityMode) =>
     (Object.keys(v.visibility) as CardKind[]).filter((k) => v.visibility[k] === mode);
   return `(c.space = ${p.add(v.space)} AND (${p.add(v.operator)}::boolean OR (c.hidden_at IS NULL AND (
-      c.author_id = ${p.add(v.userId)}
+      c.author_id = ${userSql ?? p.add(v.userId)}
       OR (c.published_at IS NOT NULL AND (
             c.kind = ANY(${p.add(kinds("public"))}::text[])
          OR (c.kind = ANY(${p.add(kinds("resolved"))}::text[]) AND c.stage = 'done')))))))`;

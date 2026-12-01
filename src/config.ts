@@ -64,8 +64,8 @@ function optionalFunction(config: Record<string, unknown>, key: string) {
   if (config[key] !== undefined && typeof config[key] !== "function") fail(`\`${key}\` must be a function`);
 }
 
-function list<T extends string>(value: unknown, allowed: readonly T[], key: string): T[] {
-  if (!Array.isArray(value) || value.length === 0) fail(`\`${key}\` must be a non-empty array`);
+function list<T extends string>(value: unknown, allowed: readonly T[], key: string, allowEmpty = false): T[] {
+  if (!Array.isArray(value) || (value.length === 0 && !allowEmpty)) fail(`\`${key}\` must be a non-empty array`);
   for (const item of value) {
     if (!allowed.includes(item)) fail(`\`${key}\` has an unknown value "${String(item)}" (allowed: ${allowed.join(", ")})`);
   }
@@ -106,7 +106,7 @@ function spaceKeys(input: Record<string, unknown>, base: SpaceConfig, hasNames: 
     kinds: input.kinds === undefined ? base.kinds : list(input.kinds, KINDS, "kinds"),
     tabs: input.tabs === undefined ? base.tabs : list(input.tabs, TABS, "tabs"),
     showAuthors,
-    updateStages: input.updateStages === undefined ? base.updateStages : list(input.updateStages, STAGES, "updateStages"),
+    updateStages: input.updateStages === undefined ? base.updateStages : list(input.updateStages, STAGES, "updateStages", true),
     cardsPerSpacePerDay: base.cardsPerSpacePerDay,
   };
 }
