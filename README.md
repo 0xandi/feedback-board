@@ -237,7 +237,7 @@ Six stages: `received`, `reviewing`, `planned`, `in_progress`, `done`, `closed`.
 
 ## Trackers
 
-A tracker gets new cards and decides their stage. Exponential is built in:
+A tracker gets new cards and decides their stage. Exponential and GitHub Issues are built in:
 
 ```ts
 import { exponential } from "feedback-board/exponential";
@@ -261,7 +261,45 @@ createBoard({
 
 Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed; a card that fails 5 times is left with its last error. Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change (Exponential stores the voter count per insight; weight stays in the board for now). A duplicate in Exponential shows on the board with the canonical's stage and stays unpublished unless it was published itself. Refs never leave the server.
 
-**Writing your own adapter:** implement `Tracker` (`submit`, `statuses`, `weightCapability`, optional `pushWeights` and `withdraw`) and send card text through `formatCardForTracker(card, { maxLength })`, which marks it as untrusted user input for AI agents in the tracker. Its trailer states the author's sharing choice at filing on the line after `Kind:` (`VISIBILITY_LINE.shared` or `.teamOnly`); later changes are enforced by the board only, so a tracker-published card that is not shareable stays hidden from other users. Throw `TrackerBusyError` when the tracker rate-limits. `OutgoingCard.key` is stable per card; send it as an idempotency key if the tracker has one.
+### GitHub Issues
+
+Cards become issues in one **private** repo. The adapter refuses a public repo: card text is raw user input until your team publishes it.
+
+```ts
+import { githubIssues } from "feedback-board/github";
+
+createBoard({
+  // ...
+  tracker: githubIssues({
+    owner: "acme",
+    repo: "feedback",                     // must be private
+    token: process.env.GITHUB_FEEDBACK_TOKEN!,
+    // labels: { feature: "feedback:feature", bug: "feedback:bug", planned: "planned", inProgress: "in progress", public: "public" },
+    // apiUrl: "https://github.example.com/api/v3", // GitHub Enterprise Server
+  }),
+  source: "my-app",                       // shown in the votes comment
+});
+```
+
+**Token:** a fine-grained personal access token with access to only this repo, permissions **Issues: Read and write** and **Metadata: Read** (selected automatically). The token's owner needs at least the Triage role on the repo. On the first sync the adapter checks the repo (private, writable) and creates the five labels if they are missing; a public, missing or read-only repo fails with a clear error in `onError`.
+
+**How the team works the issue:**
+
+| On GitHub | On the board |
+|---|---|
+| open, only the kind label | received |
+| open, any other label (including `public`) | reviewing |
+| open, label `planned` | planned |
+| open, label `in progress` | in progress |
+| closed as completed | done |
+| closed as not planned | closed |
+| closed as duplicate | closed, merged into the other card when it is an issue of the same repo |
+
+Add the `public` label to publish a card: the board then shows the issue's current title (without "[Bug] ") and body (without the user-input notice, the trailer and the hidden marker), so edit both before you publish. Removing the label unpublishes it. A card whose author did not share it (trailer line "Visibility: team only") stays hidden from other users even with the label.
+
+**Votes** go into one comment per issue ("🗳 12 votes on the feedback board (my-app)"), found by a hidden marker and edited in place; weight stays in the board. **Withdraw** (author delete, `forgetUser`) deletes the issue when the token's owner is a repo admin and GitHub allows the delete; otherwise it closes the issue as not planned, sets the title to "[withdrawn]" and empties the body. GitHub keeps edit history, so after that fallback the original text stays visible to repo members (only your team, as the repo is private). Rate limits (429, 403 secondary limits) stop the sync run until the next one. GitHub has no idempotency key: if an answer is lost, a retry can file a second issue; the hidden `feedback-board:card:<id>` marker identifies it.
+
+**Writing your own adapter:** implement `Tracker` (`submit`, `statuses`, `weightCapability`, optional `pushWeights` and `withdraw`) and send card text through `formatCardForTracker(card, { maxLength })`, which marks it as untrusted user input for AI agents in the tracker; `parseTrackerBody(body)` turns a body edited in the tracker back into card text. Its trailer states the author's sharing choice at filing on the line after `Kind:` (`VISIBILITY_LINE.shared` or `.teamOnly`); later changes are enforced by the board only, so a tracker-published card that is not shareable stays hidden from other users. Throw `TrackerBusyError` when the tracker rate-limits. `OutgoingCard.key` is stable per card; send it as an idempotency key if the tracker has one.
 
 ## Changelog
 
