@@ -195,9 +195,47 @@ export function FeedbackPage({ initial }) {
 
 Put `BoardProvider` in the layout (a client component) so a nav badge (`useUpdates().unseen`) and the page share one store; pass the layout's `board.api.updates(user, { limit: 0 })` as its `initial.updates` so the badge also renders without a fetch.
 
+### Web component
+
+`feedback-board/element` registers `<feedback-board>`: the whole board (Feature requests, Bug reports, Changelog) in one tag, built on the client store. Under 12 KB min+gzip including the store and English.
+
+```html
+<script type="module">import "feedback-board/element";</script>
+<feedback-board base-url="/api/feedback"></feedback-board>
+```
+
+| Property | Attribute | Notes |
+|---|---|---|
+| `baseUrl` | `base-url` | The element creates its own client. |
+| `client` | | A `createBoardClient()` store shared with other UI on the page; wins over `baseUrl`. |
+| `locale` | `locale` | Default: `lang` of the closest ancestor, else `"en"`. |
+| `messages` | | Property only: `import pt from "feedback-board/locales/pt"`. A partial object overrides only its keys. |
+| `context` | | Property only: host facts sent with each new card (`{ page, appVersion }`), shown to the team only. |
+| `tab` | `tab` (reflected) | `"feature"`, `"bug"` or `"changelog"`; an unconfigured value falls back to the first tab. |
+
+Methods: `reload()`, `compose(kind?)`. Events (`bubbles`, `composed`, after the server confirmed): `card-created` `{ card }`, `card-edited` `{ card }`, `card-removed` `{ cardId, kind }`, `vote-changed` `{ cardId, votedByMe, voters }`, `operator-action` `{ cardId, action, card }`, `updates-seen` `{ cardIds?, unread }`, `tab-changed` `{ tab }`, `board-error` `{ action, error }`. Tabs, kinds, limits, "Share on the public board" default and operator controls come from the server's config; the element has no attributes that change behaviour.
+
+Importing the element where `HTMLElement` does not exist (Node, server rendering) is safe: it registers only in a browser.
+
+**React 19** sets known properties as properties and `on<event>` as listeners, so no wrapper is needed. Import the element at the top of a client component, and add the tag to your JSX types:
+
+```tsx
+import "feedback-board/element";
+import type { FeedbackBoardProps } from "feedback-board/element";
+declare module "react" { namespace JSX { interface IntrinsicElements {
+  "feedback-board": FeedbackBoardProps & React.HTMLAttributes<HTMLElement>;
+} } }
+
+<feedback-board base-url="/api/feedback" messages={pt} context={{ page: "/settings" }} oncard-created={() => close()} />
+```
+
+**Theming.** With no theming the board uses the host's font and text colour and follows the host's light or dark mode through `color-scheme`. A host that switches dark mode with a class adds one line: `.dark feedback-board { color-scheme: dark }`. Tokens, set on the element or any ancestor: `--fb-font`, `--fb-font-size`, `--fb-fg`, `--fb-bg`, `--fb-muted`, `--fb-surface`, `--fb-column-bg`, `--fb-border`, `--fb-accent`, `--fb-accent-fg`, `--fb-danger`, `--fb-focus`, `--fb-radius`, `--fb-gap`, `--fb-column-min`. Parts (`feedback-board::part(card) { ... }`): `header`, `heading`, `tabs`, `tab`, `tab-selected`, `tab-badge`, `updates`, `column`, `column-heading`, `card`, `card-mine`, `card-updated`, `card-private`, `card-title`, `card-body`, `tag`, `vote`, `vote-pressed`, `vote-count`, `button`, `button-primary`, `button-danger`, `form`, `input`, `hints`, `changelog`, `changelog-entry`, `empty`, `error`. Token and part names are semver'd. Browser floor: `light-dark()` and `color-mix()` (Chrome 123, Firefox 120, Safari 17.5).
+
+**Card text is user input.** The element sets it only with `textContent`. If you render cards yourself (hooks, store), never put titles, bodies or changelog text into `innerHTML` or `dangerouslySetInnerHTML`.
+
 ### Languages
 
-English is built in. `import pt from "feedback-board/locales/pt"` (also `es`, `fr`, `it`, `en`) and pass `messages: pt, locale: "pt"`; a partial `messages` object overrides only its keys. Messages can be functions, so import a locale in client code, never pass it from a server component. Card text is never translated.
+English is built in (the store carries kinds, stages and errors; the element adds its `ui` texts). `import pt from "feedback-board/locales/pt"` (also `es`, `fr`, `it`, `en`; each carries every key, including `ui`) and pass `messages: pt, locale: "pt"`; `locale` without `messages` gives English text with that locale's numbers and dates; a partial `messages` object overrides only its keys. Messages can be functions, so import a locale in client code, never pass it from a server component. Card text is never translated.
 
 ## Configuration
 
@@ -334,6 +372,7 @@ npm install
 npm run check      # typecheck + tests (tests use PGlite, an in-process Postgres)
 npm run check:all  # plus build, zero-deps check and publint
 npm run contract   # regenerate contract/ after changing a public contract
+npm run test:browser  # <feedback-board> in Chromium with axe (once: npx playwright install chromium)
 npx changeset      # describe a change that ships (see .changeset/README.md)
 ```
 

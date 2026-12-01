@@ -4,7 +4,7 @@
 
 ```ts
 
-const _default: Messages;
+const _default: FullMessages;
 export default _default;
 
 // (No @packageDocumentation comment for this package)
