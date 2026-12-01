@@ -1,4 +1,4 @@
-import type { Messages } from "../messages.js";
+import type { FullMessages } from "../messages.js";
 
 const stages = {
   received: "Ricevuta",
@@ -41,6 +41,81 @@ const it = {
     network: "Impossibile raggiungere il server. Controlla la connessione e riprova.",
     server: "Qualcosa è andato storto. Riprova.",
   },
-} satisfies Messages;
+  ui: {
+    title: "Feedback",
+    intro: "",
+    tabs: {
+      feature: "Richieste di funzionalità",
+      bug: "Segnalazioni di bug",
+      changelog: "Novità",
+      updated: ({ n }, intl) => intl.plural(n, { one: "# aggiornata", other: "# aggiornate" }),
+    },
+    loading: "Caricamento",
+    retry: "Riprova",
+    column: { empty: "Ancora niente", count: ({ n }, intl) => intl.plural(n, { one: "# scheda", other: "# schede" }) },
+    closed: ({ n }, intl) => `Chiuse (${intl.number(n)})`,
+    new: { feature: "Richiedi una funzionalità", bug: "Segnala un bug" },
+    form: {
+      title: "Titolo",
+      titlePlaceholder: { feature: "Cosa dovrebbe fare l'app?", bug: "Cosa è andato storto?" },
+      body: "Dettagli (facoltativo)",
+      bodyPlaceholder: {
+        feature: "In cosa ti aiuterebbe?",
+        bug: "Cosa hai fatto, cosa ti aspettavi e cosa è successo?",
+      },
+      context: "Il team riceve anche dettagli tecnici (pagina, browser, dimensioni dello schermo). Solo il team li vede.",
+      share: "Condividi sulla bacheca pubblica",
+      submit: "Invia",
+      save: "Salva",
+      cancel: "Annulla",
+    },
+    hints: {
+      heading: "È già sulla bacheca? Vota invece di aggiungerla di nuovo.",
+      found: ({ n }, intl) => intl.plural(n, { one: "# scheda simile", other: "# schede simili" }),
+    },
+    vote: {
+      feature: "Lo voglio",
+      bug: "Capita anche a me",
+      count: ({ n }, intl) => intl.plural(n, { one: "# voto", other: "# voti" }),
+    },
+    card: {
+      mine: "Tua",
+      private: "Solo tu e il team potete vederla",
+      unpublished: "Non pubblicata",
+      hidden: "Nascosta",
+      duplicate: ({ title }) => (title ? `Duplicato di ${title}` : "Duplicato"),
+      updated: ({ stage }) => `Passata a ${stage}`,
+      by: ({ name }) => `di ${name}`,
+      details: "Dettagli",
+      edit: "Modifica",
+      delete: "Elimina",
+      deleteConfirm: "Eliminare questa scheda? L'azione è definitiva.",
+      deleteKeep: "Mantieni",
+    },
+    updates: {
+      banner: ({ n }, intl) =>
+        intl.plural(n, { one: "# scheda che segui è cambiata", other: "# schede che segui sono cambiate" }),
+      markAll: "Segna tutto come visto",
+    },
+    operator: {
+      heading: "Azioni del team",
+      hide: "Nascondi",
+      unhide: "Mostra di nuovo",
+      publish: "Pubblica",
+      unpublish: "Ritira",
+      stage: "Stato",
+      duplicate: "Duplicato di",
+      duplicateFilter: "Cerca una scheda",
+      duplicateNone: "Non è un duplicato",
+      context: "Contesto (solo il team)",
+    },
+    changelog: {
+      empty: "Ancora niente",
+      readMore: "Leggi di più",
+      sections: { features: "Novità", improvements: "Migliorato", fixes: "Corretto" },
+    },
+    status: { created: "Scheda aggiunta", saved: "Modifiche salvate", deleted: "Scheda eliminata" },
+  },
+} satisfies FullMessages;
 
-export default it as Messages;
+export default it as FullMessages;

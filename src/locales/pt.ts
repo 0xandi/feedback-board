@@ -1,4 +1,4 @@
-import type { Messages } from "../messages.js";
+import type { FullMessages } from "../messages.js";
 
 const stages = {
   received: "Recebido",
@@ -41,6 +41,81 @@ const pt = {
     network: "Não foi possível contactar o servidor. Verifique a ligação e tente novamente.",
     server: "Algo correu mal. Tente novamente.",
   },
-} satisfies Messages;
+  ui: {
+    title: "Opiniões",
+    intro: "",
+    tabs: {
+      feature: "Pedidos de funcionalidades",
+      bug: "Relatórios de erros",
+      changelog: "Novidades",
+      updated: ({ n }, intl) => intl.plural(n, { one: "# atualizado", other: "# atualizados" }),
+    },
+    loading: "A carregar",
+    retry: "Tentar novamente",
+    column: { empty: "Ainda não há nada", count: ({ n }, intl) => intl.plural(n, { one: "# cartão", other: "# cartões" }) },
+    closed: ({ n }, intl) => `Fechados (${intl.number(n)})`,
+    new: { feature: "Pedir uma funcionalidade", bug: "Comunicar um erro" },
+    form: {
+      title: "Título",
+      titlePlaceholder: { feature: "O que deveria a aplicação fazer?", bug: "O que correu mal?" },
+      body: "Detalhes (opcional)",
+      bodyPlaceholder: {
+        feature: "Em que é que isto o ajudaria?",
+        bug: "O que fez, o que esperava e o que aconteceu?",
+      },
+      context: "A equipa recebe também dados técnicos (página, navegador, tamanho do ecrã). Só a equipa os vê.",
+      share: "Partilhar no quadro público",
+      submit: "Enviar",
+      save: "Guardar",
+      cancel: "Cancelar",
+    },
+    hints: {
+      heading: "Já está no quadro? Vote em vez de o adicionar outra vez.",
+      found: ({ n }, intl) => intl.plural(n, { one: "# cartão semelhante", other: "# cartões semelhantes" }),
+    },
+    vote: {
+      feature: "Quero isto",
+      bug: "Também me afeta",
+      count: ({ n }, intl) => intl.plural(n, { one: "# voto", other: "# votos" }),
+    },
+    card: {
+      mine: "Seu",
+      private: "Só o próprio e a equipa podem ver isto",
+      unpublished: "Não publicado",
+      hidden: "Oculto",
+      duplicate: ({ title }) => (title ? `Duplicado de ${title}` : "Duplicado"),
+      updated: ({ stage }) => `Passou a ${stage}`,
+      by: ({ name }) => `por ${name}`,
+      details: "Detalhes",
+      edit: "Editar",
+      delete: "Eliminar",
+      deleteConfirm: "Eliminar este cartão? Não é possível anular.",
+      deleteKeep: "Manter",
+    },
+    updates: {
+      banner: ({ n }, intl) =>
+        intl.plural(n, { one: "# cartão que segue mudou", other: "# cartões que segue mudaram" }),
+      markAll: "Marcar tudo como visto",
+    },
+    operator: {
+      heading: "Ações da equipa",
+      hide: "Ocultar",
+      unhide: "Mostrar de novo",
+      publish: "Publicar",
+      unpublish: "Despublicar",
+      stage: "Estado",
+      duplicate: "Duplicado de",
+      duplicateFilter: "Procurar um cartão",
+      duplicateNone: "Não é duplicado",
+      context: "Contexto (só a equipa)",
+    },
+    changelog: {
+      empty: "Ainda não há nada",
+      readMore: "Ler mais",
+      sections: { features: "Novo", improvements: "Melhorado", fixes: "Corrigido" },
+    },
+    status: { created: "Cartão adicionado", saved: "Alterações guardadas", deleted: "Cartão eliminado" },
+  },
+} satisfies FullMessages;
 
-export default pt as Messages;
+export default pt as FullMessages;

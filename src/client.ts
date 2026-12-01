@@ -7,8 +7,8 @@
  * the DOM. Create one client per page or per user, never at module level: on a
  * server a shared store would mix users.
  */
-import en from "./locales/en.js";
-import { createIntl, format, mergeMessages, type DeepPartial, type MessageIntl, type Messages } from "./messages.js";
+import en from "./locales/en-base.js";
+import { createIntl, format, mergeMessages, type DeepPartial, type MessageIntl, type Messages, type Msg } from "./messages.js";
 import type { BoardErrorDetail } from "./errors.js";
 import type {
   Card,
@@ -23,7 +23,7 @@ import type {
   UpdatesResult,
 } from "./types.js";
 
-export type { DeepPartial, MessageIntl, Messages, Msg } from "./messages.js";
+export type { DeepPartial, FullMessages, MessageIntl, Messages, Msg, UiMessages } from "./messages.js";
 
 export type Phase = "idle" | "loading" | "ready" | "error";
 
@@ -255,18 +255,8 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
   const setHints = (kind: CardKind, next: HintsState) => set({ hints: { ...snap.hints, [kind]: next } });
 
   function describe(error: Pick<ClientError, "code" | "detail">): string {
-    const e = messages.errors;
-    const d = error.detail ?? {};
-    switch (error.code) {
-      case "invalid":
-        return format(e.invalid, d, intl);
-      case "limit":
-        return format(e.limit, d, intl);
-      case "rate":
-        return format(e.rate, d, intl);
-      default:
-        return format(e[error.code], undefined, intl);
-    }
+    // Messages without params ignore them, so one call covers every code.
+    return format(messages.errors[error.code] as Msg<BoardErrorDetail>, error.detail ?? {}, intl);
   }
   const fail = (code: ClientErrorCode, detail?: BoardErrorDetail): { ok: false; error: ClientError } => {
     const error: ClientError = { code, message: "" };
