@@ -49,6 +49,7 @@ export interface BoardApi {
     }): Promise<{
         card: Card;
     }>;
+    refile(cardId: string): Promise<void>;
     remove(user: BoardUser, cardId: string): Promise<void>;
     setStage(user: BoardUser, cardId: string, stage: Stage): Promise<{
         card: Card;
@@ -375,6 +376,10 @@ export interface Tracker {
 }
 
 export class TrackerBusyError extends Error {
+    constructor(message?: string);
+}
+
+export class TrackerRejectedError extends Error {
     constructor(message?: string);
 }
 
