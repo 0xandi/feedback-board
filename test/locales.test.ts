@@ -5,9 +5,11 @@ import es from "../src/locales/es.js";
 import fr from "../src/locales/fr.js";
 import it_ from "../src/locales/it.js";
 import pt from "../src/locales/pt.js";
-import { createIntl, format, mergeMessages, type Messages } from "../src/messages.js";
+import { createIntl, format, mergeMessages, type FullMessages } from "../src/messages.js";
 
-const LOCALES: Record<string, Messages> = { en, es, fr, pt, it: it_ };
+const LOCALES: Record<string, FullMessages> = { en, es, fr, pt, it: it_ };
+/** Empty on purpose: an empty intro is not shown. */
+const MAY_BE_EMPTY = new Set(["ui.intro"]);
 
 function leaves(tree: object, prefix = ""): [string, unknown][] {
   return Object.entries(tree).flatMap(([k, v]) =>
@@ -21,7 +23,7 @@ describe("message catalogue", () => {
   it.each(Object.keys(LOCALES))("%s has every English key and no empty string", (code) => {
     const entries = leaves(LOCALES[code]!);
     expect(entries.map(([k]) => k).sort()).toEqual([...keys].sort());
-    for (const [, v] of entries) if (typeof v === "string") expect(v.trim()).not.toBe("");
+    for (const [k, v] of entries) if (typeof v === "string" && !MAY_BE_EMPTY.has(k)) expect(v.trim(), k).not.toBe("");
   });
 
   it.each(Object.keys(LOCALES))("%s: function messages give text for 0, 1, 2 and 5", (code) => {
@@ -29,7 +31,7 @@ describe("message catalogue", () => {
     for (const [key, v] of leaves(LOCALES[code]!)) {
       if (typeof v !== "function") continue;
       for (const n of [0, 1, 2, 5]) {
-        for (const params of [{}, { max: n, field: "title" }, { retryAfter: n }, { limit: "openCardsPerUser" }]) {
+        for (const params of [{}, { max: n, field: "title" }, { retryAfter: n }, { limit: "openCardsPerUser" }, { n, title: "T", stage: "S", name: "N" }]) {
           const text = (v as (p: object, i: typeof intl) => string)(params, intl);
           expect(text.trim(), `${code} ${key} ${JSON.stringify(params)}`).not.toBe("");
           expect(text).not.toContain("#");
@@ -54,6 +56,14 @@ describe("message catalogue", () => {
   it("names done Shipped for features and Fixed for bugs", () => {
     expect(en.stages.feature.done).toBe("Shipped");
     expect(en.stages.bug.done).toBe("Fixed");
+  });
+
+  it("has the ui texts of the web component in every locale, plural by Intl", () => {
+    const intl = createIntl("pt");
+    expect(format(pt.ui.vote.count, { n: 1 }, intl)).toBe("1 voto");
+    expect(format(pt.ui.vote.count, { n: 12345 }, intl)).toBe("12.345 votos");
+    expect(en.ui.vote).toMatchObject({ feature: "I want this", bug: "Affects me too" });
+    expect(format(en.ui.card.duplicate, {}, createIntl("en"))).toBe("Duplicate");
   });
 
   it("merges a partial override over English without touching English", () => {

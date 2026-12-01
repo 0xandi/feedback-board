@@ -1,4 +1,4 @@
-import type { Messages } from "../messages.js";
+import type { FullMessages } from "../messages.js";
 
 const stages = {
   received: "Recibido",
@@ -41,6 +41,81 @@ const es = {
     network: "No se pudo conectar con el servidor. Comprueba tu conexión e inténtalo de nuevo.",
     server: "Algo ha fallado. Inténtalo de nuevo.",
   },
-} satisfies Messages;
+  ui: {
+    title: "Opiniones",
+    intro: "",
+    tabs: {
+      feature: "Solicitudes de funciones",
+      bug: "Informes de errores",
+      changelog: "Novedades",
+      updated: ({ n }, intl) => intl.plural(n, { one: "# actualizada", other: "# actualizadas" }),
+    },
+    loading: "Cargando",
+    retry: "Reintentar",
+    column: { empty: "Aún no hay nada", count: ({ n }, intl) => intl.plural(n, { one: "# tarjeta", other: "# tarjetas" }) },
+    closed: ({ n }, intl) => `Cerradas (${intl.number(n)})`,
+    new: { feature: "Solicitar una función", bug: "Informar de un error" },
+    form: {
+      title: "Título",
+      titlePlaceholder: { feature: "¿Qué debería hacer la aplicación?", bug: "¿Qué ha fallado?" },
+      body: "Detalles (opcional)",
+      bodyPlaceholder: {
+        feature: "¿Para qué te serviría?",
+        bug: "¿Qué hiciste, qué esperabas y qué ocurrió?",
+      },
+      context: "El equipo también recibe datos técnicos (página, navegador, tamaño de pantalla). Solo el equipo los ve.",
+      share: "Compartir en el tablero público",
+      submit: "Enviar",
+      save: "Guardar",
+      cancel: "Cancelar",
+    },
+    hints: {
+      heading: "¿Ya está en el tablero? Vota en lugar de añadirla otra vez.",
+      found: ({ n }, intl) => intl.plural(n, { one: "# tarjeta similar", other: "# tarjetas similares" }),
+    },
+    vote: {
+      feature: "Lo quiero",
+      bug: "También me afecta",
+      count: ({ n }, intl) => intl.plural(n, { one: "# voto", other: "# votos" }),
+    },
+    card: {
+      mine: "Tuya",
+      private: "Solo tú y el equipo podéis verla",
+      unpublished: "No publicada",
+      hidden: "Oculta",
+      duplicate: ({ title }) => (title ? `Duplicado de ${title}` : "Duplicado"),
+      updated: ({ stage }) => `Ahora: ${stage}`,
+      by: ({ name }) => `de ${name}`,
+      details: "Detalles",
+      edit: "Editar",
+      delete: "Eliminar",
+      deleteConfirm: "¿Eliminar esta tarjeta? No se puede deshacer.",
+      deleteKeep: "Conservar",
+    },
+    updates: {
+      banner: ({ n }, intl) =>
+        intl.plural(n, { one: "# tarjeta que sigues ha cambiado", other: "# tarjetas que sigues han cambiado" }),
+      markAll: "Marcar todo como visto",
+    },
+    operator: {
+      heading: "Acciones del equipo",
+      hide: "Ocultar",
+      unhide: "Mostrar de nuevo",
+      publish: "Publicar",
+      unpublish: "Retirar",
+      stage: "Estado",
+      duplicate: "Duplicado de",
+      duplicateFilter: "Buscar una tarjeta",
+      duplicateNone: "No es un duplicado",
+      context: "Contexto (solo el equipo)",
+    },
+    changelog: {
+      empty: "Aún no hay nada",
+      readMore: "Leer más",
+      sections: { features: "Nuevo", improvements: "Mejorado", fixes: "Corregido" },
+    },
+    status: { created: "Tarjeta añadida", saved: "Cambios guardados", deleted: "Tarjeta eliminada" },
+  },
+} satisfies FullMessages;
 
-export default es as Messages;
+export default es as FullMessages;

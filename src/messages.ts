@@ -39,6 +39,75 @@ export interface Messages {
     network: Msg;
     server: Msg;
   };
+  /**
+   * Texts of `<feedback-board>`. Every locale module carries all of them; the
+   * store's built-in English has none, because the element brings its own
+   * English (so `/client` stays small).
+   */
+  ui?: DeepPartial<UiMessages>;
+}
+
+/** A complete catalogue, as every `feedback-board/locales/<code>` module exports it. */
+export type FullMessages = Messages & { ui: UiMessages };
+
+type Count = Msg<{ n: number }>;
+type PerKind = Record<CardKind, Msg>;
+
+/** The web component's texts (`ui.*` keys are a semver'd contract). */
+export interface UiMessages {
+  /** Board heading; empty removes it. */
+  title: Msg;
+  /** Shown under the heading when not empty. */
+  intro: Msg;
+  tabs: { feature: Msg; bug: Msg; changelog: Msg; updated: Count };
+  loading: Msg;
+  retry: Msg;
+  column: { empty: Msg; count: Count };
+  closed: Count;
+  new: PerKind;
+  form: {
+    title: Msg;
+    titlePlaceholder: PerKind;
+    body: Msg;
+    bodyPlaceholder: PerKind;
+    context: Msg;
+    /** "Share on the public board", in the form and on the author's own cards. */
+    share: Msg;
+    submit: Msg;
+    save: Msg;
+    cancel: Msg;
+  };
+  hints: { heading: Msg; found: Count };
+  vote: { feature: Msg; bug: Msg; count: Count };
+  card: {
+    mine: Msg;
+    private: Msg;
+    unpublished: Msg;
+    hidden: Msg;
+    duplicate: Msg<{ title?: string }>;
+    updated: Msg<{ stage: string }>;
+    by: Msg<{ name: string }>;
+    details: Msg;
+    edit: Msg;
+    delete: Msg;
+    deleteConfirm: Msg;
+    deleteKeep: Msg;
+  };
+  updates: { banner: Count; markAll: Msg };
+  operator: {
+    heading: Msg;
+    hide: Msg;
+    unhide: Msg;
+    publish: Msg;
+    unpublish: Msg;
+    stage: Msg;
+    duplicate: Msg;
+    duplicateFilter: Msg;
+    duplicateNone: Msg;
+    context: Msg;
+  };
+  changelog: { empty: Msg; readMore: Msg; sections: { features: Msg; improvements: Msg; fixes: Msg } };
+  status: { created: Msg; saved: Msg; deleted: Msg };
 }
 
 /** Every key optional, at any depth; functions and strings are leaves. */

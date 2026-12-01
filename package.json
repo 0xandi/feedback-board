@@ -66,14 +66,17 @@
     "contract": "npm run build && node scripts/contract.mjs",
     "changeset": "changeset",
     "version-packages": "changeset version && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
-    "check:size": "node scripts/check-size.mjs"
+    "check:size": "node scripts/check-size.mjs",
+    "test:browser": "npm run build && playwright test -c e2e/playwright.config.ts"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
+    "@axe-core/playwright": "4.14.0",
     "@changesets/changelog-github": "1.0.1",
     "@changesets/cli": "3.0.3",
     "@electric-sql/pglite": "0.3.3",
     "@microsoft/api-extractor": "7.60.1",
+    "@playwright/test": "1.65.1",
     "@types/pg": "8.23.1",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.7",

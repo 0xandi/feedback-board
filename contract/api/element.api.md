@@ -4,26 +4,73 @@
 
 ```ts
 
-export interface BoardApi {
-    create(input: NewCard): Promise<Card>;
-    list(): Promise<Card[]>;
-    vote(cardId: string, on: boolean): Promise<number>;
-}
+export type BoardErrorAction = "load" | "create" | "edit" | "remove" | "vote" | "seen" | "operator" | "changelog";
 
-export interface Column {
-    label: string;
-    stages: Stage[];
-}
-
-export const DEFAULT_COLUMNS: Column[];
-
-export class FeedbackBoardElement extends HTMLElement {
-    constructor();
-    set api(api: BoardApi);
-    set columns(columns: Column[]);
+export class FeedbackBoardElement extends Base {
+    attributeChangedCallback(name: string, old: string | null, value: string | null): void;
+    get baseUrl(): string | null;
+    set baseUrl(url: string | null);
+    get client(): BoardClient | undefined;
+    set client(client: BoardClient | undefined);
+    compose(kind?: CardKind): void;
     connectedCallback(): void;
-    refresh(): Promise<void>;
+    get context(): CardContext;
+    set context(context: CardContext | undefined);
+    disconnectedCallback(): void;
+    get locale(): string;
+    set locale(locale: string | null);
+    get messages(): DeepPartial<Messages> | undefined;
+    set messages(messages: DeepPartial<Messages> | undefined);
+    static observedAttributes: string[];
+    reload(): void;
+    get tab(): Tab;
+    set tab(tab: Tab);
 }
+
+export interface FeedbackBoardEventMap {
+    "board-error": CustomEvent<{
+        action: BoardErrorAction;
+        error: ClientError;
+    }>;
+    "card-created": CustomEvent<{
+        card: Card;
+    }>;
+    "card-edited": CustomEvent<{
+        card: Card;
+    }>;
+    "card-removed": CustomEvent<{
+        cardId: string;
+        kind: CardKind;
+    }>;
+    "operator-action": CustomEvent<{
+        cardId: string;
+        action: OperatorAction;
+        card: Card;
+    }>;
+    "tab-changed": CustomEvent<{
+        tab: Tab;
+    }>;
+    "updates-seen": CustomEvent<{
+        cardIds?: string[];
+        unread: number;
+    }>;
+    "vote-changed": CustomEvent<{
+        cardId: string;
+        votedByMe: boolean;
+        voters: number;
+    }>;
+}
+
+export type FeedbackBoardProps = {
+    "base-url"?: string;
+    locale?: string;
+    tab?: Tab;
+    client?: BoardClient;
+    messages?: DeepPartial<Messages>;
+    context?: CardContext;
+} & {
+    [K in keyof FeedbackBoardEventMap as `on${K}`]?: (event: FeedbackBoardEventMap[K]) => void;
+};
 
 // (No @packageDocumentation comment for this package)
 

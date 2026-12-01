@@ -97,6 +97,10 @@ export type DeepPartial<T> = {
     [K in keyof T]?: T[K] extends string | ((...args: never[]) => unknown) ? T[K] : DeepPartial<T[K]>;
 };
 
+export type FullMessages = Messages & {
+    ui: UiMessages;
+};
+
 export interface HintsState {
     cards: Card[];
     phase: Phase | "waiting";
@@ -144,6 +148,7 @@ export interface Messages {
     };
     kinds: Record<CardKind, string>;
     stages: Record<CardKind, Record<Stage, string>>;
+    ui?: DeepPartial<UiMessages>;
 }
 
 export type Msg<P = void> = string | ((params: P, intl: MessageIntl) => string);
@@ -169,6 +174,95 @@ export type Result<T> = {
     ok: false;
     error: ClientError;
 };
+
+export interface UiMessages {
+    card: {
+        mine: Msg;
+        private: Msg;
+        unpublished: Msg;
+        hidden: Msg;
+        duplicate: Msg<{
+            title?: string;
+        }>;
+        updated: Msg<{
+            stage: string;
+        }>;
+        by: Msg<{
+            name: string;
+        }>;
+        details: Msg;
+        edit: Msg;
+        delete: Msg;
+        deleteConfirm: Msg;
+        deleteKeep: Msg;
+    };
+    changelog: {
+        empty: Msg;
+        readMore: Msg;
+        sections: {
+            features: Msg;
+            improvements: Msg;
+            fixes: Msg;
+        };
+    };
+    closed: Count;
+    column: {
+        empty: Msg;
+        count: Count;
+    };
+    form: {
+        title: Msg;
+        titlePlaceholder: PerKind;
+        body: Msg;
+        bodyPlaceholder: PerKind;
+        context: Msg;
+        share: Msg;
+        submit: Msg;
+        save: Msg;
+        cancel: Msg;
+    };
+    hints: {
+        heading: Msg;
+        found: Count;
+    };
+    intro: Msg;
+    loading: Msg;
+    new: PerKind;
+    operator: {
+        heading: Msg;
+        hide: Msg;
+        unhide: Msg;
+        publish: Msg;
+        unpublish: Msg;
+        stage: Msg;
+        duplicate: Msg;
+        duplicateFilter: Msg;
+        duplicateNone: Msg;
+        context: Msg;
+    };
+    retry: Msg;
+    status: {
+        created: Msg;
+        saved: Msg;
+        deleted: Msg;
+    };
+    tabs: {
+        feature: Msg;
+        bug: Msg;
+        changelog: Msg;
+        updated: Count;
+    };
+    title: Msg;
+    updates: {
+        banner: Count;
+        markAll: Msg;
+    };
+    vote: {
+        feature: Msg;
+        bug: Msg;
+        count: Count;
+    };
+}
 
 export interface UpdatesState {
     error: ClientError | null;

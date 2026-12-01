@@ -348,8 +348,12 @@ describe("retention", () => {
     await sql(`UPDATE ${S}.card_events SET at = now() - interval '181 days'`, []);
     expect(await unread(b, alice)).toBe(0);
 
-    await sync(b); // no tracker: housekeeping still runs
-    expect(await eventCount()).toBe(0);
+    // No tracker: housekeeping still runs. On a real pool the lazy sync started by unread() may
+    // still hold the lock, so the forced run can report "running": retry until one prunes.
+    await vi.waitFor(async () => {
+      await sync(b);
+      expect(await eventCount()).toBe(0);
+    });
   });
 });
 

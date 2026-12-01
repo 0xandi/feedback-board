@@ -1,4 +1,4 @@
-import type { Messages } from "../messages.js";
+import type { FullMessages } from "../messages.js";
 
 const stages = {
   received: "Reçue",
@@ -41,6 +41,81 @@ const fr = {
     network: "Impossible de joindre le serveur. Vérifiez votre connexion et réessayez.",
     server: "Une erreur s'est produite. Réessayez.",
   },
-} satisfies Messages;
+  ui: {
+    title: "Avis",
+    intro: "",
+    tabs: {
+      feature: "Demandes de fonctionnalités",
+      bug: "Signalements de bugs",
+      changelog: "Nouveautés",
+      updated: ({ n }, intl) => intl.plural(n, { one: "# mise à jour", other: "# mises à jour" }),
+    },
+    loading: "Chargement",
+    retry: "Réessayer",
+    column: { empty: "Rien pour l'instant", count: ({ n }, intl) => intl.plural(n, { one: "# carte", other: "# cartes" }) },
+    closed: ({ n }, intl) => `Fermées (${intl.number(n)})`,
+    new: { feature: "Demander une fonctionnalité", bug: "Signaler un bug" },
+    form: {
+      title: "Titre",
+      titlePlaceholder: { feature: "Que devrait faire l'application ?", bug: "Qu'est-ce qui n'a pas marché ?" },
+      body: "Détails (facultatif)",
+      bodyPlaceholder: {
+        feature: "En quoi cela vous aiderait-il ?",
+        bug: "Qu'avez-vous fait, qu'attendiez-vous et que s'est-il passé ?",
+      },
+      context: "L'équipe reçoit aussi des détails techniques (page, navigateur, taille d'écran). Seule l'équipe les voit.",
+      share: "Partager sur le tableau public",
+      submit: "Envoyer",
+      save: "Enregistrer",
+      cancel: "Annuler",
+    },
+    hints: {
+      heading: "Déjà sur le tableau ? Votez au lieu de l'ajouter à nouveau.",
+      found: ({ n }, intl) => intl.plural(n, { one: "# carte similaire", other: "# cartes similaires" }),
+    },
+    vote: {
+      feature: "Je le veux",
+      bug: "Ça me concerne aussi",
+      count: ({ n }, intl) => intl.plural(n, { one: "# vote", other: "# votes" }),
+    },
+    card: {
+      mine: "La vôtre",
+      private: "Seuls vous et l'équipe pouvez la voir",
+      unpublished: "Non publiée",
+      hidden: "Masquée",
+      duplicate: ({ title }) => (title ? `Doublon de ${title}` : "Doublon"),
+      updated: ({ stage }) => `Passée à ${stage}`,
+      by: ({ name }) => `par ${name}`,
+      details: "Détails",
+      edit: "Modifier",
+      delete: "Supprimer",
+      deleteConfirm: "Supprimer cette carte ? C'est définitif.",
+      deleteKeep: "Garder",
+    },
+    updates: {
+      banner: ({ n }, intl) =>
+        intl.plural(n, { one: "# carte que vous suivez a changé", other: "# cartes que vous suivez ont changé" }),
+      markAll: "Tout marquer comme vu",
+    },
+    operator: {
+      heading: "Actions de l'équipe",
+      hide: "Masquer",
+      unhide: "Réafficher",
+      publish: "Publier",
+      unpublish: "Dépublier",
+      stage: "Étape",
+      duplicate: "Doublon de",
+      duplicateFilter: "Chercher une carte",
+      duplicateNone: "Pas un doublon",
+      context: "Contexte (équipe uniquement)",
+    },
+    changelog: {
+      empty: "Rien pour l'instant",
+      readMore: "Lire la suite",
+      sections: { features: "Nouveau", improvements: "Amélioré", fixes: "Corrigé" },
+    },
+    status: { created: "Carte ajoutée", saved: "Modifications enregistrées", deleted: "Carte supprimée" },
+  },
+} satisfies FullMessages;
 
-export default fr as Messages;
+export default fr as FullMessages;
