@@ -20,11 +20,11 @@ type Call = (ctx: { user: BoardUser; id: string; url: URL; body: Body }) => Prom
 interface Route {
   /** Trailing segments; ":id" is a card id. */
   path: string[];
-  methods: Partial<Record<Method, { call: Call; status?: number }>>;
+  methods: Partial<Record<Method, { call: Call; status?: number; cache?: string }>>;
 }
 
 /** The route table, exported for the release pipeline's contract snapshot. */
-export function routes(api: BoardApi): Route[] {
+export function routes(api: BoardApi, options: { changelog?: boolean } = {}): Route[] {
   return [
     {
       path: ["cards"],
@@ -62,6 +62,18 @@ export function routes(api: BoardApi): Route[] {
         },
       },
     },
+    {
+      path: ["changelog"],
+      methods: {
+        GET: {
+          call: () => {
+            if (!options.changelog) throw new BoardError("not_found", "This board has no changelog");
+            return api.changelog();
+          },
+          cache: "private, max-age=60",
+        },
+      },
+    },
   ];
 }
 
@@ -79,6 +91,7 @@ export const ROUTE_TABLE: readonly string[] = [
   "GET /similar",
   "GET /updates",
   "POST /updates/seen",
+  "GET /changelog",
   "POST /sync",
 ];
 
@@ -152,7 +165,7 @@ async function readBody(request: Request): Promise<Body> {
 }
 
 export function createHandler({ api, config }: { api: BoardApi; config: ResolvedConfig }) {
-  const table = routes(api);
+  const table = routes(api, { changelog: config.raw.changelog !== undefined });
   const secret = config.raw.syncSecret;
 
   return async function handler(request: Request): Promise<Response> {
@@ -186,7 +199,7 @@ export function createHandler({ api, config }: { api: BoardApi; config: Resolved
       const body = method === "POST" || method === "PATCH" ? await readBody(request) : {};
       const result = await entry.call({ user, id: found.m!.id, url, body });
       if (entry.status === 204) return new Response(null, { status: 204, headers: HEADERS });
-      return json(entry.status ?? 200, result);
+      return json(entry.status ?? 200, result, entry.cache ? { "cache-control": entry.cache } : {});
     } catch (error) {
       if (error instanceof BoardError) return errorResponse(error);
       throw error;

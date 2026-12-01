@@ -1,3 +1,4 @@
+import { createChangelogCache } from "./changelog.js";
 import { configFor, resolveConfig, type SpaceConfig } from "./config.js";
 import { BoardError, notFound } from "./errors.js";
 import { createHandler } from "./handler.js";
@@ -25,6 +26,7 @@ import {
   type CardContext,
   type CardEdit,
   type CardKind,
+  type ChangelogResult,
   type ForgetResult,
   type ImportCard,
   type ListResult,
@@ -62,6 +64,8 @@ export interface BoardApi {
   /** Server only: inserts unpublished cards with their author follow, skipping limits. */
   importCards(rows: ImportCard[]): Promise<{ ids: string[] }>;
   sync(options?: { force?: boolean }): Promise<SyncResult>;
+  /** The changelog, newest first. Takes no user: call it after your own session check. */
+  changelog(): Promise<ChangelogResult>;
   /** Brings the schema to the latest version. Safe to call on every start. */
   migrate(): Promise<{ from: number; to: number }>;
 }
@@ -170,6 +174,10 @@ export function createBoard(input: BoardConfig): Board {
   const syncer = createSync(config, storage);
   const notify = createNotifier(config, sql, s);
   const tracked = raw.tracker !== undefined;
+  const changelog = createChangelogCache({
+    ...(raw.changelog ? { source: raw.changelog } : {}),
+    ...(raw.tracker ? { tracker: raw.tracker } : {}),
+  });
   let ready = false;
 
   async function ensureReady() {
@@ -275,7 +283,7 @@ export function createBoard(input: BoardConfig): Board {
           operator,
           tracker: tracked,
           kinds: sc.kinds,
-          tabs: sc.tabs,
+          tabs: raw.changelog ? sc.tabs : sc.tabs.filter((t) => t !== "changelog"),
           visibility: sc.visibility,
           showAuthors: sc.showAuthors,
           titleMax: limits.titleMax,
@@ -560,6 +568,10 @@ export function createBoard(input: BoardConfig): Board {
       await ensureReady();
       if (options !== undefined && !isObject(options)) invalid("Send { force? }");
       return syncer.sync({ force: options?.force === true });
+    },
+
+    changelog() {
+      return changelog();
     },
 
     async migrate() {

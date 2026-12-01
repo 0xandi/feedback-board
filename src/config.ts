@@ -128,6 +128,18 @@ function validateTracker(tracker: unknown, source: unknown) {
   }
 }
 
+function validateChangelog(source: unknown, tracker: unknown) {
+  if (
+    !isObject(source) ||
+    typeof source.read !== "function" ||
+    typeof source.ttl !== "number" ||
+    Number.isNaN(source.ttl) ||
+    source.ttl < 0
+  ) {
+    fail("`changelog` must be a changelog source like fromJson(data), fromRss(url) or fromTracker() (with `read` and a numeric `ttl`)");
+  }
+}
+
 /** Validates the config once and fills in defaults. Throws `Error("feedback-board: ...")`. */
 export function resolveConfig(input: BoardConfig): ResolvedConfig {
   if (!isObject(input)) fail("createBoard needs a config object");
@@ -153,9 +165,7 @@ export function resolveConfig(input: BoardConfig): ResolvedConfig {
     fail("`source` must be a string of 1 to 100 characters");
   }
   if (config.tracker !== undefined) validateTracker(config.tracker, config.source);
-  if (config.changelog !== undefined && typeof config.changelog !== "object" && typeof config.changelog !== "function") {
-    fail("`changelog` must be a changelog source");
-  }
+  if (config.changelog !== undefined) validateChangelog(config.changelog, config.tracker);
 
   const limitsInput = config.limits ?? {};
   if (!isObject(limitsInput)) fail("`limits` must be an object");
