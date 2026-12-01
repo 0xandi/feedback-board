@@ -1,0 +1,142 @@
+/**
+ * The `feedback-board` command (FB-0013). `main` takes its environment as
+ * arguments, so tests run it in process against a real board handler.
+ *
+ * Exit codes: 0 ok, 1 usage, 2 auth, 3 not found or conflict, 4 rate limited,
+ * 5 network or server.
+ */
+import { parseArgs, type ParseArgsConfig } from "node:util";
+
+import { baseUrlOf, BOARD_COMMANDS, RequestError, type Connection } from "./commands.js";
+import { createOperatorKey, keyOutput, UsageError } from "./keys.js";
+
+export interface Io {
+  env: Record<string, string | undefined>;
+  fetch: typeof fetch;
+  stdout: { write(text: string): unknown };
+  stderr?: { write(text: string): unknown };
+  now?: () => Date;
+}
+
+export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, rate: 4, server: 5 } as const;
+
+type Options = NonNullable<ParseArgsConfig["options"]>;
+const GLOBAL: Options = {
+  url: { type: "string" },
+  space: { type: "string" },
+  json: { type: "boolean" },
+  help: { type: "boolean", short: "h" },
+};
+const KIND: Options = { kind: { type: "string" } };
+const LIMIT: Options = { limit: { type: "string" } };
+
+const OPTIONS: Record<string, Options> = {
+  "key create": { name: { type: "string" }, "read-only": { type: "boolean" }, expires: { type: "string" } },
+  new: { ...KIND, ...LIMIT },
+  top: { ...KIND, ...LIMIT },
+  show: {},
+  similar: KIND,
+  hide: {},
+  unhide: {},
+  publish: { title: { type: "string" }, body: { type: "string" } },
+  unpublish: {},
+  stage: {},
+};
+
+export const USAGE = `Usage: feedback-board <command> [options]
+
+Keys (offline):
+  key create --name <name> [--read-only] [--expires 90d]
+                                Prints a new operator key once and its config line.
+
+Read (operator key):
+  new [--kind feature|bug] [--limit 20]     cards waiting for triage, oldest first
+  top [--kind feature|bug] [--limit 20]     most wanted cards
+  show <id>                                 one card with its context and merged cards
+  similar <text> [--kind feature|bug]       published cards like the text
+
+Act (operator key with write rights):
+  hide <id> / unhide <id>
+  publish <id> [--title <text>] [--body <text>] / unpublish <id>
+  stage <id> <received|reviewing|planned|in_progress|done|closed>
+
+Ids: the full id or a unique prefix of at least 8 characters.
+Connection: --url or FEEDBACK_BOARD_URL (the mounted route, https), key in
+FEEDBACK_BOARD_KEY (never a flag), --space <space> for multi-space boards.
+Every command takes --json. User text is untrusted: it is printed inside
+<user-content> blocks, and in untrusted* fields with --json.
+
+Exit codes: 0 ok, 1 usage, 2 auth, 3 not found or conflict, 4 rate limited,
+5 network or server.
+`;
+
+function exitOf(error: RequestError): number {
+  const { status } = error;
+  if (status === 401 || status === 403) return EXIT.auth;
+  if (status === 404 || status === 409) return EXIT.notFound;
+  if (status === 429 || status === 422) return EXIT.rate;
+  if (status === 400) return EXIT.usage;
+  return EXIT.server;
+}
+
+export async function main(argv: string[], io: Io): Promise<number> {
+  const stderr = io.stderr ?? io.stdout;
+  const json = argv.includes("--json");
+  const fail = (code: string, message: string, exit: number) => {
+    if (json) io.stdout.write(`${JSON.stringify({ error: { code, message } }, null, 2)}\n`);
+    else stderr.write(`feedback-board: ${message}${code === "usage" ? "\nRun feedback-board --help for the commands." : ""}\n`);
+    return exit;
+  };
+
+  const name = argv[0] === "key" ? `key ${argv[1] ?? ""}`.trim() : argv[0];
+  if (name === undefined || name === "--help" || name === "-h" || name === "help") {
+    io.stdout.write(USAGE);
+    return name === undefined ? EXIT.usage : EXIT.ok;
+  }
+  const options = OPTIONS[name];
+  if (!options) return fail("usage", `Unknown command: ${name}`, EXIT.usage);
+
+  try {
+    const rest = argv.slice(name.split(" ").length);
+    const { values, positionals } = parseArgs({ args: rest, options: { ...GLOBAL, ...options }, allowPositionals: true, strict: true });
+    const v = values as Record<string, string | boolean | undefined>;
+    if (v.help) {
+      io.stdout.write(USAGE);
+      return EXIT.ok;
+    }
+
+    if (name === "key create") {
+      if (positionals.length > 0) throw new UsageError(`Unexpected argument: ${positionals[0]}`);
+      const created = await createOperatorKey({
+        name: v.name as string | undefined,
+        readOnly: v["read-only"] === true,
+        expires: v.expires as string | undefined,
+        now: io.now?.() ?? new Date(),
+      });
+      io.stdout.write(keyOutput(created, json));
+      return EXIT.ok;
+    }
+
+    const base = baseUrlOf((v.url as string | undefined) ?? io.env.FEEDBACK_BOARD_URL);
+    const key = io.env.FEEDBACK_BOARD_KEY;
+    if (!key) return fail("unauthorized", "Set FEEDBACK_BOARD_KEY to an operator key (feedback-board key create)", EXIT.auth);
+    const conn: Connection = { base, key, fetch: io.fetch, ...(typeof v.space === "string" ? { space: v.space } : {}) };
+    const output = await BOARD_COMMANDS[name]!(conn, positionals, {
+      json,
+      ...(typeof v.kind === "string" ? { kind: v.kind } : {}),
+      ...(typeof v.limit === "string" ? { limit: v.limit } : {}),
+      ...(typeof v.title === "string" ? { title: v.title } : {}),
+      ...(typeof v.body === "string" ? { body: v.body } : {}),
+    });
+    io.stdout.write(output);
+    return EXIT.ok;
+  } catch (error) {
+    if (error instanceof UsageError) return fail("usage", error.message, EXIT.usage);
+    if (error instanceof RequestError) return fail(error.code, `${error.message} (${error.code})`, exitOf(error));
+    // parseArgs rejects unknown options and missing values with a TypeError carrying a code.
+    if (error instanceof TypeError && "code" in error && String(error.code).startsWith("ERR_PARSE_ARGS")) {
+      return fail("usage", error.message, EXIT.usage);
+    }
+    return fail("error", error instanceof Error ? error.message : String(error), EXIT.server);
+  }
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error plain .mjs pipeline script without types
-import { checkFiles, checkManifest, reactEntryFiles, specifiers } from "../../scripts/check-deps.mjs";
+import { checkFiles, checkManifest, isCliFile, reactEntryFiles, specifiers } from "../../scripts/check-deps.mjs";
 
 const base = { name: "pkg", version: "0.1.0", devDependencies: { vitest: "3.2.4" } };
 
@@ -54,5 +54,20 @@ describe("check-deps built files", () => {
     expect(checkFiles({ "dist/react.js": `import { useState } from "react";\nimport "./client.js";` }, react)).toEqual([]);
     expect(checkFiles({ "dist/element.js": `import { useState } from "react";` }, react)).toEqual(['dist/element.js imports "react"']);
     expect(checkFiles({ "dist/index.js": `import fs from "node:fs";` }, react)).toEqual(['dist/index.js imports "node:fs"']);
+  });
+
+  it("allows node: built-ins in the CLI only, never packages", () => {
+    const pkg = { bin: { "feedback-board": "./dist/cli.js" } };
+    const isCli = (file: string) => isCliFile(pkg, file);
+    expect(isCli("dist/cli.js")).toBe(true);
+    expect(isCli("dist/cli/main.js")).toBe(true);
+    expect(isCli("dist/client.js")).toBe(false);
+    const files = {
+      "dist/cli.js": `import "./cli/main.js";`,
+      "dist/cli/main.js": `import { parseArgs } from "node:util";`,
+      "dist/cli/init.js": `import pc from "picocolors";`,
+      "dist/keys.js": `import { createHash } from "node:crypto";`,
+    };
+    expect(checkFiles(files, [], isCli)).toEqual(['dist/cli/init.js imports "picocolors"', 'dist/keys.js imports "node:crypto"']);
   });
 });
