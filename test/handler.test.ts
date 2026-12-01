@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+
+import { alice, bob, board, op, published, request } from "./helpers.js";
+
+describe("handler", () => {
+  it("serves every route with the api's JSON and no-store", async () => {
+    const b = await board();
+    const created = await request(b, "POST", "/cards", { user: alice, body: { kind: "feature", title: "Route card" } });
+    expect(created.status).toBe(201);
+    expect(created.headers.get("cache-control")).toBe("no-store");
+    expect(created.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    const { card } = await created.json();
+
+    const edited = await request(b, "PATCH", `/cards/${card.id}`, { user: alice, body: { title: "Route card 2" } });
+    expect((await edited.json()).card.title).toBe("Route card 2");
+
+    for (const [path, body] of [
+      ["publish", { on: true }],
+      ["stage", { stage: "planned" }],
+      ["hide", { on: false }],
+    ] as const) {
+      const res = await request(b, "POST", `/cards/${card.id}/${path}`, { user: op, body });
+      expect(res.status).toBe(200);
+    }
+    const voted = await request(b, "POST", `/cards/${card.id}/vote`, { user: bob, body: { on: true } });
+    const viaApi = await b.api.list(bob, { kind: "feature" });
+    expect((await voted.json()).card).toEqual(viaApi.cards[0]);
+    const listed = await request(b, "GET", "/cards?kind=feature", { user: bob });
+    expect(await listed.json()).toEqual(viaApi);
+
+    const other = await published(b, alice, "Other card");
+    const dup = await request(b, "POST", `/cards/${other.id}/duplicate`, { user: op, body: { of: card.id } });
+    expect((await dup.json()).card).toMatchObject({ duplicateOf: card.id, stage: "planned" });
+
+    const { card: fresh } = await b.api.create(alice, { kind: "bug", title: "Delete me" });
+    const deleted = await request(b, "DELETE", `/cards/${fresh.id}`, { user: alice });
+    expect(deleted.status).toBe(204);
+    expect(deleted.headers.get("cache-control")).toBe("no-store");
+    expect(await deleted.text()).toBe("");
+  });
+
+  it("returns 401 without a user before any other check", async () => {
+    const b = await board();
+    for (const [method, path] of [["GET", "/cards?kind=feature"], ["GET", "/nope"], ["POST", "/cards"]] as const) {
+      const res = await request(b, method, path, { body: method === "POST" ? "not json" : undefined });
+      expect(res.status).toBe(401);
+      expect(await res.json()).toMatchObject({ error: { code: "unauthorized" } });
+    }
+  });
+
+  it("returns 404 for unknown paths and malformed ids, 405 with Allow for wrong methods", async () => {
+    const b = await board();
+    expect((await request(b, "GET", "/nope", { user: alice })).status).toBe(404);
+    expect((await request(b, "PATCH", "/cards/not-a-uuid", { user: alice, body: {} })).status).toBe(404);
+    const wrong = await request(b, "PUT", "/cards", { user: alice });
+    expect(wrong.status).toBe(405);
+    expect(wrong.headers.get("allow")).toBe("GET, POST");
+  });
+
+  it("returns 400 for bad bodies and a bad kind", async () => {
+    const b = await board();
+    const post = (body: string, headers: Record<string, string> = {}) =>
+      request(b, "POST", "/cards", { user: alice, body, headers: { "content-type": "application/json", ...headers } });
+    expect((await post("{nope")).status).toBe(400);
+    expect((await post("[1]")).status).toBe(400);
+    expect((await post(JSON.stringify({ kind: "feature", title: "x".repeat(70_000) }))).status).toBe(400);
+    expect((await post(JSON.stringify({ kind: "feature", title: "Form post" }), { "content-type": "text/plain" })).status).toBe(400);
+    const badKind = await request(b, "GET", "/cards?kind=idea", { user: alice });
+    expect(badKind.status).toBe(400);
+    expect(await badKind.json()).toMatchObject({ error: { code: "invalid", detail: { field: "kind" } } });
+  });
+
+  it("maps every BoardError code to its status", async () => {
+    const b = await board({ limits: { cardsPerDay: 1, votesPerMinute: 1 } });
+    const card = await published(b, bob, "Other's card");
+    const { card: own } = await b.api.create(alice, { kind: "feature", title: "Own card" });
+    await b.api.publish(op, own.id);
+
+    expect((await request(b, "POST", `/cards/${own.id}/hide`, { user: alice, body: {} })).status).toBe(403);
+    expect((await request(b, "PATCH", `/cards/${own.id}`, { user: alice, body: { title: "Too late" } })).status).toBe(409);
+    expect((await request(b, "POST", "/cards", { user: alice, body: { kind: "feature", title: "Second" } })).status).toBe(422);
+    await request(b, "POST", `/cards/${card.id}/vote`, { user: alice, body: { on: true } });
+    const rate = await request(b, "POST", `/cards/${card.id}/vote`, { user: alice, body: { on: false } });
+    expect(rate.status).toBe(429);
+    expect(Number(rate.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(await rate.json()).toMatchObject({ error: { code: "rate", message: expect.any(String), detail: { limit: "votesPerMinute" } } });
+  });
+
+  it("lets non-board errors reach the host", async () => {
+    const b = await board({ getUser: () => { throw new Error("auth down"); } });
+    await expect(request(b, "GET", "/cards?kind=feature")).rejects.toThrow("auth down");
+  });
+
+  it("guards /sync with the secret", async () => {
+    const closed = await board();
+    expect((await request(closed, "POST", "/sync")).status).toBe(404);
+    const secret = "s".repeat(20);
+    const b = await board({ syncSecret: secret });
+    expect((await request(b, "GET", "/sync")).status).toBe(405);
+    expect((await request(b, "POST", "/sync", { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+    const ok = await request(b, "POST", "/sync", { headers: { authorization: `Bearer ${secret}` } });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ ran: false, reason: "no_tracker" });
+  });
+});
