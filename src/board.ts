@@ -443,9 +443,12 @@ export function createBoard(input: BoardConfig): Board {
     async forgetUser(userId) {
       await ensureReady();
       if (typeof userId !== "string" || userId.length === 0) invalid("Send a user id", { field: "user" });
-      const { withdrawRefs, ...result } = await raw.transaction((q) => storage.forgetUser(q, userId));
-      const withdraw = raw.tracker?.withdraw?.bind(raw.tracker);
-      if (withdraw) for (const ref of withdrawRefs) fire("withdraw", undefined, () => withdraw(ref));
+      const { withdrawRefs, ...result } = await raw.transaction(async (q) => {
+        const forgotten = await storage.forgetUser(q, userId);
+        await syncer.queueWithdrawals(q, forgotten.withdrawRefs);
+        return forgotten;
+      });
+      if (raw.tracker?.withdraw) for (const ref of withdrawRefs) fire("withdraw", undefined, () => syncer.withdrawNow(ref));
       return result;
     },
 
@@ -487,7 +490,11 @@ export function createBoard(input: BoardConfig): Board {
       return { ids };
     },
 
-    sync: (options) => syncer.sync(options),
+    async sync(options) {
+      await ensureReady();
+      if (options !== undefined && !isObject(options)) invalid("Send { force? }");
+      return syncer.sync({ force: options?.force === true });
+    },
 
     async migrate() {
       const result = await migrateTo(raw.transaction, s);
