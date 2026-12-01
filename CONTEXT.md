@@ -41,7 +41,8 @@ A card saying something does not work.
 _Avoid_: Issue, defect
 
 **Author**:
-The user who created a card.
+The user who created a card, or the team for a card an operator wrote. Team cards are published when created and their text stays editable by operators.
+_Avoid_: Topic, header card (a card written by the team is just a card)
 
 **Context**:
 Facts about where a card was created (page, app version, browser), captured automatically, visible to the team only.
@@ -66,17 +67,9 @@ Per kind, which published cards other users see: all published (public), only pu
 A card an operator removed from the board (spam, abuse). Overrides everything else.
 _Avoid_: Deleted, banned
 
-**Duplicate**:
-A card the team linked to another card or tracker record that asks for the same thing. It shows the stage of the one it defers to.
-_Avoid_: Copy
-
-**Topic**:
-A card the team writes in its own words to group user cards that ask for the same thing. Topics are what other users see and vote on; the user cards merged into a topic stay private to their authors.
-_Avoid_: Header card, epic, theme, idea
-
 **Merged**:
-A user card the team placed under a topic. Its author sees "merged into" the topic and follows it; its votes count toward the topic.
-_Avoid_: Duplicate (a tracker-side link), grouped, child
+A card the team placed under another card that asks for the same thing (also a duplicate link that comes from the tracker). It shows "merged into" the other card and its stage; its author and voters follow that card, and they count toward its votes once each.
+_Avoid_: Duplicate, topic, grouped, child
 
 ### Votes and weight
 
