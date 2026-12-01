@@ -10,5 +10,5 @@ The Exponential adapter files each card through a public Exponential form with a
 ## Consequences
 
 - Exponential limits a form to 5 submissions per minute per IP, so a sync pushes at most 4 cards and runs at most once a minute (see ADR-0006).
-- The weight endpoint and `InsightWeight` are built in exponential-im/exponential as part of board v1, not after it.
+- Built in exponential-im/exponential as part of board v1 (one PR): `InsightWeight` and its upsert endpoint, the card kind passed through on submit, `canonicalRef` and `selfPublished` on the status read, the published title and body on the status read (published insights only, so text the team rewrote reaches the board), and withdraw by ref (author delete and `forgetUser`, FB-0011).
 - Card text is marked as user input when sent, because trackers may run AI agents over it.

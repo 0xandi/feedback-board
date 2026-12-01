@@ -17,4 +17,5 @@ The server is one object, `createBoard(config)`, with `handler(Request) -> Respo
 
 - One package with optional subpath entry points; the core stays dependency-free.
 - A public entry point in v1 must be something nuro uses. Copy-in UI, an `init` CLI and Vue/Svelte bindings come later.
+- Exception (2026-12-01): the web component ships in v1 although nuro builds on the hooks, because it is the drop-in path for every other host.
 - The web component, hooks and later copy-in components behave identically because they share the store.
