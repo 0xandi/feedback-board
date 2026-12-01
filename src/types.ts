@@ -226,6 +226,20 @@ export class TrackerBusyError extends Error {
   }
 }
 
+/**
+ * Thrown by a tracker when it clearly did not file the card: it answered with
+ * a refusal (a 4xx such as bad input), or the request never reached it. Sync
+ * retries such a card with backoff. Any other error from `submit()` is an
+ * unknown outcome (the card may exist in the tracker): sync stops that card
+ * and reports it, and the host calls `api.refile(cardId)` after checking.
+ */
+export class TrackerRejectedError extends Error {
+  constructor(message = "tracker rejected the card") {
+    super(message);
+    this.name = "TrackerRejectedError";
+  }
+}
+
 export interface SyncResult {
   ran: boolean;
   reason?: "no_tracker" | "running" | "recent";
