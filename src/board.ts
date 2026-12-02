@@ -193,7 +193,8 @@ function contextOf(value: unknown): CardContext | null {
   const context: CardContext = {};
   for (const [key, v] of entries) {
     if (!CONTEXT_KEY.test(key) || typeof v !== "string") bad();
-    context[key] = (v as string).trim().slice(0, 500);
+    // Lone surrogate halves (an emoji cut at 500) would make Postgres refuse the JSON.
+    context[key] = (v as string).trim().slice(0, 500).replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, (p) => (p.length > 1 ? p : ""));
   }
   if (new TextEncoder().encode(JSON.stringify(context)).length > 4096) bad();
   return context;

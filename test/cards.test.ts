@@ -95,6 +95,14 @@ describe("visibility", () => {
     expect(JSON.stringify([asBob, asAlice, asOp])).not.toContain("alice");
   });
 
+  it("stores a context value whose 500-character cut splits an emoji, without the lone half", async () => {
+    const b = await board();
+    const long = "x".repeat(499) + "\u{1F600}";
+    await b.api.create(alice, { kind: "bug", title: "Emoji at the edge", context: { note: long, ok: "\u{1F600}" } });
+    const [card] = (await b.api.list(op, { kind: "bug" })).cards;
+    expect(card!.context).toEqual({ note: "x".repeat(499), ok: "\u{1F600}" });
+  });
+
   it("drops other users' done and closed cards after 90 days, not the author's", async () => {
     const b = await board();
     const card = await published(b, alice, "Old shipped thing");
