@@ -29,7 +29,7 @@ const ui: UiMessages = {
       feature: "What would it help you do?",
       bug: "What did you do, what did you expect, and what happened?",
     },
-    context: "The team also gets technical details (page, browser, screen size). Only the team sees them.",
+    context: "The team also gets technical details, such as the page you are on. Only the team sees them.",
     share: "Share on the public board",
     submit: "Send",
     save: "Save",
@@ -76,6 +76,19 @@ const ui: UiMessages = {
     mergeFilter: "Find a card",
     mergeNone: "Not merged",
     context: "Context (team only)",
+  },
+  context: {
+    title: "Technical details",
+    remove: ({ label }) => `Remove ${label}`,
+    empty: "No technical details attached.",
+    labels: {
+      page: "Page",
+      appVersion: "App version",
+      browser: "Browser",
+      viewport: "Screen size",
+      language: "Language",
+      error: ({ n }) => `Recent error ${n}`,
+    },
   },
   changelog: {
     empty: "Nothing here yet",

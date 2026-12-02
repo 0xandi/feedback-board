@@ -38,6 +38,7 @@ export interface BoardClient {
         mergeTargets(cardId: string, text: string): Promise<Result<Card[]>>;
         createTeamCard(input: TeamCardInput): Promise<Result<Card>>;
     };
+    previewContext(kind: CardKind, context?: CardContext): Promise<CardContext>;
     reload(kind: CardKind): Promise<void>;
     remove(cardId: string): Promise<Result<void>>;
     setHintText(kind: CardKind, text: string): void;
@@ -48,14 +49,19 @@ export interface BoardClient {
 }
 
 export interface BoardClientOptions {
+    appVersion?: string;
     baseUrl: string;
-    context?: CardContext | (() => CardContext) | false;
+    captureErrors?: boolean;
+    context?: CardContext | (() => CardContext | Promise<CardContext>) | false;
     fetch?: typeof fetch;
     hintDebounceMs?: number;
     hintMinLength?: number;
     initial?: BoardInitialData;
     locale?: string;
     messages?: DeepPartial<Messages>;
+    onError?: (error: unknown, where: {
+        where: "context";
+    }) => void;
 }
 
 export interface BoardInitialData {

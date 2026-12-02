@@ -1,11 +1,11 @@
 /**
  * The client store against the real handler on PGlite: what a browser sees.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createBoardClient } from "../src/client.js";
-import { fromJson } from "../src/index.js";
-import { alice, bob, board, carol, op, published, type make } from "./helpers.js";
+import { formatCardForTracker, fromJson, type OutgoingCard, type Tracker } from "../src/index.js";
+import { alice, bob, board, carol, op, published, S, sql, type make } from "./helpers.js";
 
 type TestBoard = ReturnType<typeof make>;
 
@@ -161,5 +161,53 @@ describe("client store against board.handler", () => {
     await Promise.all([client.load("feature"), client.load("bug")]);
     expect(requests).toEqual([]);
     expect(client.getSnapshot().lists.feature.cards).toEqual(feature.cards);
+  });
+});
+
+describe("bug context against board.handler", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("files a bug report with page, app version, browser, viewport and language in the tracker trailer", async () => {
+    const submitted: OutgoingCard[] = [];
+    const tracker: Tracker = {
+      submit: async (card) => (submitted.push(card), { ref: "r1" }),
+      statuses: async () => new Map(),
+      withdraw: async () => {},
+      weightCapability: "none",
+    };
+    const b = await board({ tracker, source: "nuro" });
+    // After the board is up: PGlite treats a global window as a browser.
+    vi.stubGlobal("location", { pathname: "/editor", search: "?token=secret", hash: "#private" });
+    vi.stubGlobal("window", { innerWidth: 1280, innerHeight: 720 });
+    vi.stubGlobal("navigator", { userAgent: "Firefox/140", language: "de-AT" });
+    const { client } = clientFor(b, alice, { appVersion: "2.4.1" });
+    const r = await client.create({ kind: "bug", title: "Crash on save" });
+    expect(r.ok).toBe(true);
+    const feature = await client.create({ kind: "feature", title: "Dark mode" });
+    expect(feature.ok).toBe(true);
+
+    vi.unstubAllGlobals();
+    const cards = [...(await b.api.list(op, { kind: "bug" })).cards, ...(await b.api.list(op, { kind: "feature" })).cards];
+    expect(cards.find((c) => c.title === "Crash on save")!.context).toEqual({
+      page: "/editor", appVersion: "2.4.1", browser: "Firefox/140", viewport: "1280x720", language: "de-AT",
+    });
+    // Feature requests carry the page and the app version only.
+    expect(cards.find((c) => c.title === "Dark mode")!.context).toEqual({ page: "/editor", appVersion: "2.4.1" });
+    expect(JSON.stringify(cards)).not.toMatch(/secret|private/);
+
+    await sql(`UPDATE ${S}.cards SET created_at = now() - interval '6 minutes'`, []);
+    // A lazy sync started by the reads above may hold the lock: try until both are filed.
+    await vi.waitFor(async () => {
+      await b.api.sync({ force: true });
+      expect(submitted).toHaveLength(2);
+    });
+    const bug = submitted.find((c) => c.kind === "bug")!;
+    const { body } = formatCardForTracker(bug, { maxLength: 5000 });
+    // One trailer line per key (jsonb keeps its own key order).
+    for (const line of ["page: /editor", "appVersion: 2.4.1", "browser: Firefox/140", "viewport: 1280x720", "language: de-AT"]) {
+      expect(body.split("\n")).toContain(line);
+    }
   });
 });

@@ -117,6 +117,19 @@ export interface UiMessages {
     mergeNone: Msg;
     context: Msg;
   };
+  /**
+   * "Technical details" on the bug form: the context a new bug report carries,
+   * one removable line per key (Bug context PRD).
+   */
+  context: {
+    title: Msg;
+    /** The button that removes one line; `label` names it. */
+    remove: Msg<{ label: string }>;
+    /** All lines removed, or nothing attached. */
+    empty: Msg;
+    /** Names of the automatic keys; other keys show as they are. `error` is `error1`..`error3`. */
+    labels: { page: Msg; appVersion: Msg; browser: Msg; viewport: Msg; language: Msg; error: Msg<{ n: number }> };
+  };
   changelog: { empty: Msg; readMore: Msg; sections: { features: Msg; improvements: Msg; fixes: Msg } };
   status: { created: Msg; saved: Msg; deleted: Msg };
 }

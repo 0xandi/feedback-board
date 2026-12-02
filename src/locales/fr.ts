@@ -63,7 +63,7 @@ const fr = {
         feature: "En quoi cela vous aiderait-il ?",
         bug: "Qu'avez-vous fait, qu'attendiez-vous et que s'est-il passé ?",
       },
-      context: "L'équipe reçoit aussi des détails techniques (page, navigateur, taille d'écran). Seule l'équipe les voit.",
+      context: "L'équipe reçoit aussi des détails techniques, comme la page où vous êtes. Seule l'équipe les voit.",
       share: "Partager sur le tableau public",
       submit: "Envoyer",
       save: "Enregistrer",
@@ -111,6 +111,19 @@ const fr = {
       mergeFilter: "Chercher une carte",
       mergeNone: "Non fusionnée",
       context: "Contexte (équipe uniquement)",
+    },
+    context: {
+      title: "Détails techniques",
+      remove: ({ label }) => `Retirer ${label}`,
+      empty: "Aucun détail technique joint.",
+      labels: {
+        page: "Page",
+        appVersion: "Version de l'application",
+        browser: "Navigateur",
+        viewport: "Taille d'écran",
+        language: "Langue",
+        error: ({ n }) => `Erreur récente ${n}`,
+      },
     },
     changelog: {
       empty: "Rien pour l'instant",

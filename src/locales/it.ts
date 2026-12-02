@@ -63,7 +63,7 @@ const it = {
         feature: "In cosa ti aiuterebbe?",
         bug: "Cosa hai fatto, cosa ti aspettavi e cosa è successo?",
       },
-      context: "Il team riceve anche dettagli tecnici (pagina, browser, dimensioni dello schermo). Solo il team li vede.",
+      context: "Il team riceve anche dettagli tecnici, come la pagina in cui ti trovi. Solo il team li vede.",
       share: "Condividi sulla bacheca pubblica",
       submit: "Invia",
       save: "Salva",
@@ -111,6 +111,19 @@ const it = {
       mergeFilter: "Cerca una scheda",
       mergeNone: "Non unita",
       context: "Contesto (solo il team)",
+    },
+    context: {
+      title: "Dettagli tecnici",
+      remove: ({ label }) => `Rimuovi ${label}`,
+      empty: "Nessun dettaglio tecnico allegato.",
+      labels: {
+        page: "Pagina",
+        appVersion: "Versione dell'app",
+        browser: "Browser",
+        viewport: "Dimensioni dello schermo",
+        language: "Lingua",
+        error: ({ n }) => `Errore recente ${n}`,
+      },
     },
     changelog: {
       empty: "Ancora niente",
