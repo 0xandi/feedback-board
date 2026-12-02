@@ -67,6 +67,41 @@ describe("forgetUser", () => {
     await assertVoteInvariant();
   });
 
+  it.skipIf(!usingPostgres)("waits for a first-ever vote that has not committed yet (real Postgres)", async () => {
+    let hold: Promise<void> | null = null;
+    let release = () => {};
+    let held = () => {};
+    const voteHeld = new Promise<void>((resolve) => (held = resolve));
+    // Keeps the next transaction open after its work is done, until released.
+    const holding: Transaction = (fn) =>
+      transaction(async (q) => {
+        const result = await fn(q);
+        if (hold) {
+          const gate = hold;
+          hold = null;
+          held();
+          await gate;
+        }
+        return result;
+      });
+    const b = await board({ transaction: holding });
+    const card = await published(b, bob, "Bob's card");
+    hold = new Promise<void>((resolve) => (release = resolve));
+    const voting = b.api.vote({ id: "newbie" }, card.id, true);
+    await voteHeld;
+    let forgotten = false;
+    const forgetting = b.api.forgetUser("newbie").then((r) => ((forgotten = true), r));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const waited = !forgotten;
+    release();
+    await voting;
+    expect(waited).toBe(true);
+    expect(await forgetting).toMatchObject({ votes: 1, follows: 1 });
+    expect(await sql(`SELECT count(*)::int AS n FROM ${S}.votes WHERE user_id = 'newbie'`, [])).toEqual([{ n: 0 }]);
+    expect(await sql(`SELECT count(*)::int AS n FROM ${S}.rate_limits WHERE user_id = 'newbie'`, [])).toEqual([{ n: 0 }]);
+    await assertVoteInvariant();
+  });
+
   it("withdraws deleted cards that were filed with the tracker", async () => {
     const withdraw = vi.fn(async () => {});
     const waitUntil = vi.fn();

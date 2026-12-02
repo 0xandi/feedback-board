@@ -377,18 +377,33 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     return events;
   }
 
+  /**
+   * Serialises one user's writes with forgetUser until the transaction ends.
+   * Taken before any card lock. A hash collision only makes two users wait.
+   */
+  async function lockUser(q: Sql, userId: string) {
+    await q(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext($1), 2)`, [`${s}:${userId}`]);
+  }
+
   return {
     sql,
     transaction,
     schema: s,
 
-    /** Operators see every card of their space: the 90-day rule is for other users. */
+    /**
+     * Operators see every card of their space: the 90-day rule is for other
+     * users. Their list puts the cards the rule keeps first, so old done or
+     * closed cards with votes never push new ones past the limit.
+     */
     list(v: Viewer, kind: CardKind): Promise<CardRow[]> {
+      const oldLast = v.operator
+        ? `(c.stage NOT IN ('done','closed') OR c.stage_changed_at >= now() - interval '${RECENT_DAYS} days') DESC, `
+        : "";
       return select(
         sql,
         v,
         (p) => `c.kind = ${p.add(kind)}${v.operator ? "" : ` AND ${recentSql(p, v)}`}`,
-        `ORDER BY c.vote_count DESC, c.created_at DESC LIMIT ${LIST_LIMIT}`,
+        `ORDER BY ${oldLast}c.vote_count DESC, c.created_at DESC LIMIT ${LIST_LIMIT}`,
       );
     },
 
@@ -496,6 +511,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
      * cap, which rolls the increment back.
      */
     async countAction(q: Sql, userId: string, action: "create" | "vote" | "operator" | "similar", window: "1 day" | "1 minute") {
+      await lockUser(q, userId);
       const [row] = await q(
         `INSERT INTO ${s}.rate_limits AS r (user_id, action, window_start, count)
          VALUES ($1, $2, now(), 1)
@@ -665,8 +681,9 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
      * refs of deleted filed cards.
      */
     async forgetUser(q: Sql, userId: string): Promise<ForgetResult & { withdrawRefs: string[] }> {
-      // vote locks the user's rate-limit row, then the card: the same order here, or the two deadlock.
-      await q(`SELECT action FROM ${s}.rate_limits WHERE user_id = $1 ORDER BY action FOR UPDATE`, [userId]);
+      // Every write by the user counts an action, which takes this lock before any card: the same
+      // order here, so forgetUser neither deadlocks with a vote nor misses one (a first vote included).
+      await lockUser(q, userId);
       // The cards whose votes, author or count change, locked in id order like any other change.
       const touched = await q(
         `SELECT card_id AS id FROM ${s}.votes WHERE user_id = $1 UNION SELECT id FROM ${s}.cards WHERE author_id = $1`,
