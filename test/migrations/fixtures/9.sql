@@ -16,4 +16,6 @@ UPDATE <schema>.cards SET sync_attempts = 1, sync_error = 'exponential: Field to
 INSERT INTO <schema>.rate_limits (user_id, action, window_start, count) VALUES ('alice', 'similar', now() - interval '1 day', 3);
 UPDATE <schema>.cards SET imported = true WHERE id = '00000000-0000-4000-8000-000000000002';
 UPDATE <schema>.cards SET by_team = false WHERE id = '00000000-0000-4000-8000-000000000001';
-UPDATE <schema>.cards SET operator_published = NULL, operator_text = false WHERE id = '00000000-0000-4000-8000-000000000001';
+-- An operator decision and an operator rewrite on the feature, an unpublish decision on the bug.
+UPDATE <schema>.cards SET operator_published = true, operator_text = true WHERE id = '00000000-0000-4000-8000-000000000001';
+UPDATE <schema>.cards SET operator_published = false WHERE id = '00000000-0000-4000-8000-000000000002';

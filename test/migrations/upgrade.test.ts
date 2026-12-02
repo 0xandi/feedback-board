@@ -7,13 +7,21 @@
  * a fixture, a newer one may run without.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SCHEMA_VERSION } from "../../src/index.js";
 import { MIGRATIONS, migrateTo } from "../../src/migrations.js";
 // @ts-expect-error plain JS helper shared with the contract snapshot
 import { introspect } from "../../scripts/introspect.mjs";
+import type { Tracker, TrackerStatus } from "../../src/index.js";
 import { alice, bob, make, S, sql, transaction } from "../helpers.js";
+
+/** A tracker that files nothing new and reads back the given states. */
+const stubTracker = (states: Record<string, TrackerStatus> = {}): Tracker => ({
+  weightCapability: "none",
+  submit: async () => ({ ref: "EXP-new" }),
+  statuses: async (refs) => new Map(refs.filter((r) => r in states).map((r) => [r, states[r]!])),
+});
 
 const fixture = (version: number) => new URL(`./fixtures/${version}.sql`, import.meta.url);
 const lock = JSON.parse(readFileSync("migrations.lock.json", "utf8")) as { releases: Record<string, string> };
@@ -106,8 +114,24 @@ describe("upgrade", () => {
       { id: "00000000-0000-4000-8000-000000000001", operator_published: null, operator_text: false },
       { id: "00000000-0000-4000-8000-000000000002", operator_published: null, operator_text: false },
     ]);
-    const seen = (await make().api.list(bob, { kind: "feature" })).cards;
+    // Read through a board with a tracker: the tracker's publication (published_at) still holds.
+    const seen = (await make({ tracker: stubTracker() }).api.list(bob, { kind: "feature" })).cards;
     expect(seen).toEqual([expect.objectContaining({ id: "00000000-0000-4000-8000-000000000001", published: true })]);
+  });
+
+  it("from version 9 keeps the operator decision and rewrite: a tracker that unpublishes and renames does not win", async () => {
+    await migrateTo(transaction, S, 9);
+    await seed(9);
+    await sql(`UPDATE ${S}.cards SET tracker_ref = 'EXP-9' WHERE id = '00000000-0000-4000-8000-000000000001'`, []);
+    await make().api.migrate();
+    expect(await sql(`SELECT id, operator_published, operator_text FROM ${S}.cards ORDER BY id`, [])).toEqual([
+      { id: "00000000-0000-4000-8000-000000000001", operator_published: true, operator_text: true },
+      { id: "00000000-0000-4000-8000-000000000002", operator_published: false, operator_text: false },
+    ]);
+    const b = make({ tracker: stubTracker({ "EXP-9": { stage: "in_progress", published: false, title: "Tracker title" } }) });
+    await vi.waitFor(async () => expect((await b.api.sync({ force: true })).ran).toBe(true));
+    const seen = (await b.api.list(bob, { kind: "feature" })).cards;
+    expect(seen).toEqual([expect.objectContaining({ id: "00000000-0000-4000-8000-000000000001", title: "Dark mode", stage: "in_progress", published: true })]);
   });
 
   it("from version 6 marks cards imported without filing as imported", async () => {
