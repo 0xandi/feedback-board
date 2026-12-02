@@ -175,6 +175,10 @@ Second   para.</summary></entry>
       <link checked foo=bar rel = 'alternate' HREF="https://x.test/a?b=1&amp;c=2" /></entry></feed>`;
     const [a] = await read(atom);
     expect(a).toMatchObject({ id: "a", url: "https://x.test/a?b=1&c=2" });
+    for (const link of [`<link x= href="https://x.test/a"/>`, `<link x=y href="https://x.test/a"/>`, `<link x=href="https://x.test/a"/>`]) {
+      const [e] = await read(`<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>a</id><title>T</title><published>2026-01-02T00:00:00Z</published>${link}</entry></feed>`);
+      expect(e, link).toMatchObject({ url: "https://x.test/a" });
+    }
     const [guid] = await read(rss(`<item><guid isPermaLink="false">https://x.test/g</guid><title>Entry</title><pubDate>2026-10-02</pubDate></item>`));
     expect(guid).not.toHaveProperty("url");
   });

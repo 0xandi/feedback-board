@@ -151,7 +151,8 @@ const isSpace = (c: string | undefined) => c === " " || c === "\t" || c === "\n"
 /**
  * `name="value"` and `name='value'` pairs of a tag's text, in one pass (a
  * regex with backtracking took minutes on a hostile 1 MB tag). Bare
- * attributes and unquoted values are skipped; a later duplicate wins.
+ * attributes and unquoted values are skipped (the scan resumes at an unquoted
+ * value, like the old regex did); a later duplicate wins.
  */
 function parseAttrs(s: string): Record<string, string> {
   const attrs: Record<string, string> = {};
@@ -184,7 +185,8 @@ function parseAttrs(s: string): Record<string, string> {
       attrs[name.toLowerCase()] = decodeXml(s.slice(j + 1, close));
       i = close + 1;
     } else {
-      while (j < s.length && !isSpace(s[j])) j++; // an unquoted value: ignored
+      // An unquoted value is ignored. The scan resumes at it, not after it, so
+      // in `x= href="a"` the token after the spaces still reads as an attribute.
       i = j;
     }
   }
