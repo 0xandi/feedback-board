@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // `feedback-board init` in a fresh Next.js App Router app (test/init-app), once
 // per Postgres client: pg, postgres.js and Prisma 7. For each it runs init from
-// the packed tarball, follows the printed steps (getUser filled in, the page
-// added, Prisma: prisma migrate deploy), type-checks the project with tsc, and
-// runs `next build` with no database reachable, which proves nothing migrates
-// at build time. With TEST_DATABASE_URL it then serves the app against a fresh
-// database per client and uses the board over HTTP: instrumentation.ts (pg,
-// postgres.js) or the Prisma migration created the tables, and
-// `feedback-board migrate` runs through the generated config.
+// the packed tarball, follows the printed steps (getUser filled in like the
+// recipes, importing through the "@/" alias inside getUser; the page added;
+// Prisma: prisma migrate deploy), type-checks the project with tsc, and
+// runs `next build` with no database reachable and checks its log for a
+// migrate() attempt, which proves nothing migrates at build time. With
+// TEST_DATABASE_URL it then serves the app against a fresh database per client
+// and uses the board over HTTP: instrumentation.ts (pg, postgres.js) or the
+// Prisma migration created the tables, and `feedback-board migrate` runs
+// through the generated config.
 //
 // Usage: node scripts/init-apps.mjs <tarball.tgz> [pg|postgres|prisma ...]
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -33,6 +35,15 @@ const env = { ...process.env, NEXT_TELEMETRY_DISABLED: "1", CHECKPOINT_DISABLE: 
 const run = (cmd, args, extra = {}) => {
   console.log(`$ ${cmd} ${args.join(" ")}`);
   return execFileSync(cmd, args, { cwd: dir, env: { ...env, ...extra }, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
+};
+/** Like run, but also returns stderr, so the caller can check what the command logged. */
+const runLogged = (cmd, args, extra = {}) => {
+  console.log(`$ ${cmd} ${args.join(" ")}`);
+  const r = spawnSync(cmd, args, { cwd: dir, env: { ...env, ...extra }, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  process.stdout.write(r.stdout ?? "");
+  process.stderr.write(r.stderr ?? "");
+  if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} exited ${r.status ?? r.signal}`);
+  return `${r.stdout}\n${r.stderr}`;
 };
 const bin = (name) => join(dir, "node_modules", ".bin", name);
 const cli = join(dir, "node_modules", "feedback-board", "dist", "cli.js");
@@ -117,19 +128,23 @@ try {
     for (const f of result.files) check(existsSync(join(dir, f.path)), `${f.path} exists`);
     check(existsSync(join(dir, "instrumentation.ts")) === (variant !== "prisma"), "instrumentation.ts only for pg and postgres.js");
 
-    // The printed steps: fill in getUser, add the page.
+    // The printed steps: fill in getUser as the recipes do (the auth module
+    // imported inside getUser through the "@/" alias), add the page.
     const configPath = join(dir, "lib", "feedback-board.ts");
     const config = readFileSync(configPath, "utf8");
     const stub = /return null; \/\/ TODO\(feedback-board\)[^\n]*/;
     check(stub.test(config), "the config has the getUser stub");
-    writeFileSync(configPath, config.replace(stub, 'const id = request.headers.get("x-test-user");\n    return id ? { id } : null;'));
+    check(/await import\("@\/auth"\)/.test(config), "the Auth.js recipe imports inside getUser");
+    writeFileSync(join(dir, "lib", "test-auth.ts"), 'export const testUser = (request: Request) => request.headers.get("x-test-user");\n');
+    writeFileSync(configPath, config.replace(stub, 'const { testUser } = await import("@/lib/test-auth");\n    const id = testUser(request);\n    return id ? { id } : null;'));
     mkdirSync(join(dir, result.page.path, ".."), { recursive: true });
     writeFileSync(join(dir, result.page.path), result.page.content);
 
     run(bin("tsc"), ["--noEmit", "-p", "tsconfig.json"]);
     check(true, "tsc --noEmit");
-    run(bin("next"), ["build"], { DATABASE_URL: NO_DB });
-    check(true, "next build with no database reachable");
+    // instrumentation.ts logs a failed migrate() instead of throwing, so the build log is checked too.
+    const build = runLogged(bin("next"), ["build"], { DATABASE_URL: NO_DB });
+    check(!build.includes("feedback-board: migrate() failed"), "next build with no database reachable, no migrate() attempt in its log");
 
     if (!dbUrl) {
       console.log("skip  serving the app: TEST_DATABASE_URL is not set");
@@ -147,8 +162,9 @@ try {
     }
     await serve(url, useBoard);
     if (variant !== "prisma") {
-      const out = run(process.execPath, [cli, "migrate"], { DATABASE_URL: url });
+      const out = runLogged(process.execPath, [cli, "migrate"], { DATABASE_URL: url });
       check(out.includes("nothing to do"), `feedback-board migrate after the server start: ${out.trim()}`);
+      check(!out.includes("MODULE_TYPELESS_PACKAGE_JSON"), "feedback-board migrate logs no module type warning");
     }
   }
   console.log(`\nok    init apps: ${variants.join(", ")}`);
