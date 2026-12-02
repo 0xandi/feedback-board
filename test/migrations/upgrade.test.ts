@@ -93,4 +93,15 @@ describe("upgrade", () => {
       { id: "00000000-0000-4000-8000-000000000002", sync_attempts: 5, sync_error: "outcome unknown" },
     ]);
   });
+
+  it("from version 6 marks cards imported without filing as imported", async () => {
+    await migrateTo(transaction, S, 6);
+    await seed(6);
+    await sql(`UPDATE ${S}.cards SET next_file_at = 'infinity' WHERE id = '00000000-0000-4000-8000-000000000002'`, []);
+    await make().api.migrate();
+    expect(await sql(`SELECT id, imported FROM ${S}.cards ORDER BY id`, [])).toEqual([
+      { id: "00000000-0000-4000-8000-000000000001", imported: false },
+      { id: "00000000-0000-4000-8000-000000000002", imported: true },
+    ]);
+  });
 });

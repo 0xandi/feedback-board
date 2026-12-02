@@ -12,7 +12,7 @@ import { OUTCOME_UNKNOWN } from "../src/sync.js";
 import { exponential } from "../src/trackers/exponential.js";
 import { githubIssues } from "../src/trackers/github.js";
 import { FakeGitHub } from "./github-fake.js";
-import { alice, board, bob, carol, op, request, sql, S } from "./helpers.js";
+import { alice, board, bob, carol, op, request, sql, S, transaction } from "./helpers.js";
 
 /** A tracker in memory: `states` drives what statuses() answers; every call is recorded. */
 class FakeTracker implements Tracker {
@@ -867,5 +867,25 @@ describe("imported cards", () => {
     expect(await sync(b)).toMatchObject({ filed: 4 });
     expect(await sync(b)).toMatchObject({ filed: 2 });
     expect(tracker.submitted.map((c) => c.key).sort()).toEqual([...ids].sort());
+  });
+
+  it("stay out of the unfiled index until refiled", async () => {
+    const { b } = await setup();
+    const { ids } = await b.api.importCards(old(3));
+    await b.api.refile(ids[0]!);
+    const [index] = await sql(`SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'cards_unfiled_idx'`, [S]);
+    expect(index?.indexdef).toContain("'infinity'");
+    // The file-phase candidate filter can use the index (seq scan off so the planner shows it).
+    const plan = await transaction(async (q) => {
+      await q(`SET LOCAL enable_seqscan = off`, []);
+      return q(
+        `EXPLAIN SELECT id FROM ${S}.cards
+         WHERE tracker_ref IS NULL AND (next_file_at IS NULL OR next_file_at <= now())
+           AND next_file_at IS DISTINCT FROM 'infinity'
+         ORDER BY created_at, id LIMIT 4`,
+        [],
+      );
+    });
+    expect(JSON.stringify(plan)).toContain("cards_unfiled_idx");
   });
 });

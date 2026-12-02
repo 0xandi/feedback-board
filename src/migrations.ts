@@ -164,6 +164,21 @@ export const MIGRATIONS: readonly Migration[] = [
       `ALTER TABLE ${s}.rate_limits ADD CONSTRAINT rate_limits_action_check CHECK (action IN ('create','vote','operator','similar'))`,
     ],
   },
+  {
+    version: 7,
+    name: "imported cards",
+    // imported: the card came from api.importCards; it never counts toward
+    // openCardsPerUser, also after it is filed. Cards sync must not file
+    // (next_file_at 'infinity') leave the unfiled index, so a large import
+    // does not slow down every file-phase scan.
+    up: (s) => [
+      `ALTER TABLE ${s}.cards ADD COLUMN imported boolean NOT NULL DEFAULT false`,
+      `UPDATE ${s}.cards SET imported = true WHERE next_file_at = 'infinity'`,
+      `DROP INDEX ${s}.cards_unfiled_idx`,
+      `CREATE INDEX cards_unfiled_idx ON ${s}.cards (created_at)
+         WHERE tracker_ref IS NULL AND next_file_at IS DISTINCT FROM 'infinity'`,
+    ],
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

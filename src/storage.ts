@@ -142,6 +142,8 @@ export interface NewCardRow {
   createdAt?: string | null;
   /** false: sync never files the card (`next_file_at = 'infinity'`) until `refile`. Default true. */
   file?: boolean;
+  /** From `importCards`: never counts toward `openCardsPerUser`. Default false. */
+  imported?: boolean;
 }
 
 export function createStorage(options: { sql: Sql; transaction: Transaction; schema: string }) {
@@ -252,12 +254,11 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       await q(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext($1), 1)`, [s]);
     },
 
-    /** Imported cards that are not filed (`next_file_at = 'infinity'`) do not count. */
+    /** Imported cards do not count, filed or not. */
     async openCardsOf(q: Sql, userId: string): Promise<number> {
       const [row] = await q(
         `SELECT count(*)::int AS n FROM ${s}.cards
-         WHERE author_id = $1 AND stage NOT IN ('done','closed') AND hidden_at IS NULL
-           AND next_file_at IS DISTINCT FROM 'infinity'`,
+         WHERE author_id = $1 AND stage NOT IN ('done','closed') AND hidden_at IS NULL AND NOT imported`,
         [userId],
       );
       return num(row?.n);
@@ -293,14 +294,15 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     async insertCard(q: Sql, c: NewCardRow): Promise<string> {
       const [row] = await q(
         `INSERT INTO ${s}.cards (space, author_id, kind, title, body, search_text, locale, context, fill_ms,
-           shareable, created_at, updated_at, stage_changed_at, next_file_at)
+           shareable, created_at, updated_at, stage_changed_at, next_file_at, imported)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $11::boolean,
            coalesce($10::timestamptz, now()), coalesce($10::timestamptz, now()), coalesce($10::timestamptz, now()),
-           CASE WHEN $12::boolean THEN NULL ELSE 'infinity'::timestamptz END)
+           CASE WHEN $12::boolean THEN NULL ELSE 'infinity'::timestamptz END, $13::boolean)
          RETURNING id`,
         [
           c.space, c.authorId, c.kind, c.title, c.body, c.searchText, c.locale,
           c.context === null ? null : JSON.stringify(c.context), c.fillMs, c.createdAt ?? null, c.shareable, c.file !== false,
+          c.imported === true,
         ],
       );
       const id = String(row!.id);

@@ -13,6 +13,7 @@ column cards.filing_since timestamp with time zone
 column cards.fill_ms integer
 column cards.hidden_at timestamp with time zone
 column cards.id uuid not null default gen_random_uuid()
+column cards.imported boolean not null default false
 column cards.kind text not null
 column cards.locale text
 column cards.next_file_at timestamp with time zone
@@ -84,7 +85,7 @@ index cards.cards_list_idx CREATE INDEX cards_list_idx ON <schema>.cards USING b
 index cards.cards_pkey CREATE UNIQUE INDEX cards_pkey ON <schema>.cards USING btree (id)
 index cards.cards_ref_idx CREATE INDEX cards_ref_idx ON <schema>.cards USING btree (tracker_ref) WHERE (tracker_ref IS NOT NULL)
 index cards.cards_space_day_idx CREATE INDEX cards_space_day_idx ON <schema>.cards USING btree (space, created_at)
-index cards.cards_unfiled_idx CREATE INDEX cards_unfiled_idx ON <schema>.cards USING btree (created_at) WHERE (tracker_ref IS NULL)
+index cards.cards_unfiled_idx CREATE INDEX cards_unfiled_idx ON <schema>.cards USING btree (created_at) WHERE ((tracker_ref IS NULL) AND (next_file_at IS DISTINCT FROM 'infinity'::timestamp with time zone))
 index follows.follows_card_idx CREATE INDEX follows_card_idx ON <schema>.follows USING btree (card_id)
 index follows.follows_pkey CREATE UNIQUE INDEX follows_pkey ON <schema>.follows USING btree (user_id, card_id)
 index migrations.migrations_pkey CREATE UNIQUE INDEX migrations_pkey ON <schema>.migrations USING btree (version)
