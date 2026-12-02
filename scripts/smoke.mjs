@@ -5,10 +5,10 @@
 // The package name and subpaths come from the tarball, never from this file.
 // Usage: node scripts/smoke.mjs <tarball.tgz>
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 // Entries that do not import in Node yet (none: /element uses a guarded base
 // class). Typechecking still runs for these entries, and an entry here that
@@ -26,7 +26,9 @@ if (!tarball) {
   process.exit(2);
 }
 
-const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+// The compiler's bin from its package.json; TypeScript 7 no longer exports "./bin/tsc".
+const tsPkg = createRequire(import.meta.url).resolve("typescript/package.json");
+const tsc = join(dirname(tsPkg), JSON.parse(readFileSync(tsPkg, "utf8")).bin.tsc);
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
 
 const pkg = JSON.parse(run("tar", ["-xzOf", tarball, "package/package.json"]));
