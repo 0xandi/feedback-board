@@ -9,9 +9,10 @@ import { card, deferredFetch } from "./client-fakes.js";
 
 async function fresh() {
   vi.resetModules();
-  const capture = await import("../src/errors-capture.js");
+  const { captureErrors } = await import("../src/errors-capture.js");
+  const { recentErrors } = await import("../src/card-context.js");
   const { createBoardClient } = await import("../src/client.js");
-  return { ...capture, createBoardClient };
+  return { captureErrors, recentErrors, createBoardClient };
 }
 
 const fire = (message: string, filename = "https://app.test/assets/app.js?v=3#x", lineno = 12) =>

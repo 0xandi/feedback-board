@@ -1,3 +1,5 @@
+import { vi } from "vitest";
+
 import type { Card, ListInfo } from "../src/types.js";
 
 export interface FakeCall {
@@ -49,7 +51,9 @@ export function deferredFetch() {
     if (!call) throw new Error("no pending call");
     return call;
   };
-  return { fn, calls, next };
+  /** Like `next`, but waits for the call: `create` sends after building the card's context. */
+  const sent = () => vi.waitFor(next);
+  return { fn, calls, next, sent };
 }
 
 /** Lets resolved promises run (fetch answers, then `.json()`). */

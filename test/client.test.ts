@@ -290,31 +290,31 @@ describe("client store: errors", () => {
     [422, "limit", { limit: "openCardsPerUser" }, "You have many open cards. Please wait until some are resolved."],
     [429, "rate", { limit: "votesPerMinute", retryAfter: 1 }, "You are voting very fast. Please wait 1 second."],
   ] as const)("maps %i %s to a typed error with an English message", async (status, code, detail, message) => {
-    const { client, next } = setup();
+    const { client, sent } = setup();
     const p = client.create({ kind: "feature", title: "Hello" });
-    next().reply(status, { error: { code, message: "server text", ...(detail ? { detail } : {}) } });
+    (await sent()).reply(status, { error: { code, message: "server text", ...(detail ? { detail } : {}) } });
     const r = await p;
     expect(r).toEqual({ ok: false, error: { code, message, ...(detail ? { detail } : {}) } });
   });
 
   it("maps a rejected fetch to network and a non-JSON or unknown answer to server", async () => {
-    const { client, next } = setup();
+    const { client, sent } = setup();
     let p = client.create({ kind: "feature", title: "Hello" });
-    next().fail();
+    (await sent()).fail();
     expect(await p).toMatchObject({ ok: false, error: { code: "network" } });
     p = client.create({ kind: "feature", title: "Hello" });
-    next().reply(502, "Bad gateway");
+    (await sent()).reply(502, "Bad gateway");
     expect(await p).toMatchObject({ ok: false, error: { code: "server" } });
     p = client.create({ kind: "feature", title: "Hello" });
-    next().reply(200, "not json");
+    (await sent()).reply(200, "not json");
     expect(await p).toMatchObject({ ok: false, error: { code: "server" } });
     expect(client.getSnapshot().lists.feature.creating).toBe(false);
   });
 
   it("localises errors with a locale module, partial overrides and setLocale", async () => {
-    const { client, next } = setup({ locale: "pt", messages: pt });
+    const { client, sent } = setup({ locale: "pt", messages: pt });
     const p = client.create({ kind: "feature", title: "Olá" });
-    next().reply(422, { error: { code: "limit", detail: { limit: "cardsPerDay" } } });
+    (await sent()).reply(422, { error: { code: "limit", detail: { limit: "cardsPerDay" } } });
     const r = await p;
     expect(!r.ok && r.error.message).toBe("Adicionou muitos cartões hoje. Tente novamente amanhã.");
     expect(client.stageName("feature", "done")).toBe("Lançado");
@@ -338,11 +338,11 @@ describe("client store: errors", () => {
 
 describe("client store: create, edit, remove, operator", () => {
   it("creates with locale, context and fill time, inserts the card and reloads its list", async () => {
-    const { client, next, calls } = await loaded([], { locale: "pt-PT", context: () => ({ url: "/settings" }) });
+    const { client, sent, calls } = await loaded([], { locale: "pt-PT", context: () => ({ url: "/settings" }) });
     client.setHintText("feature", "ab");
     const p = client.create({ kind: "feature", title: "New idea", body: "Details", context: { plan: "pro" } });
     expect(client.getSnapshot().lists.feature.creating).toBe(true);
-    const call = next();
+    const call = await sent();
     expect(call.method).toBe("POST");
     expect(call.url).toBe("/api/feedback/cards");
     expect(call.headers["content-type"]).toBe("application/json");
@@ -357,7 +357,7 @@ describe("client store: create, edit, remove, operator", () => {
     // no fill time without typing since the last create; context: false sends none
     const off = setup({ context: false });
     const q = off.client.create({ kind: "bug", title: "Broken" });
-    expect(off.next().body).toEqual({ kind: "bug", title: "Broken", locale: "en" });
+    expect((await off.sent()).body).toEqual({ kind: "bug", title: "Broken", locale: "en" });
     off.calls[0]!.reply(201, { card: card({ kind: "bug" }) });
     await q;
   });
@@ -417,7 +417,7 @@ describe("client store: create, edit, remove, operator", () => {
     const notShared = card({ title: "Dark icons", shareable: false });
     const hidden = card({ title: "Dark spam", shareable: true, hidden: true });
     const byTeam = card({ title: "Dark everything", author: "team" });
-    const { client, next, calls } = await loaded([a, b, c], { context: { page: "/x" } });
+    const { client, next, sent, calls } = await loaded([a, b, c], { context: { page: "/x" } });
 
     const t = client.operator.mergeTargets(a.id, "dark");
     expect(next()).toMatchObject({ method: "GET", url: "/api/feedback/similar?kind=feature&q=dark" });
@@ -427,7 +427,7 @@ describe("client store: create, edit, remove, operator", () => {
 
     const team = client.operator.createTeamCard({ kind: "feature", title: "Offline mode" });
     expect(client.getSnapshot().lists.feature.creating).toBe(true);
-    const post = next();
+    const post = await sent();
     // No context and no fill time: the team writes the card, no user filled a form.
     expect(post).toMatchObject({ method: "POST", url: "/api/feedback/cards", body: { kind: "feature", title: "Offline mode", locale: "en", asTeam: true } });
     expect(Object.keys(post.body).sort()).toEqual(["asTeam", "kind", "locale", "title"]);
@@ -615,5 +615,59 @@ describe("client store: bug context", () => {
 
   it("sends no automatic context outside a browser", async () => {
     expect(await sent({}, { kind: "bug", title: "Broken" })).toBeUndefined();
+  });
+
+  it("awaits an async host hook; skips one that throws or takes over 500 ms and still creates the card", async () => {
+    browser();
+    expect(await sent({ context: async () => ({ sentryEvent: "abc123" }) }, { kind: "bug", title: "Broken" })).toMatchObject({
+      sentryEvent: "abc123", page: "/editor",
+    });
+    const throwing = await sent({ context: () => { throw new Error("no Sentry"); } }, { kind: "bug", title: "Broken" });
+    expect(throwing).toMatchObject({ page: "/editor" });
+    expect(await sent({ context: async () => Promise.reject(new Error("x")) }, { kind: "bug", title: "Broken" })).toMatchObject({ page: "/editor" });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const s = setup({ context: () => new Promise((r) => setTimeout(() => r({ late: "yes" }), 2000)) });
+    const p = s.client.create({ kind: "bug", title: "Broken" });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(s.calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(s.calls).toHaveLength(1));
+    expect(s.calls[0]!.body.context).toEqual({ page: "/editor", browser: "Safari/18", viewport: "1024x768", language: "fr-CH" });
+    s.calls[0]!.reply(201, { card: card({ kind: "bug" }) });
+    expect(await p).toMatchObject({ ok: true });
+  });
+
+  it("leaves out keys the user removed, empty values and keys the server would refuse", async () => {
+    browser();
+    const hostHook = () => ({ replay: "", "bad key": "x", sentryEvent: "e1", n: 5 as unknown as string });
+    expect(
+      await sent({ context: hostHook, appVersion: "1" }, { kind: "bug", title: "Broken", omitContext: ["browser", "sentryEvent"] }),
+    ).toEqual({ page: "/editor", appVersion: "1", viewport: "1024x768", language: "fr-CH", n: "5" });
+  });
+
+  it("fits the context into the server's limits, dropping automatic keys before host keys", async () => {
+    browser();
+    const many = Object.fromEntries(Array.from({ length: 18 }, (_, i) => [`k${i}`, "v"]));
+    const ctx = await sent({ context: () => many, appVersion: "1" }, { kind: "bug", title: "Broken" });
+    expect(Object.keys(ctx)).toHaveLength(20);
+    expect(ctx).toMatchObject({ page: "/editor", appVersion: "1", ...many });
+
+    const long = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`h${i}`, "é".repeat(600)]));
+    const fitted = await sent({ context: () => long }, { kind: "bug", title: "Broken" });
+    for (const v of Object.values(fitted)) expect(v.length).toBeLessThanOrEqual(500);
+    expect(new TextEncoder().encode(JSON.stringify(fitted)).length).toBeLessThanOrEqual(4096);
+    // Every automatic key went first; the host keeps the first ones it gave.
+    expect(Object.keys(fitted)).toEqual(["h0", "h1", "h2", "h3"]);
+  });
+
+  it("previews the context a card would carry, with the card's own values", async () => {
+    browser();
+    const { client, calls } = setup({ context: async () => ({ plan: "pro" }) });
+    expect(await client.previewContext("bug", { plan: "team" })).toEqual({
+      page: "/editor", browser: "Safari/18", viewport: "1024x768", language: "fr-CH", plan: "team",
+    });
+    expect(await client.previewContext("feature")).toEqual({ page: "/editor", plan: "pro" });
+    expect(calls).toHaveLength(0);
   });
 });

@@ -30,15 +30,27 @@ describe("bundle", () => {
     expect(gzip).toBeLessThanOrEqual(BUDGETS["dist/client.js"]);
     expect(BUDGETS["dist/client.js"]).toBe(5 * 1024);
     const own = (inputs as string[]).map((f) => f.replace(/^src\//, "").replace(/\.ts$/, ""));
-    expect(own.sort()).toEqual(["client", "locales/en-base", "messages"]);
+    expect(own.sort()).toEqual(["client", "errors-capture", "locales/en-base", "messages"]);
     for (const m of SERVER_MODULES) expect(own.some((f) => f.startsWith(m))).toBe(false);
+  });
+
+  it("loads the card context builder as one lazy chunk under 1 KB", async () => {
+    const { lazy } = await measure("src/client.ts");
+    expect(lazy).toHaveLength(1);
+    expect(lazy[0].inputs).toEqual(["src/card-context.ts"]);
+    const { gzip } = await measure("src/card-context.ts");
+    expect(gzip).toBeLessThanOrEqual(BUDGETS["dist/card-context.js"]);
+    expect(BUDGETS["dist/card-context.js"]).toBe(1024);
+    const client = built("client.js");
+    expect(client).toContain('import("./card-context.js")');
+    expect(client).not.toMatch(/^import[^(]*card-context/m);
   });
 
   it("bundles /react without server modules (react itself stays external)", async () => {
     const { build } = await import("esbuild");
     const result = await build({ entryPoints: ["src/react.ts"], bundle: true, write: false, metafile: true, external: ["react"], format: "esm", logLevel: "silent" });
     const inputs = Object.keys(result.metafile.inputs).map((f) => f.replace(/^src\//, "").replace(/\.ts$/, ""));
-    expect(inputs.sort()).toEqual(["client", "locales/en-base", "messages", "react", "types"]);
+    expect(inputs.sort()).toEqual(["card-context", "client", "errors-capture", "locales/en-base", "messages", "react", "types"]);
   });
 
   it("bundles /element under 16 KB min+gzip with the store and English, and no server module or operator code", async () => {
@@ -46,13 +58,12 @@ describe("bundle", () => {
     expect(gzip).toBeLessThanOrEqual(BUDGETS["dist/element.js"]);
     expect(BUDGETS["dist/element.js"]).toBe(16 * 1024);
     const own = (inputs as string[]).map((f) => f.replace(/^src\//, "").replace(/\.ts$/, ""));
-    expect(own.sort()).toEqual(["client", "element", "locales/en-base", "locales/en-ui", "messages"]);
+    expect(own.sort()).toEqual(["client", "element", "errors-capture", "locales/en-base", "locales/en-ui", "messages"]);
   });
 
   it("splits the operator tools into one lazy chunk of their own under 2 KB", async () => {
     const { lazy } = await measure("src/element.ts");
-    expect(lazy).toHaveLength(1);
-    expect(lazy[0].inputs).toEqual(["src/element-operator.ts"]);
+    expect(lazy.map((l: { inputs: string[] }) => l.inputs).sort()).toEqual([["src/card-context.ts"], ["src/element-operator.ts"]]);
     const { gzip, inputs } = await measure("src/element-operator.ts");
     expect(inputs).toEqual(["src/element-operator.ts"]);
     expect(gzip).toBeLessThanOrEqual(BUDGETS["dist/element-operator.js"]);
