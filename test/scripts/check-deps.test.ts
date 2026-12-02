@@ -19,6 +19,15 @@ describe("check-deps manifest", () => {
     expect(checkManifest({ ...base, ...extra })).toHaveLength(1);
   });
 
+  it.each(["preinstall", "install", "postinstall", "prepare"])("fails on an install lifecycle script (%s)", (script) => {
+    const problems = checkManifest({ ...base, scripts: { build: "tsc", [script]: "node x.js" } });
+    expect(problems).toEqual([`scripts.${script} must not exist: it would run on every install`]);
+  });
+
+  it("allows scripts that never run on install", () => {
+    expect(checkManifest({ ...base, scripts: { build: "tsc", test: "vitest run", prepublishOnly: "npm test" } })).toEqual([]);
+  });
+
   it("allows react only as an optional peer", () => {
     expect(checkManifest({ ...base, peerDependencies: { react: ">=19" }, peerDependenciesMeta: { react: { optional: true } } })).toEqual([]);
     expect(checkManifest({ ...base, peerDependencies: { react: ">=19" } })).toHaveLength(1);

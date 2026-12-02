@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Zero runtime dependencies (FB-0001, FB-0004).
 // 1. package.json: dependencies, optionalDependencies and bundleDependencies stay
-//    empty; a peer dependency must be on PEER_ALLOWLIST and marked optional.
+//    empty; a peer dependency must be on PEER_ALLOWLIST and marked optional; no
+//    install lifecycle script (INSTALL_SCRIPTS), since it would run on every host.
 // 2. dist: every import/export specifier in built .js files is a relative path,
 //    except `react` in the files of the React entry (exports["./react"]).
 // Usage: node scripts/check-deps.mjs [packageDir]   (default: cwd, needs a build)
@@ -10,6 +11,8 @@ import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const PEER_ALLOWLIST = ["react"];
+/** Scripts npm runs when the published package is installed (prepare: from git). */
+export const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall", "prepare"];
 
 /** Problems in package.json fields, as readable strings. */
 export function checkManifest(pkg) {
@@ -21,6 +24,9 @@ export function checkManifest(pkg) {
   for (const field of ["bundleDependencies", "bundledDependencies"]) {
     const value = pkg[field];
     if (value === true || (Array.isArray(value) && value.length)) problems.push(`${field} must be empty`);
+  }
+  for (const name of INSTALL_SCRIPTS) {
+    if (pkg.scripts?.[name] !== undefined) problems.push(`scripts.${name} must not exist: it would run on every install`);
   }
   const meta = pkg.peerDependenciesMeta ?? {};
   for (const name of Object.keys(pkg.peerDependencies ?? {})) {

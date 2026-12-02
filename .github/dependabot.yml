@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A freshly published version waits a week, so a hijacked release is more
+    # likely to be caught and yanked before it is offered here.
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns: ["*"]
@@ -15,6 +19,8 @@ updates:
     schedule:
       interval: weekly
     versioning-strategy: increase
+    cooldown:
+      default-days: 7
     # Minor and patch updates arrive as one PR that can merge on green CI.
     # Major updates are excluded from the group, so each comes as its own PR
     # and gets planned as migration work.

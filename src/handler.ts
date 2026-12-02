@@ -23,7 +23,7 @@ interface Route {
   methods: Partial<Record<Method, { call: Call; status?: number; cache?: string }>>;
 }
 
-/** The route table, exported for the release pipeline's contract snapshot. */
+/** The route table. `src/contract.ts` derives contract/routes.txt from it, so the snapshot always matches what the handler serves. */
 export function routes(api: BoardApi, options: { changelog?: boolean } = {}): Route[] {
   return [
     {
@@ -76,24 +76,6 @@ export function routes(api: BoardApi, options: { changelog?: boolean } = {}): Ro
     },
   ];
 }
-
-/** Public route list (method and path) for documentation and contract snapshots. */
-export const ROUTE_TABLE: readonly string[] = [
-  "GET /cards",
-  "POST /cards",
-  "PATCH /cards/:id",
-  "DELETE /cards/:id",
-  "POST /cards/:id/vote",
-  "POST /cards/:id/hide",
-  "POST /cards/:id/publish",
-  "POST /cards/:id/stage",
-  "POST /cards/:id/duplicate",
-  "GET /similar",
-  "GET /updates",
-  "POST /updates/seen",
-  "GET /changelog",
-  "POST /sync",
-];
 
 /** `?limit=` as a number: absent is undefined, anything but digits is NaN (rejected by the api). */
 function limitOf(url: URL): number | undefined {

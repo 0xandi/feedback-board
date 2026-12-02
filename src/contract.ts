@@ -3,15 +3,22 @@
  * Never in package.json exports.
  */
 export { migrateTo } from "./migrations.js";
-export { ROUTE_TABLE } from "./handler.js";
 /** English messages: their key paths are a semver'd contract (contract/messages.txt). */
 export { default as messages } from "./locales/en.js";
-import { ROUTE_TABLE } from "./handler.js";
+import type { BoardApi } from "./board.js";
+import { routes as handlerRoutes } from "./handler.js";
 
-export const routes: { method: string; path: string }[] = ROUTE_TABLE.map((line) => {
-  const [method, path] = line.split(" ") as [string, string];
-  return { method, path };
-});
+/**
+ * Every route the handler serves, derived from `routes()` so the snapshot cannot
+ * drift from it, plus `POST /sync`, which the handler answers before routing.
+ * `routes()` only closes over the api, so an empty object is enough here.
+ */
+export const routes: { method: string; path: string }[] = [
+  ...handlerRoutes({} as BoardApi).flatMap((route) =>
+    Object.keys(route.methods).map((method) => ({ method, path: `/${route.path.join("/")}` })),
+  ),
+  { method: "POST", path: "/sync" },
+];
 
 /** `--fb-*` tokens of `<feedback-board>` (semver'd; a test checks the stylesheet uses each). */
 export const themeTokens: string[] = [
