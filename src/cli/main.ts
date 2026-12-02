@@ -47,6 +47,10 @@ const OPTIONS: Record<string, Options> = {
   publish: { title: { type: "string" }, body: { type: "string" } },
   unpublish: {},
   stage: {},
+  "card create": { ...KIND, title: { type: "string" }, body: { type: "string" } },
+  "card edit": { title: { type: "string" }, body: { type: "string" } },
+  merge: { into: { type: "string" } },
+  unmerge: {},
 };
 
 export const USAGE = `Usage: feedback-board <command> [options]
@@ -73,12 +77,19 @@ Act (operator key with write rights):
   hide <id> / unhide <id>
   publish <id> [--title <text>] [--body <text>] / unpublish <id>
   stage <id> <received|reviewing|planned|in_progress|done|closed>
+  card create --kind feature|bug --title <text> [--body <text>]
+                                a team card: published at once, others can vote
+  card edit <id> [--title <text>] [--body <text>]   a team card's text
+  merge <id> --into <id> / unmerge <id>
+                                the card follows a published card (its people
+                                count there once) / stands on its own again
 
 Ids: the full id or a unique prefix of at least 8 characters.
 Connection: --url or FEEDBACK_BOARD_URL (the mounted route, https), key in
 FEEDBACK_BOARD_KEY (never a flag), --space <space> for multi-space boards.
 Every command takes --json. User text is untrusted: it is printed inside
-<user-content> blocks, and in untrusted* fields with --json.
+<user-content> blocks, and in untrusted* fields with --json. Team cards
+(author "team") are the team's own text: printed as is, in title and body.
 
 Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key),
 3 not found, conflict or not allowed (the key is valid but cannot do this,
@@ -112,7 +123,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
   while (at < argv.length && argv[at]!.startsWith("-")) at += ["--url", "--space", "--config"].includes(argv[at]!) ? 2 : 1;
   const leading = argv.slice(0, at);
   const words = argv.slice(at);
-  const name = words[0] === "key" ? `key ${words[1] ?? ""}`.trim() : words[0];
+  const name = words[0] === "key" || words[0] === "card" ? `${words[0]} ${words[1] ?? ""}`.trim() : words[0];
   if (name === undefined || name === "help") {
     const help = name === "help" || leading.includes("--help") || leading.includes("-h");
     io.stdout.write(USAGE);
@@ -164,6 +175,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       ...(typeof v.limit === "string" ? { limit: v.limit } : {}),
       ...(typeof v.title === "string" ? { title: v.title } : {}),
       ...(typeof v.body === "string" ? { body: v.body } : {}),
+      ...(typeof v.into === "string" ? { into: v.into } : {}),
     });
     io.stdout.write(output);
     return EXIT.ok;

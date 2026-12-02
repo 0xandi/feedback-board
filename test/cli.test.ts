@@ -299,6 +299,131 @@ describe("cli actions", () => {
   });
 });
 
+describe("cli team cards and merging", () => {
+  it("card create writes a published team card, printed without the untrusted wrapping", async () => {
+    const { b, run } = await setup();
+    const created = await run(["card", "create", "--kind", "feature", "--title", "Dark mode", "--body", "One theme for all pages", "--json"]);
+    expect(created.code).toBe(0);
+    const card = created.json().cards[0];
+    expect(card).toEqual({
+      id: expect.any(String), kind: "feature", stage: "received", voters: 0, author: "team",
+      title: "Dark mode", body: "One theme for all pages", published: true, shareable: true, hidden: false,
+    });
+    expect(card).not.toHaveProperty("untrustedTitle");
+    expect((await b.api.list(bob, { kind: "feature" })).cards).toEqual([expect.objectContaining({ id: card.id, author: "team", title: "Dark mode" })]);
+
+    const human = await run(["card", "create", "--kind", "bug", "--title", "Charts break in dark mode"]);
+    expect(human.code).toBe(0);
+    expect(human.out).not.toContain("<user-content");
+    expect(human.out).not.toContain(NOTICE);
+    expect(human.out).toContain("by the team");
+    expect(human.out).toContain("Charts break in dark mode");
+    expect((await b.api.list(bob, { kind: "bug" })).cards.map((c) => c.author)).toEqual(["team"]);
+  });
+
+  it("card create and card edit refuse bad input with usage errors", async () => {
+    const { run } = await setup();
+    expect((await run(["card", "create", "--title", "No kind"])).code).toBe(1);
+    expect((await run(["card", "create", "--kind", "idea", "--title", "Bad kind"])).code).toBe(1);
+    expect((await run(["card", "create", "--kind", "feature"])).code).toBe(1);
+    expect((await run(["card", "create", "--kind", "feature", "--title", "x", "extra"])).code).toBe(1);
+    expect((await run(["card", "edit", "--title", "No id"])).code).toBe(1);
+    expect((await run(["card", "edit", "cccccccc-0000-4000-8000-000000000001"])).code).toBe(1);
+    const bare = await run(["card"]);
+    expect(bare.code).toBe(1);
+    expect(bare.err).toMatch(/Unknown command: card/);
+    expect((await run(["card", "delete", "x"])).code).toBe(1);
+  });
+
+  it("card edit changes a team card's text by prefix; user cards are not the team's to edit", async () => {
+    const { b, run } = await setup();
+    const { card } = await b.api.create(op, { kind: "feature", title: "Dark mode", asTeam: true });
+    const edited = await run(["card", "edit", card.id.slice(0, 8), "--title", "Dark theme", "--body", "Also for emails", "--json"]);
+    expect(edited.code).toBe(0);
+    expect(edited.json().cards[0]).toMatchObject({ id: card.id, author: "team", title: "Dark theme", body: "Also for emails" });
+    expect((await b.api.get(op, card.id)).card).toMatchObject({ title: "Dark theme", body: "Also for emails" });
+    const cleared = await run(["card", "edit", card.id, "--body", "", "--json"]);
+    expect(cleared.json().cards[0]).toMatchObject({ title: "Dark theme", body: "" });
+
+    const user = await published(b, alice, "Export to CSV");
+    const refused = await run(["card", "edit", user.id, "--title", "Rewritten"]);
+    expect(refused.code).toBe(3);
+    expect((await b.api.get(op, user.id)).card.title).toBe("Export to CSV");
+  });
+
+  it("merge --into and unmerge by prefix: the merged card follows the receiving card, then stands alone again", async () => {
+    const { b, run } = await setup();
+    const target = await published(b, alice, "Dark mode");
+    const dup = await published(b, bob, "Night theme please");
+    await b.api.vote(carol, dup.id, true);
+
+    const merged = await run(["merge", dup.id.slice(0, 8), "--into", target.id.slice(0, 8), "--json"]);
+    expect(merged.code).toBe(0);
+    expect(merged.json().cards[0]).toMatchObject({ id: dup.id, author: "user", untrustedTitle: "Night theme please", mergedInto: target.id });
+    expect((await b.api.get(op, dup.id)).card.mergedInto).toMatchObject({ id: target.id });
+    expect((await b.api.get(op, target.id)).card.voters).toBe(2);
+
+    const human = await run(["merge", dup.id, "--into", target.id]);
+    expect(human.code).toBe(0);
+    expect(human.out).toContain(`merged into ${target.id}`);
+    expect(human.out).toContain(`<user-content id="${dup.id}">\nNight theme please\n</user-content>`);
+
+    const shown = await run(["show", target.id]);
+    expect(shown.out).toContain(`<user-content id="${dup.id}">\nNight theme please\n</user-content>`);
+
+    const unmerged = await run(["unmerge", dup.id.slice(0, 8), "--json"]);
+    expect(unmerged.code).toBe(0);
+    expect(unmerged.json().cards[0]).not.toHaveProperty("mergedInto");
+    expect((await b.api.get(op, dup.id)).card.mergedInto).toBeNull();
+    expect((await b.api.get(op, target.id)).card.voters).toBe(0);
+  });
+
+  it("merging into a team card: show wraps the user cards merged into it, not the team card", async () => {
+    const { b, run } = await setup();
+    const team = await run(["card", "create", "--kind", "feature", "--title", "Dark mode", "--json"]);
+    const teamId = team.json().cards[0].id as string;
+    const user = await published(b, alice, "Night theme");
+    expect((await run(["merge", user.id, "--into", teamId])).code).toBe(0);
+
+    const json = await run(["show", teamId, "--json"]);
+    expect(json.json().cards[0]).toMatchObject({ id: teamId, author: "team", title: "Dark mode", merged: [{ id: user.id, author: "user", untrustedTitle: "Night theme" }] });
+    const human = await run(["show", teamId]);
+    expect(human.out.startsWith(`${NOTICE}\n\n`)).toBe(true);
+    expect(human.out).not.toContain(`<user-content id="${teamId}">`);
+    expect(human.out).toContain("Dark mode");
+    expect(human.out).toContain(`<user-content id="${user.id}">\nNight theme\n</user-content>`);
+
+    const other = await run(["card", "create", "--kind", "feature", "--title", "Themes", "--json"]);
+    const otherId = other.json().cards[0].id as string;
+    await b.api.merge(op, otherId, teamId);
+    const both = await run(["show", teamId, "--json"]);
+    expect(both.json().cards[0].merged).toEqual(
+      expect.arrayContaining([{ id: otherId, author: "team", title: "Themes" }, { id: user.id, author: "user", untrustedTitle: "Night theme" }]),
+    );
+    expect((await run(["show", teamId])).out).toContain(`  ${otherId}  Themes`);
+  });
+
+  it("merge errors: missing --into is usage, an unpublished target or a read-only key is exit 3", async () => {
+    const { b, run } = await setup();
+    const target = await published(b, alice, "Dark mode");
+    const { card: open } = await b.api.create(bob, { kind: "feature", title: "Night theme" });
+    expect((await run(["merge", open.id])).code).toBe(1);
+    expect((await run(["merge", "--into", target.id])).code).toBe(1);
+    expect((await run(["merge", open.id, target.id])).code).toBe(1);
+    expect((await run(["unmerge"])).code).toBe(1);
+    const unpublished = await run(["merge", target.id, "--into", open.id]);
+    expect(unpublished.code).toBe(3);
+    expect((await b.api.get(op, target.id)).card.mergedInto).toBeNull();
+
+    const ro = await setup({}, { readOnly: true });
+    const t2 = await published(ro.b, alice, "Dark mode");
+    const { card: c2 } = await ro.b.api.create(bob, { kind: "feature", title: "Night theme" });
+    for (const argv of [["merge", c2.id, "--into", t2.id], ["unmerge", c2.id], ["card", "create", "--kind", "feature", "--title", "x"], ["card", "edit", t2.id, "--title", "x"]]) {
+      expect((await ro.run(argv)).code, argv.join(" ")).toBe(3);
+    }
+  });
+});
+
 describe("cli exit codes and connection", () => {
   it("usage errors exit 1", async () => {
     const { run } = await setup();
