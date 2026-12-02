@@ -838,7 +838,7 @@ export class FeedbackBoardElement extends Base {
   set locale(locale: string | null) {
     set(this, "locale", locale);
   }
-  /** Merged over English, key by key, e.g. `pt` from `feedback-board/locales/pt`. Property only. */
+  /** Merged over English, key by key: the app's own translation. Property only. */
   get messages(): DeepPartial<Messages> | undefined {
     return this.#messages;
   }

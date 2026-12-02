@@ -369,7 +369,7 @@ Put `BoardProvider` in the layout (a client component) so a nav badge (`useUpdat
 | `baseUrl` | `base-url` | The element creates its own client. |
 | `client` | | A `createBoardClient()` store shared with other UI on the page; wins over `baseUrl`. |
 | `locale` | `locale` | Default: `lang` of the closest ancestor, else `"en"`. |
-| `messages` | | Property only: `import pt from "feedback-board/locales/pt"`. A partial object overrides only its keys. |
+| `messages` | | Property only: your translation (see [Languages](#languages)). A partial object overrides only its keys. |
 | `context` | | Property only: host facts sent with each new card (`{ plan: "pro" }`), shown to the team only. They override the automatic values (see [Bug context](#bug-context)). |
 | `tab` | `tab` (reflected) | `"feature"`, `"bug"` or `"changelog"`; an unconfigured value falls back to the first tab. |
 
@@ -442,7 +442,26 @@ With the web component, create the client yourself and pass it: `el.client = cre
 
 ### Languages
 
-English is built in (the store carries kinds, stages and errors; the element adds its `ui` texts). `import pt from "feedback-board/locales/pt"` (also `es`, `fr`, `it`, `en`; each carries every key, including `ui`) and pass `messages: pt, locale: "pt"`; `locale` without `messages` gives English text with that locale's numbers and dates; a partial `messages` object overrides only its keys. Messages can be functions, so import a locale in client code, never pass it from a server component. Card text is never translated.
+English is built in (the store carries kinds, stages and errors; the element adds its `ui` texts) and is the only language the package ships ([ADR 0015](docs/adr/0015-ship-english-only-apps-translate.md)). Apps translate with the `messages` option of `createBoardClient()` or the `messages` property of `<feedback-board>`, typed by `Messages` (and `UiMessages` for `ui`, `FullMessages` for a complete catalogue, all from `feedback-board/client`). A partial object overrides only its keys; missing keys stay English. Pass `locale` too: it picks plural forms and number and date formats; `locale` without `messages` gives English text with that locale's numbers and dates.
+
+Texts with a count are functions of their params and an `intl` helper built on the browser's `Intl`, so plurals need no library:
+
+```ts
+import { createBoardClient, type DeepPartial, type Messages } from "feedback-board/client";
+
+const de: DeepPartial<Messages> = {
+  kinds: { feature: "Wunsch", bug: "Fehler" },
+  errors: {
+    rate: ({ retryAfter }, intl) =>
+      retryAfter ? intl.plural(retryAfter, { one: "Bitte # Sekunde warten.", other: "Bitte # Sekunden warten." }) : "Bitte kurz warten.",
+  },
+  ui: { title: "Feedback" },
+};
+
+createBoardClient({ baseUrl: "/api/feedback", locale: "de", messages: de });
+```
+
+[examples/locales/](examples/locales/) has complete Spanish, French, Portuguese and Italian catalogues to start from. They are machine drafted and not reviewed by a native speaker: copy one into your app and have it reviewed. They are not part of the package. Messages can be functions, so import your catalogue in client code, never pass it from a server component. Card text is never translated.
 
 ## Configuration
 

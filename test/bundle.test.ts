@@ -1,5 +1,5 @@
 /**
- * What `feedback-board/client`, `/element`, `/react` and the locales ship: each
+ * What `feedback-board/client`, `/element`, `/react` and the English locale ship: each
  * stays under its budget and pulls in no server module; `/react` keeps "use client".
  */
 import { execFileSync } from "node:child_process";
@@ -74,8 +74,8 @@ describe("bundle", () => {
     expect(element).not.toMatch(/^import[^(]*element-operator/m);
   });
 
-  it.each(["en", "es", "fr", "pt", "it"])("bundles the %s locale module under 3 KB", async (code) => {
-    const { gzip } = await measure(`src/locales/${code}.ts`);
+  it("bundles the English locale module under 3 KB", async () => {
+    const { gzip } = await measure("src/locales/en.ts");
     expect(gzip).toBeLessThanOrEqual(3 * 1024);
   });
 

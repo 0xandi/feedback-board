@@ -1,4 +1,7 @@
-import type { FullMessages } from "../messages.js";
+// Machine drafted, not reviewed by a native speaker. Copy into your app and have it
+// reviewed; not part of the package.
+// Use: pass `messages: es, locale: "es"` to createBoardClient() or set them on <feedback-board>.
+import type { FullMessages } from "feedback-board/client";
 
 const stages = {
   received: "Recibido",
@@ -9,7 +12,7 @@ const stages = {
   closed: "Cerrado",
 };
 
-/** Spanish: the default export of feedback-board/locales/es. */
+/** Spanish messages for feedback-board (example, see the header). */
 const es = {
   kinds: { feature: "Solicitud de función", bug: "Informe de error" },
   stages: { feature: stages, bug: { ...stages, done: "Corregido" } },

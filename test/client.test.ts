@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createBoardClient, operatorActions, voteTarget, type BoardClientOptions } from "../src/client.js";
 import type { ListInfo } from "../src/types.js";
-import pt from "../src/locales/pt.js";
+import pt from "../examples/locales/pt.js";
 import { card, deferredFetch, flush, info } from "./client-fakes.js";
 
 function setup(extra: Partial<BoardClientOptions> = {}) {

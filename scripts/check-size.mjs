@@ -4,8 +4,9 @@
 // /element under 16 KB including the store and its English texts (Web component PRD),
 // counting only what every viewer downloads: the operator tools that /element loads
 // with import() for operators are a separate chunk with their own 2 KB budget;
-// each locale module under 3 KB. /client loads the card context builder with import()
-// on the first card or preview (Bug context PRD): its own 1 KB budget.
+// the English locale module under 3 KB (other languages are examples, not shipped).
+// /client loads the card context builder with import() on the first card or preview
+// (Bug context PRD): its own 1 KB budget.
 // Usage: node scripts/check-size.mjs [dir]   (needs a build; reads <dir>/dist/, default .)
 // Exits 1 and prints the measured size and the budget of every file over budget.
 import { build } from "esbuild";
@@ -18,7 +19,7 @@ export const BUDGETS = {
   "dist/element.js": 16 * 1024,
   "dist/element-operator.js": 2 * 1024,
   "dist/card-context.js": 1024,
-  ...Object.fromEntries(["en", "es", "fr", "pt", "it"].map((code) => [`dist/locales/${code}.js`, 3 * 1024])),
+  "dist/locales/en.js": 3 * 1024,
 };
 
 /**

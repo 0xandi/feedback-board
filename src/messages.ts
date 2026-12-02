@@ -1,6 +1,6 @@
 /**
- * The typed message catalogue (D9). English is built into `/client`; es, fr,
- * pt and it are optional imports from `feedback-board/locales/<code>`.
+ * The typed message catalogue (D9). English is built into `/client` and is the
+ * only language the package ships (FB-0015); apps translate with `messages`.
  * Messages are strings or functions of their params and an `intl` helper, so
  * plurals, numbers and dates come from the browser's `Intl`, not a library.
  * Because messages can be functions, import a locale in client code; never

@@ -15,7 +15,7 @@ import { themeParts, themeTokens } from "../src/contract.js";
 import { FeedbackBoardElement } from "../src/element.js";
 import { fromJson, type Tracker } from "../src/index.js";
 import enUi from "../src/locales/en-ui.js";
-import pt from "../src/locales/pt.js";
+import pt from "../examples/locales/pt.js";
 import { format } from "../src/messages.js";
 import type { Card } from "../src/types.js";
 import { card, deferredFetch, info } from "./client-fakes.js";
