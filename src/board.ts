@@ -668,7 +668,10 @@ export function createBoard(input: BoardConfig): Board {
       const title = options.title === undefined ? undefined : titleOf(options.title, limits.titleMax);
       const body = options.body === undefined ? undefined : bodyOf(options.body, limits.bodyMax);
       return operatorAction(user, cardId, { trackerAllowed: true }, async (q, row, viewer) => {
-        if (published && !row.card.shareable) {
+        // Without a tracker publishing needs the author's consent first. With one the
+        // decision is recorded either way and takes effect once the author shares
+        // the card; until then it stays invisible to others (FB-0009).
+        if (published && !tracked && !row.card.shareable) {
           throw new BoardError("conflict", "The author did not share this card");
         }
         if (tracked) await storage.setOperatorPublished(q, row.card.id, published);

@@ -231,7 +231,7 @@ Give the board a database role limited to its schema where you can.
 | POST | `/updates/seen` | user | `{ cardIds? }` or empty | 200 `{ unread }` |
 | GET | `/changelog` | user, with a `changelog` source | | 200 `{ entries, fetchedAt, stale }` |
 | POST | `/cards/:id/hide` | operator | `{ on? }` | 200 `{ card }` |
-| POST | `/cards/:id/publish` | operator, with or without a tracker (with one it overrides the tracker's publication); 409 when the author did not share the card | `{ on?, title?, body? }` | 200 `{ card }` |
+| POST | `/cards/:id/publish` | operator, with or without a tracker (with one it overrides the tracker's publication); without a tracker 409 when the author did not share the card | `{ on?, title?, body? }` | 200 `{ card }` |
 | POST | `/cards/:id/stage` | operator, no tracker | `{ stage }` | 200 `{ card }` |
 | POST | `/cards/:id/merge` | operator; into a card of the same space and kind that other users see (team card, or shared and published where the kind's mode shows it), not merged itself; moves a merged card | `{ into: id }` | 200 `{ card }` |
 | POST | `/cards/:id/unmerge` | operator | | 200 `{ card }` |
