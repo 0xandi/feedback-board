@@ -168,33 +168,44 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
 
     // 1. File cards older than the edit window, oldest first. Each card is
     // marked (filing_since) in its own statement before the tracker call, so
-    // a concurrent run skips it, the author can no longer edit or delete it,
-    // and a run that died after submit() but before storing the ref is seen
-    // next time: that retry counts as an attempt and carries the same key.
-    // Without tracker-side dedupe (Exponential's intake has none) a death in
-    // that gap can still file the card twice.
+    // a concurrent run skips it and the author can no longer edit or delete it.
     // A TrackerRejectedError (the tracker did not file it) is retried after a
     // backoff; any other error may have filed it, so the card stops with
     // OUTCOME_UNKNOWN until the host checks the tracker and calls refile().
+    // A mark older than the lease means a run died while filing, possibly
+    // after the tracker created the insight: that card stops the same way.
     await phase("file", async () => {
+      const interrupted = await sql(
+        `UPDATE ${s}.cards SET sync_attempts = sync_attempts + 1, sync_error = $1, filing_since = NULL, next_file_at = NULL
+         WHERE tracker_ref IS NULL AND filing_since < now() - interval '${FILING_LEASE}'
+         RETURNING id`,
+        [OUTCOME_UNKNOWN],
+      );
+      for (const row of interrupted) {
+        result.failed++;
+        note(
+          new Error(
+            `feedback-board: a sync run stopped while filing card ${String(row.id)}; the tracker may have filed it. Not retried. ` +
+              "Check the tracker, then call api.refile(cardId) if it is not there.",
+          ),
+          "sync.file",
+          String(row.id),
+        );
+      }
       const candidates = await sql(
         `SELECT id FROM ${s}.cards
          WHERE tracker_ref IS NULL AND hidden_at IS NULL AND sync_attempts < $1
            AND sync_error IS DISTINCT FROM $2
            AND (next_file_at IS NULL OR next_file_at <= now())
-           AND created_at < now() - interval '${FILE_AFTER}'
-           AND (filing_since IS NULL OR filing_since < now() - interval '${FILING_LEASE}')
+           AND created_at < now() - interval '${FILE_AFTER}' AND filing_since IS NULL
          ORDER BY created_at, id LIMIT ${FILE_PER_RUN}`,
         [MAX_FILE_ATTEMPTS, OUTCOME_UNKNOWN],
       );
       for (const candidate of candidates) {
         const id = String(candidate.id);
         const [row] = await sql(
-          `UPDATE ${s}.cards SET filing_since = now(),
-             sync_attempts = sync_attempts + (filing_since IS NOT NULL)::int,
-             sync_error = CASE WHEN filing_since IS NOT NULL THEN 'interrupted while filing' ELSE sync_error END
-           WHERE id = $1::uuid AND tracker_ref IS NULL AND hidden_at IS NULL
-             AND (filing_since IS NULL OR filing_since < now() - interval '${FILING_LEASE}')
+          `UPDATE ${s}.cards SET filing_since = now()
+           WHERE id = $1::uuid AND tracker_ref IS NULL AND hidden_at IS NULL AND filing_since IS NULL
            RETURNING kind, title, body, context, locale, fill_ms, shareable`,
           [id],
         );

@@ -682,7 +682,7 @@ export function createBoard(input: BoardConfig): Board {
         if (!row) throw notFound();
         if (row.filed) throw new BoardError("conflict", "This card is already filed");
         if (row.filing) throw new BoardError("conflict", "This card is being sent to the team");
-        await q(`UPDATE ${s}.cards SET sync_attempts = 0, sync_error = NULL, next_file_at = NULL WHERE id = $1`, [id]);
+        await q(`UPDATE ${s}.cards SET sync_attempts = 0, sync_error = NULL, next_file_at = NULL, filing_since = NULL WHERE id = $1`, [id]);
       });
     },
 
