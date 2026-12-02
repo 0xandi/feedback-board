@@ -69,6 +69,23 @@ describe("changeset gate", () => {
     expect(shipsChange({ changedFiles: [".github/workflows/ci.yml", "README.md"], basePkg, headPkg: basePkg })).toBe(false);
   });
 
+  it.each(["preinstall", "install", "postinstall", "prepare"])("counts an added or changed %s script as shipping", (script) => {
+    const withScript = { ...basePkg, scripts: { [script]: "node setup.js" } };
+    const input = { changedFiles: ["package.json"], basePkg, headPkg: withScript, labels: [] };
+    expect(shipsChange(input)).toBe(true);
+    expect(checkChangeset({ ...input, changesets: [] })).toHaveLength(1);
+    expect(checkChangeset({ ...input, changesets: [cs("patch")] })).toEqual([]);
+    const changed = { ...basePkg, scripts: { [script]: "node other.js" } };
+    expect(shipsChange({ changedFiles: ["package.json"], basePkg: withScript, headPkg: changed })).toBe(true);
+    expect(shipsChange({ changedFiles: ["package.json"], basePkg: withScript, headPkg: basePkg })).toBe(true);
+  });
+
+  it("counts tsconfig.json as shipping, other root files not", () => {
+    expect(shipsChange({ changedFiles: ["tsconfig.json"], basePkg, headPkg: basePkg })).toBe(true);
+    expect(checkChangeset({ changedFiles: ["tsconfig.json"], basePkg, headPkg: basePkg, changesets: [], labels: [] })).toHaveLength(1);
+    expect(shipsChange({ changedFiles: ["vitest.config.ts", "e2e/tsconfig.json"], basePkg, headPkg: basePkg })).toBe(false);
+  });
+
   it("fails a major changeset in 0.x unless the PR has the allow-major label", () => {
     const input = { changedFiles: ["src/index.ts"], basePkg, headPkg: basePkg, changesets: [cs("major")] };
     expect(checkChangeset({ ...input, labels: [] })).toHaveLength(1);

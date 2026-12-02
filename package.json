@@ -101,5 +101,13 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0xandi/feedback-board.git"
+  },
+  "homepage": "https://github.com/0xandi/feedback-board#readme",
+  "bugs": {
+    "url": "https://github.com/0xandi/feedback-board/issues"
   }
 }

@@ -9,8 +9,8 @@ name: Release
 # and uploads the tarball as a workflow artifact. Nothing reaches npm, and no npm
 # token exists. The real publish (environment npm-publish with Andi as reviewer,
 # id-token: write, trusted publishing with provenance, `changeset publish`, tags
-# and GitHub release) is switched on in the "Real publish" slice; see
-# .github/RELEASING.md.
+# and GitHub release) is switched on in the "Real publish" slice as two jobs
+# (build without secrets, then publish the checked tarball); see .github/RELEASING.md.
 
 on:
   push:
@@ -34,14 +34,18 @@ jobs:
       release: ${{ steps.release.outputs.release }}
       version: ${{ steps.release.outputs.version }}
     steps:
+      # This job holds a write token. It must never reach code from dependencies:
+      # no credentials in .git/config (the changesets action pushes through the
+      # GitHub API with the token from env), and no install scripts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - name: open or update the Version packages pull request
         id: changesets
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2

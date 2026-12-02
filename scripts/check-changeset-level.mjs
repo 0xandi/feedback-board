@@ -7,8 +7,9 @@
 //     only added lines need any level in 0.x and at least `minor` from 1.0.
 //
 //   node scripts/check-changeset-level.mjs changeset --base origin/main
-//     a change that ships (src/, or package.json outside devDependencies, scripts
-//     and version) needs a changeset; a `major` changeset while the version is
+//     a change that ships (src/, tsconfig.json, package.json outside devDependencies,
+//     version and the scripts that never run for consumers; the install lifecycle
+//     scripts in SHIPPING_SCRIPTS do count) needs a changeset; a `major` changeset while the version is
 //     0.x fails unless the PR has the `allow-major` label (PR_LABELS env, JSON array).
 //
 // Only changesets added by this PR count. The package name comes from package.json.
@@ -19,6 +20,10 @@ import { pathToFileURL } from "node:url";
 export const LEVELS = { patch: 1, minor: 2, major: 3 };
 export const ALLOW_MAJOR_LABEL = "allow-major";
 const IGNORED_PKG_FIELDS = ["devDependencies", "scripts", "version"];
+/** Scripts that run on a consumer's machine (install) or shape what is built and shipped. */
+export const SHIPPING_SCRIPTS = ["preinstall", "install", "postinstall", "prepare"];
+/** Files outside src/ whose change alters the emitted JS or types. */
+export const SHIPPING_FILES = ["tsconfig.json"];
 
 /** Frontmatter of a changeset file -> Map(package name -> level). */
 export function parseChangeset(text) {
@@ -70,16 +75,17 @@ export function checkContract({ diff, version, name, changesets }) {
 
 /** True when the change reaches the published package. */
 export function shipsChange({ changedFiles, basePkg, headPkg }) {
-  if (changedFiles.some((f) => f.startsWith("src/"))) return true;
+  if (changedFiles.some((f) => f.startsWith("src/") || SHIPPING_FILES.includes(f))) return true;
   const strip = (pkg) => JSON.stringify(Object.fromEntries(Object.entries(pkg).filter(([k]) => !IGNORED_PKG_FIELDS.includes(k))));
-  return strip(basePkg) !== strip(headPkg);
+  const shipping = (pkg) => JSON.stringify(SHIPPING_SCRIPTS.map((k) => pkg.scripts?.[k] ?? null));
+  return strip(basePkg) !== strip(headPkg) || shipping(basePkg) !== shipping(headPkg);
 }
 
 export function checkChangeset({ changedFiles, basePkg, headPkg, changesets, labels }) {
   const problems = [];
   const name = headPkg.name;
   if (shipsChange({ changedFiles, basePkg, headPkg }) && !levelFor(changesets, name)) {
-    problems.push(`this pull request changes src/ or package.json but adds no changeset for "${name}" (run npx changeset)`);
+    problems.push(`this pull request changes what ships (src/, tsconfig.json, package.json or an install script) but adds no changeset for "${name}" (run npx changeset)`);
   }
   if (isZero(headPkg.version) && levelFor(changesets, name) === "major" && !labels.includes(ALLOW_MAJOR_LABEL)) {
     problems.push(`"major" changeset while ${name} is ${headPkg.version}: breaking changes are "minor" in 0.x; add the "${ALLOW_MAJOR_LABEL}" label only for the 1.0 pull request`);
