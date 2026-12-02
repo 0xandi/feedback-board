@@ -4,7 +4,7 @@
   "description": "Prisma 6 for test/drivers, in its own folder so its @prisma/client does not clash with Prisma 7. Never shipped.",
   "type": "module",
   "devDependencies": {
-    "@prisma/client": "6.19.0",
-    "prisma": "6.19.0"
+    "@prisma/client": "6.19.3",
+    "prisma": "6.19.3"
   }
 }
