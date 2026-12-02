@@ -571,3 +571,49 @@ describe("client store: hydration", () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("client store: bug context", () => {
+  /** A browser page at `/editor?token=x#y`. */
+  function browser() {
+    vi.stubGlobal("location", { pathname: "/editor", search: "?token=x", hash: "#y", href: "https://app.test/editor?token=x#y" });
+    vi.stubGlobal("window", { innerWidth: 1024, innerHeight: 768 });
+    vi.stubGlobal("navigator", { userAgent: "Safari/18", language: "fr-CH" });
+  }
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** The context the client sends for one new card. */
+  async function sent(extra: Partial<BoardClientOptions>, input: Parameters<ReturnType<typeof setup>["client"]["create"]>[0]) {
+    const s = setup(extra);
+    const p = s.client.create(input);
+    await vi.waitFor(() => expect(s.calls).toHaveLength(1));
+    const body = s.calls[0]!.body;
+    s.calls[0]!.reply(201, { card: card({ kind: input.kind }) });
+    await p;
+    return body.context;
+  }
+
+  it("adds page (path only), app version, browser, viewport and language to bug reports, page and version to features", async () => {
+    browser();
+    expect(await sent({ appVersion: "3.1.0" }, { kind: "bug", title: "Broken" })).toEqual({
+      page: "/editor", appVersion: "3.1.0", browser: "Safari/18", viewport: "1024x768", language: "fr-CH",
+    });
+    expect(await sent({ appVersion: "3.1.0" }, { kind: "feature", title: "Idea" })).toEqual({ page: "/editor", appVersion: "3.1.0" });
+    // The user agent is sent as `browser` now, never as `userAgent`.
+    expect(await sent({}, { kind: "bug", title: "Broken" })).not.toHaveProperty("userAgent");
+  });
+
+  it("lets host values override automatic ones and the card's own values override both", async () => {
+    browser();
+    expect(
+      await sent({ appVersion: "1", context: () => ({ page: "/host", plan: "pro" }) }, { kind: "bug", title: "Broken", context: { plan: "team" } }),
+    ).toMatchObject({ page: "/host", appVersion: "1", plan: "team", browser: "Safari/18" });
+    // `false` sends no automatic context, only the card's own.
+    expect(await sent({ context: false, appVersion: "1" }, { kind: "bug", title: "Broken", context: { a: "b" } })).toEqual({ a: "b" });
+  });
+
+  it("sends no automatic context outside a browser", async () => {
+    expect(await sent({}, { kind: "bug", title: "Broken" })).toBeUndefined();
+  });
+});

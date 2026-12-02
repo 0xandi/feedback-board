@@ -125,11 +125,14 @@ export interface BoardClientOptions {
   messages?: DeepPartial<Messages>;
   initial?: BoardInitialData;
   /**
-   * Context added to each new card. Viewport and user agent are added
-   * automatically in a browser; pass the page URL here if you want it.
-   * `false` sends no context at all.
+   * Context added to each new card, shown to the team only. In a browser the
+   * client adds `page` (path only, no query or hash) and `appVersion` to every
+   * card, and `browser`, `viewport` and `language` to bug reports; these
+   * values override the automatic ones. `false` sends no automatic context.
    */
   context?: CardContext | (() => CardContext) | false;
+  /** Your app's version or build, sent as `appVersion` with every card. */
+  appVersion?: string;
   /** Default 300. */
   hintDebounceMs?: number;
   /** Default 3. */
@@ -490,13 +493,17 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
   setLocale(options.locale ?? "en", options.messages);
   if (options.initial) hydrate(options.initial);
 
-  function contextFor(input?: CardContext): CardContext | undefined {
+  /** Automatic values, then the host's, then the card's own (later wins). */
+  function contextFor(kind: CardKind, input?: CardContext): CardContext | undefined {
     if (options.context === false) return input;
     const host = typeof options.context === "function" ? options.context() : options.context;
     const auto: CardContext = {};
-    if (typeof window !== "undefined") {
+    if (typeof location != "undefined") auto.page = location.pathname;
+    if (options.appVersion) auto.appVersion = options.appVersion;
+    if (kind == "bug" && typeof window != "undefined") {
+      auto.browser = navigator.userAgent;
       auto.viewport = `${window.innerWidth}x${window.innerHeight}`;
-      if (typeof navigator !== "undefined") auto.userAgent = navigator.userAgent;
+      auto.language = navigator.language;
     }
     return { ...auto, ...host, ...input };
   }
@@ -519,7 +526,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
       const body: Record<string, unknown> = { kind, title: input.title, locale };
       if (input.body !== undefined) body.body = input.body;
       if (input.shareable !== undefined) body.shareable = input.shareable;
-      const context = contextFor(input.context);
+      const context = contextFor(kind, input.context);
       if (context && Object.keys(context).length) body.context = context;
       const started = fillStart[kind];
       if (started !== undefined) body.fillMs = Math.max(0, Date.now() - started);
