@@ -278,7 +278,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
              WHERE person IS DISTINCT FROM (SELECT author_id FROM ${s}.cards WHERE id = $1::uuid) GROUP BY person),
        t AS (SELECT count(*)::int AS n, coalesce(sum(f), 0) AS w FROM d)
        UPDATE ${s}.cards c SET vote_count = t.n, weight = t.w,
-         weight_changed_at = CASE WHEN $2::boolean OR c.vote_count <> t.n OR c.weight <> t.w THEN now() ELSE c.weight_changed_at END
+         weight_changed_at = CASE WHEN $2::boolean OR c.vote_count <> t.n OR c.weight <> t.w THEN clock_timestamp() ELSE c.weight_changed_at END
        FROM t WHERE c.id = $1::uuid`,
       [targetId, touch],
     );
@@ -309,7 +309,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     }
     const from = (await shownStage(q, cardId))!;
     await q(
-      `UPDATE ${s}.cards SET merged_into = $2::uuid, merged_by = $3, weight_changed_at = now(), updated_at = now() WHERE id = $1::uuid`,
+      `UPDATE ${s}.cards SET merged_into = $2::uuid, merged_by = $3, weight_changed_at = clock_timestamp(), updated_at = now() WHERE id = $1::uuid`,
       [cardId, target, by],
     );
     if (old) await recount(q, old, true);
@@ -331,7 +331,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     const old = String(row.merged_into);
     const from = (await shownStage(q, cardId))!;
     await q(
-      `UPDATE ${s}.cards SET merged_into = NULL, merged_by = $2, weight_changed_at = now(), updated_at = now() WHERE id = $1::uuid`,
+      `UPDATE ${s}.cards SET merged_into = NULL, merged_by = $2, weight_changed_at = clock_timestamp(), updated_at = now() WHERE id = $1::uuid`,
       [cardId, by],
     );
     await recount(q, old, true);
@@ -575,7 +575,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       }
       await q(
         `UPDATE ${s}.cards SET vote_count = vote_count + $2::int, weight = weight + $2::int * $3::numeric,
-           weight_changed_at = now() WHERE id = $1::uuid`,
+           weight_changed_at = clock_timestamp() WHERE id = $1::uuid`,
         [cardId, on ? 1 : -1, String(row.factor)],
       );
       if (card?.merged_into != null) await recount(q, String(card.merged_into));
@@ -682,7 +682,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
         `WITH d AS (DELETE FROM ${s}.votes WHERE user_id = $1 RETURNING card_id, factor),
          g AS (SELECT card_id, count(*)::int AS n, sum(factor) AS w FROM d GROUP BY card_id),
          u AS (UPDATE ${s}.cards c SET vote_count = c.vote_count - g.n, weight = c.weight - g.w,
-                 weight_changed_at = now() FROM g WHERE c.id = g.card_id RETURNING 1)
+                 weight_changed_at = clock_timestamp() FROM g WHERE c.id = g.card_id RETURNING 1)
          SELECT coalesce(sum(n), 0)::int AS n, (SELECT count(*) FROM u)::int AS cards FROM g`,
         [userId],
       );
