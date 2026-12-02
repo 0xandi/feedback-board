@@ -3,8 +3,11 @@
  * host already uses:
  *
  *   node-postgres: (text, params) => pool.query(text, params).then((r) => r.rows)
- *   Prisma:        (text, params) => prisma.$queryRawUnsafe(text, ...params)
+ *   postgres.js:   (text, params) => db.unsafe(text, params as postgres.ParameterOrJSON<never>[])
+ *   Prisma 6, 7:   (text, params) => prisma.$queryRawUnsafe<Record<string, unknown>[]>(text, ...params)
  *   PGlite:        (text, params) => pg.query(text, params).then((r) => r.rows)
+ *
+ * The README has tested recipes for these, `transaction` included.
  *
  * The board only ever passes values as parameters, never inside the text.
  */

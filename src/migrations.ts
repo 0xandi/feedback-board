@@ -188,7 +188,8 @@ export async function migrateTo(
   let from: number | undefined;
   for (;;) {
     const step = await transaction(async (q) => {
-      await q(`SELECT pg_advisory_xact_lock(hashtext($1), 0)`, [s]);
+      // Returns a value: pg_advisory_xact_lock is void, which Prisma cannot read.
+      await q(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext($1), 0)`, [s]);
       const version = await currentVersion(q, s);
       if (version === 0) {
         const [legacy] = await q(`SELECT to_regclass($1) IS NOT NULL AS ok`, [`${s}.cards`]);

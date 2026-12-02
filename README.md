@@ -64,14 +64,24 @@ export const DELETE = board.handler;
 
 Server code can call `board.api.*` directly; it returns the same JSON as the routes.
 
-### Transaction recipes
+### Driver recipes
 
-`transaction(fn)` must run `fn` on one connection inside `BEGIN ... COMMIT`, roll back when `fn` throws, and rethrow. The board never sends `BEGIN` through `sql`, because a pooled `sql` may use a different connection per call.
+The board needs two functions from you: `sql(text, params)` runs one statement and returns its rows; `transaction(fn)` runs `fn` on one connection inside `BEGIN ... COMMIT`, rolls back when `fn` throws, and rethrows. The board never sends `BEGIN` through `sql`, because a pooled `sql` may use a different connection per call. Parameters are plain strings, numbers, booleans, null and string arrays; the board casts them in SQL, so drivers that send every string as text work too.
 
+These recipes are tested on every change against a real Postgres (`test/drivers`), and compile under TypeScript `strict`.
+
+node-postgres (`pg` 8):
+
+<!-- recipe: test/drivers/pg/recipe.ts -->
 ```ts
-// node-postgres
-const sql = (text, params) => pool.query(text, params).then((r) => r.rows);
-const transaction = async (fn) => {
+import pg from "pg";
+import type { Sql, Transaction } from "feedback-board";
+
+export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+
+export const sql: Sql = (text, params) => pool.query(text, params).then((r) => r.rows);
+
+export const transaction: Transaction = async (fn) => {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -85,12 +95,68 @@ const transaction = async (fn) => {
     client.release();
   }
 };
+```
 
-// Prisma (interactive transaction)
-const sql = (text, params) => prisma.$queryRawUnsafe(text, ...params);
-const transaction = (fn) => prisma.$transaction((tx) => fn((t, p) => tx.$queryRawUnsafe(t, ...p)));
+postgres.js (`postgres` 3):
 
-// PGlite
+<!-- recipe: test/drivers/postgres-js/recipe.ts -->
+```ts
+import postgres from "postgres";
+import type { Sql, Transaction } from "feedback-board";
+
+// onnotice: without it postgres.js logs every server NOTICE, such as
+// "schema ... already exists, skipping" on each migrate().
+export const db = postgres(process.env.DATABASE_URL ?? "", { onnotice: () => {} });
+
+type Params = postgres.ParameterOrJSON<never>[];
+
+export const sql: Sql = (text, params) => db.unsafe(text, params as Params);
+
+// begin() unwraps returned arrays, so the result travels in an object.
+export const transaction: Transaction = (fn) =>
+  db.begin(async (tx) => ({ result: await fn((t, p) => tx.unsafe(t, p as Params)) })).then((r) => r.result);
+```
+
+Prisma 7 with `@prisma/adapter-pg` (tested with 7.10). The board needs no Prisma models; import `PrismaClient` from your generator's `output`:
+
+<!-- recipe: test/drivers/prisma7/recipe.ts -->
+```ts
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "./generated/prisma/client.js";
+import type { Sql, Transaction } from "feedback-board";
+
+export const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
+
+type Rows = Record<string, unknown>[];
+
+export const sql: Sql = (text, params) => prisma.$queryRawUnsafe<Rows>(text, ...params);
+
+export const transaction: Transaction = (fn) =>
+  prisma.$transaction((tx) => fn((t, p) => tx.$queryRawUnsafe<Rows>(t, ...p)));
+```
+
+Prisma 6 (tested with 6.19; older versions are untested):
+
+<!-- recipe: test/drivers/prisma6/recipe.ts -->
+```ts
+import { PrismaClient } from "@prisma/client";
+import type { Sql, Transaction } from "feedback-board";
+
+export const prisma = new PrismaClient();
+
+type Rows = Record<string, unknown>[];
+
+export const sql: Sql = (text, params) => prisma.$queryRawUnsafe<Rows>(text, ...params);
+
+export const transaction: Transaction = (fn) =>
+  prisma.$transaction((tx) => fn((t, p) => tx.$queryRawUnsafe<Rows>(t, ...p)));
+```
+
+Prisma runs `transaction` as an interactive transaction, so its `timeout` (default 5 seconds) applies to each board transaction.
+
+PGlite:
+
+```ts
 const sql = (text, params) => pg.query(text, params).then((r) => r.rows);
 const transaction = (fn) => pg.transaction((tx) => fn((t, p) => tx.query(t, p).then((r) => r.rows)));
 ```
