@@ -63,7 +63,7 @@ const pt = {
         feature: "Em que é que isto o ajudaria?",
         bug: "O que fez, o que esperava e o que aconteceu?",
       },
-      context: "A equipa recebe também dados técnicos (página, navegador, tamanho do ecrã). Só a equipa os vê.",
+      context: "A equipa recebe também dados técnicos, como a página onde está. Só a equipa os vê.",
       share: "Partilhar no quadro público",
       submit: "Enviar",
       save: "Guardar",
@@ -111,6 +111,19 @@ const pt = {
       mergeFilter: "Procurar um cartão",
       mergeNone: "Não fundido",
       context: "Contexto (só a equipa)",
+    },
+    context: {
+      title: "Dados técnicos",
+      remove: ({ label }) => `Remover ${label}`,
+      empty: "Nenhum dado técnico anexado.",
+      labels: {
+        page: "Página",
+        appVersion: "Versão da aplicação",
+        browser: "Navegador",
+        viewport: "Tamanho do ecrã",
+        language: "Idioma",
+        error: ({ n }) => `Erro recente ${n}`,
+      },
     },
     changelog: {
       empty: "Ainda não há nada",

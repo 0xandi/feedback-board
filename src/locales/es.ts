@@ -63,7 +63,7 @@ const es = {
         feature: "¿Para qué te serviría?",
         bug: "¿Qué hiciste, qué esperabas y qué ocurrió?",
       },
-      context: "El equipo también recibe datos técnicos (página, navegador, tamaño de pantalla). Solo el equipo los ve.",
+      context: "El equipo también recibe datos técnicos, como la página en la que estás. Solo el equipo los ve.",
       share: "Compartir en el tablero público",
       submit: "Enviar",
       save: "Guardar",
@@ -111,6 +111,19 @@ const es = {
       mergeFilter: "Buscar una tarjeta",
       mergeNone: "Sin fusionar",
       context: "Contexto (solo el equipo)",
+    },
+    context: {
+      title: "Datos técnicos",
+      remove: ({ label }) => `Quitar ${label}`,
+      empty: "No se adjuntan datos técnicos.",
+      labels: {
+        page: "Página",
+        appVersion: "Versión de la aplicación",
+        browser: "Navegador",
+        viewport: "Tamaño de pantalla",
+        language: "Idioma",
+        error: ({ n }) => `Error reciente ${n}`,
+      },
     },
     changelog: {
       empty: "Aún no hay nada",

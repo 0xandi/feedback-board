@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createBoardClient, type BoardClient } from "../src/client.js";
 import { themeParts, themeTokens } from "../src/contract.js";
@@ -75,6 +75,10 @@ const events = (el: El, ...types: string[]) => {
   for (const t of types) el.addEventListener(t, (e) => log.push({ type: t, detail: (e as CustomEvent).detail }));
   return log;
 };
+
+// The store loads its card context builder with import() on the first card; load it once
+// here so a slow first transform on a busy machine does not eat into a test's waitFor.
+beforeAll(() => import("../src/card-context.js"));
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -348,6 +352,56 @@ describe("create, hints, edit and delete", () => {
     key($(el, "input[required]")!, "Escape");
     expect(visible($(el, "form"))).toBe(false);
     expect(el.shadowRoot!.activeElement).toBe(open);
+  });
+
+  it("lists the technical details on the bug form; a removed line is not sent", async () => {
+    const b = await board();
+    const el = mountEl(clientFor(b, alice), (e) => (e.context = { plan: "pro" }));
+    await vi.waitFor(() => expect(button(el.shadowRoot!, "Request a feature")).not.toBeNull());
+    el.compose("feature");
+    const details = $<HTMLDetailsElement>(el, "form details")!;
+    expect(visible(details)).toBe(false);
+    key($(el, "form")!, "Escape");
+
+    el.compose("bug");
+    expect(visible(details)).toBe(true);
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")!.textContent).toBe("Technical details");
+    await vi.waitFor(() => expect(details.querySelectorAll("li").length).toBeGreaterThan(3));
+    const lines = () => Array.from(details.querySelectorAll("li")).map((li) => li.querySelector("strong")?.textContent ?? li.textContent);
+    expect(lines()).toEqual(["Page", "Browser", "Screen size", "Language", "plan"]);
+    expect(details.querySelector("li span")!.textContent).toBe(location.pathname);
+
+    details.open = true;
+    button(details, "Remove Browser")!.click();
+    expect(lines()).toEqual(["Page", "Screen size", "Language", "plan"]);
+    expect(el.shadowRoot!.activeElement).toBe(button(details, "Remove Screen size"));
+    button(details, "Remove plan")!.click();
+    expect(el.shadowRoot!.activeElement).toBe(button(details, "Remove Language"));
+
+    const log = events(el, "card-created");
+    type($<HTMLInputElement>(el, "input[required]")!, "Crash on save");
+    $<HTMLButtonElement>(el, "button[type=submit]")!.click();
+    await vi.waitFor(() => expect(log.length).toBe(1));
+    const { cards } = await b.api.list(op, { kind: "bug" });
+    const context = cards.find((c) => c.id === log[0]!.detail.card.id)!.context!;
+    expect(Object.keys(context).sort()).toEqual(["language", "page", "viewport"]);
+    // The author never gets the context back.
+    expect(log[0]!.detail.card).not.toHaveProperty("context");
+  });
+
+  it("says when every technical detail was removed", async () => {
+    const b = await board();
+    const client = createBoardClient({ baseUrl: "/api/feedback", fetch: fetchFor(b, alice), context: false });
+    const el = mountEl(client, (e) => (e.context = { plan: "pro" }));
+    await vi.waitFor(() => expect(button(el.shadowRoot!, "Request a feature")).not.toBeNull());
+    el.compose("bug");
+    const details = $<HTMLDetailsElement>(el, "form details")!;
+    await vi.waitFor(() => expect(button(details, "Remove plan")).not.toBeNull());
+    details.open = true;
+    button(details, "Remove plan")!.click();
+    expect(details.querySelector("li")!.textContent).toBe("No technical details attached.");
+    expect(el.shadowRoot!.activeElement).toBe(details.querySelector("summary"));
   });
 
   it("edits and deletes own received cards, with a confirmation, and hides both once the stage moves", async () => {

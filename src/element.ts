@@ -58,12 +58,14 @@ declare global {
 }
 
 const TABS: Tab[] = ["feature", "bug", "changelog"];
+type AutoKey = Exclude<keyof UiMessages["context"]["labels"], "error">;
+const AUTO_KEYS: string[] = ["page", "appVersion", "browser", "viewport", "language"] satisfies AutoKey[];
 const COLUMNS: Stage[][] = [["received", "reviewing"], ["planned"], ["in_progress"], ["done"]];
 
 const CSS = `:host{--_s:var(--fb-surface,color-mix(in srgb,currentColor 5%,#0000));--_b:1px solid var(--fb-border,color-mix(in srgb,currentColor 22%,#0000));--_a:var(--fb-accent,light-dark(#0a5fc2,#7cc4ff));--_r:var(--fb-radius,8px);--_g:var(--fb-gap,16px);display:block;color:var(--fb-fg,currentColor);background:var(--fb-bg,#0000);font-family:var(--fb-font,inherit);font-size:var(--fb-font-size,inherit);line-height:1.45}
 *{box-sizing:border-box;margin:0;overflow-wrap:anywhere}[hidden]{display:none!important}ul,ol{list-style:none;padding:0}
 button,input,select,textarea{font:inherit;color:inherit;min-height:24px;min-width:24px;border:var(--_b);border-radius:var(--_r);padding:.25em .6em;background:#0000}
-button{cursor:pointer;background:var(--_s)}input,select,textarea{width:100%}[type=checkbox]{width:auto}
+button{cursor:pointer;background:var(--_s)}summary{cursor:pointer}input,select,textarea{width:100%}[type=checkbox]{width:auto}
 :focus-visible{outline:2px solid var(--fb-focus,var(--_a));outline-offset:2px}
 [part~=button-primary],[part~=vote-pressed],[part~=tab-badge]{background:var(--_a);color:var(--fb-accent-fg,light-dark(#fff,#0b0e11));border:2px solid var(--_a)}
 [part~=button-danger],[part~=error]{color:var(--fb-danger,light-dark(#b3261e,#ff9b9b))}
@@ -149,6 +151,10 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
   let sending = false;
   let hintSaid = "";
   let changelogFrom: unknown;
+  /** The bug form's technical details: what the store would send, the keys the user removed, and which preview is current. */
+  let ctx: CardContext = {};
+  let omit: string[] = [];
+  let ctxRun = 0;
   let opLoad: Promise<void> | undefined;
   const views = new Map<string, CardView>();
   const hintViews = new Map<string, CardView>();
@@ -209,12 +215,15 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
   const shareText = h("span");
   const shareRow = h("label", { class: "row" }, shareIn, shareText);
   const note = h("p", { class: "note" });
+  const ctxTitle = h("summary");
+  const ctxList = h("ul", { role: "list" });
+  const ctxBox = h("details", { class: "note" }, ctxTitle, ctxList);
   const submitBtn = h("button", { type: "submit", part: "button button-primary" });
   const cancelBtn = btn("", () => closeForm());
   const form = h(
     "form",
     { part: "form", hidden: true, submit: onSubmit, keydown: (e: KeyboardEvent) => e.key === "Escape" && closeForm() },
-    titleLabel, titleIn, titleErr, hintsBox, bodyLabel, bodyIn, bodyErr, shareRow, note, h("div", { class: "row" }, submitBtn, cancelBtn),
+    titleLabel, titleIn, titleErr, hintsBox, bodyLabel, bodyIn, bodyErr, shareRow, note, ctxBox, h("div", { class: "row" }, submitBtn, cancelBtn),
   );
   const wrap = h("div", {}, header, banner, tablist, status, alert, form);
   root.append(wrap);
@@ -642,6 +651,29 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     if (mode === "create") c?.setHintText(formKind, titleIn.value);
   }
 
+  /** One line per attached key, each with a remove button; `focusAt` moves focus after a removal. */
+  function renderContext(focusAt = -1) {
+    const l = u.context.labels;
+    const lines = Object.entries(ctx).filter(([k]) => !omit.includes(k));
+    ctxList.replaceChildren(
+      ...(lines.length
+        ? lines.map(([k, v], i) => {
+            const err = /^error(\d)$/.exec(k);
+            const label = err ? m(l.error, { n: +err[1]! }) : AUTO_KEYS.includes(k) ? m(l[k as AutoKey]) : k;
+            const remove = btn("", () => {
+              omit.push(k);
+              renderContext(i);
+            }, m(u.context.remove, { label }));
+            return h("li", { class: "row" }, h("strong", {}, label), h("span", {}, v), remove);
+          })
+        : [h("li", {}, m(u.context.empty))]),
+    );
+    if (focusAt >= 0) {
+      const buttons = ctxList.querySelectorAll("button");
+      (buttons[focusAt] ?? buttons[focusAt - 1] ?? ctxTitle).focus();
+    }
+  }
+
   function openForm(how: "create" | "edit", card?: Card) {
     if (!c) return;
     clear();
@@ -663,6 +695,21 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     shareIn.checked = !!info?.shareDefault?.[formKind];
     text(shareText, m(u.form.share));
     text(note, m(u.form.context));
+    // Bug reports show what they carry; the user can remove any line.
+    ctxBox.hidden = how === "edit" || formKind !== "bug";
+    ctxBox.open = false;
+    text(ctxTitle, m(u.context.title));
+    ctx = {};
+    omit = [];
+    ctxList.replaceChildren();
+    const run = ++ctxRun;
+    if (!ctxBox.hidden) {
+      void c.previewContext("bug", board.context).then((x) => {
+        if (run !== ctxRun) return;
+        ctx = x;
+        renderContext();
+      });
+    }
     text(submitBtn, m(how === "edit" ? u.form.save : u.form.submit));
     text(cancelBtn, m(u.form.cancel));
     hintSaid = "";
@@ -689,7 +736,7 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     const body = bodyIn.value;
     const r = editing
       ? await c.edit(editId, { title: titleIn.value, body })
-      : await c.create({ kind: formKind, title: titleIn.value, body, context: board.context, shareable: shareIn.checked });
+      : await c.create({ kind: formKind, title: titleIn.value, body, context: board.context, omitContext: omit, shareable: shareIn.checked });
     sending = false;
     schedule();
     if (!r.ok) {
