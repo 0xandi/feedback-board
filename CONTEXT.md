@@ -45,7 +45,7 @@ The user who created a card, or the team for a card an operator wrote. Team card
 _Avoid_: Topic, header card (a card written by the team is just a card)
 
 **Context**:
-Facts about where a card was created (page, app version, browser), captured automatically, visible to the team only.
+Facts about where a card was created (page, app version, browser, recent errors), captured automatically or added by the host's hook, visible to the team only. The bug form lists it as "Technical details" and the user can remove any line.
 _Avoid_: Metadata, environment
 
 **Stage**:

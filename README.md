@@ -328,7 +328,7 @@ if (!result.ok) show(result.error.message);         // or translate result.error
 - Votes: at most one request per card in flight; quick clicks end in the last click's state; a failure restores the server's last values. A vote on a merged card goes to the card it was merged into (`voteTarget(card)` names it), unless the user voted on the merged card itself: removing that vote stays on the merged card. When the server says a card was merged meanwhile (`conflict` with `detail.mergedInto`), the store votes on the target and reloads the list.
 - Operators: `operator.hide`, `publish`, `setStage`, `merge(cardId, into)`, `unmerge(cardId)`, `mergeTargets(cardId, text)` (similar search without the card itself and merged cards) and `createTeamCard({ kind, title, body? })` (a card written by the team: published at once, author `"team"`). `operatorActions(info)` lists what the server allows: `hide` and `merge` always, `publish` and `stage` only without a tracker.
 - `setHintText(kind, text)`: similar cards after 300 ms without typing (3 characters minimum), older requests aborted, a small cache.
-- `create` sends the client's locale and context (viewport and user agent automatically, plus your `context` option, e.g. the page URL; `context: false` sends none).
+- `create` sends the client's locale and the card's context: automatic values, your `context` option (an object or a sync or async hook) and the card's own `context`; see [Bug context](#bug-context). `previewContext(kind)` returns exactly what a new card would carry.
 - Every write is sent as `content-type: application/json`; the server relies on that against cross-site form posts. If you wrap `fetch`, keep the header.
 
 ### React
@@ -370,7 +370,7 @@ Put `BoardProvider` in the layout (a client component) so a nav badge (`useUpdat
 | `client` | | A `createBoardClient()` store shared with other UI on the page; wins over `baseUrl`. |
 | `locale` | `locale` | Default: `lang` of the closest ancestor, else `"en"`. |
 | `messages` | | Property only: `import pt from "feedback-board/locales/pt"`. A partial object overrides only its keys. |
-| `context` | | Property only: host facts sent with each new card (`{ page, appVersion }`), shown to the team only. |
+| `context` | | Property only: host facts sent with each new card (`{ plan: "pro" }`), shown to the team only. They override the automatic values (see [Bug context](#bug-context)). |
 | `tab` | `tab` (reflected) | `"feature"`, `"bug"` or `"changelog"`; an unconfigured value falls back to the first tab. |
 
 Methods: `reload()`, `compose(kind?)`. Events (`bubbles`, `composed`, after the server confirmed): `card-created` `{ card }`, `card-edited` `{ card }`, `card-removed` `{ cardId, kind }`, `vote-changed` `{ cardId, votedByMe, voters }`, `operator-action` `{ cardId, action, card }`, `updates-seen` `{ cardIds?, unread }`, `tab-changed` `{ tab }`, `board-error` `{ action, error }`. Tabs, kinds, limits, "Share on the public board" default and operator controls come from the server's config; the element has no attributes that change behaviour.
@@ -394,6 +394,51 @@ declare module "react" { namespace JSX { interface IntrinsicElements {
 **Theming.** With no theming the board uses the host's font and text colour and follows the host's light or dark mode through `color-scheme`. A host that switches dark mode with a class adds one line: `.dark feedback-board { color-scheme: dark }`. Tokens, set on the element or any ancestor: `--fb-font`, `--fb-font-size`, `--fb-fg`, `--fb-bg`, `--fb-muted`, `--fb-surface`, `--fb-column-bg`, `--fb-border`, `--fb-accent`, `--fb-accent-fg`, `--fb-danger`, `--fb-focus`, `--fb-radius`, `--fb-gap`, `--fb-column-min`. Parts (`feedback-board::part(card) { ... }`): `header`, `heading`, `tabs`, `tab`, `tab-selected`, `tab-badge`, `updates`, `column`, `column-heading`, `card`, `card-mine`, `card-updated`, `card-private`, `card-title`, `card-body`, `tag`, `vote`, `vote-pressed`, `vote-count`, `button`, `button-primary`, `button-danger`, `form`, `input`, `hints`, `changelog`, `changelog-entry`, `empty`, `error`. Token and part names are semver'd. Browser floor: `light-dark()` and `color-mix()` (Chrome 123, Firefox 120, Safari 17.5).
 
 **Card text is user input.** The element sets it only with `textContent`. If you render cards yourself (hooks, store), never put titles, bodies or changelog text into `innerHTML` or `dangerouslySetInnerHTML`.
+
+### Bug context
+
+Every bug report carries what the team needs to reproduce it, without the user typing anything. The team sees it (operator views, the CLI, the filed issue's trailer); other users and the author never get it back, also on published cards.
+
+| Key | Sent with | Value |
+|---|---|---|
+| `page` | every card | `location.pathname`: never the query string or hash (they carry tokens and personal data) |
+| `appVersion` | every card | the client's `appVersion` option |
+| `browser`, `viewport`, `language` | bug reports | user agent, `1280x720`, `navigator.language` |
+| `error1`..`error3` | bug reports | up to three uncaught errors or unhandled rejections of the last 10 minutes, newest first: `TypeError: x is undefined at app.js:12, 8s before` |
+
+- Errors: the client listens once per page and keeps the last five: message (200 characters), file name and line. Never stack traces, console output or request data; errors from other origins' scripts ("Script error.") are skipped. `captureErrors: false` turns this off.
+- The `context` option is the host hook: an object, or a function called for each card that may be async. Its values override the automatic ones; a hook that throws or takes over 500 ms is skipped and the card is still sent. `context: false` sends no automatic values.
+- The bug form of `<feedback-board>` shows a collapsed "Technical details" list of what will be sent; the user can remove any line (`create({ ..., omitContext: ["browser"] })` in your own UI).
+- The client fits the context into the server's limits (20 keys of `[a-zA-Z][a-zA-Z0-9_]{0,39}`, 500 characters per value, 4 KB): it drops empty values and keys the server would refuse, then automatic keys before yours.
+- The code that builds the context is a small chunk the client loads with `import()` on the first card or preview; readers and voters never download it.
+- Hook values are your responsibility: no emails, names or tokens in keys or values. They reach the tracker too.
+
+Sentry or GlitchTip (same SDK API): the team searches the event id in the tracker, e.g. `https://<host>/organizations/<org>/issues/?query=<id>`.
+
+```ts
+import * as Sentry from "@sentry/browser";
+
+createBoardClient({ baseUrl: "/api/feedback", context: () => ({ sentryEvent: Sentry.lastEventId() ?? "" }) });
+```
+
+PostHog: a link to the session replay, starting 30 seconds before the report.
+
+```ts
+import posthog from "posthog-js";
+
+createBoardClient({
+  baseUrl: "/api/feedback",
+  context: () => ({ replay: posthog.get_session_replay_url({ withTimestamp: true, timestampLookBack: 30 }) }),
+});
+```
+
+App version: pass the build's version or git SHA.
+
+```ts
+createBoardClient({ baseUrl: "/api/feedback", appVersion: process.env.NEXT_PUBLIC_APP_VERSION });
+```
+
+With the web component, create the client yourself and pass it: `el.client = createBoardClient({ ... })`.
 
 ### Languages
 

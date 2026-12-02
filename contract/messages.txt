@@ -41,6 +41,15 @@ ui.changelog.sections.improvements
 ui.closed
 ui.column.count
 ui.column.empty
+ui.context.empty
+ui.context.labels.appVersion
+ui.context.labels.browser
+ui.context.labels.error
+ui.context.labels.language
+ui.context.labels.page
+ui.context.labels.viewport
+ui.context.remove
+ui.context.title
 ui.form.body
 ui.form.bodyPlaceholder.bug
 ui.form.bodyPlaceholder.feature
