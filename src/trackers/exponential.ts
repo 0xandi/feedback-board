@@ -1,6 +1,8 @@
 import { formatCardForTracker, parseTrackerBody } from "../format.js";
+import { refused, send } from "./shared.js";
 import {
   TrackerBusyError,
+  TrackerRejectedError,
   type OutgoingCard,
   type Stage,
   type Tracker,
@@ -133,9 +135,14 @@ export function exponential(options: ExponentialOptions): Tracker {
   const slug = encodeURIComponent(options.formSlug);
   const doFetch = options.fetch ?? fetch;
 
-  /** POSTs JSON; 429 is TrackerBusyError; errors name the server's `error` or the HTTP status, never a ref. */
+  /**
+   * POSTs JSON; 429 is TrackerBusyError. A 4xx, an explicit `ok: false` or an
+   * unreachable server is TrackerRejectedError (nothing was done); a timeout,
+   * 5xx or unreadable answer is a plain error (the outcome is unknown).
+   * Errors name the server's `error` or the HTTP status, never a ref.
+   */
   async function post(path: string, body: unknown, what: string): Promise<Record<string, unknown>> {
-    const response = await doFetch(`${base}/api/forms/${slug}${path}`, {
+    const response = await send(doFetch, "exponential", `${base}/api/forms/${slug}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
@@ -144,11 +151,12 @@ export function exponential(options: ExponentialOptions): Tracker {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (response.status === 429) throw new TrackerBusyError();
-    const json: unknown = await response.json().catch(() => ({}));
+    const json: unknown = await response.json().catch(() => undefined);
     const answer = isObject(json) ? json : {};
     if (!response.ok || answer.ok !== true) {
       const error = typeof answer.error === "string" ? answer.error.slice(0, 200) : `HTTP ${response.status}`;
-      throw new Error(`exponential: ${what}${error}`);
+      const rejected = refused(response.status) || (response.ok && answer.ok === false);
+      throw new (rejected ? TrackerRejectedError : Error)(`exponential: ${what}${error}`);
     }
     return answer;
   }
@@ -169,6 +177,7 @@ export function exponential(options: ExponentialOptions): Tracker {
         { data, honeypot: "", elapsedMs: Math.max(card.fillMs ?? 0, MIN_FILL_MS) },
         "",
       );
+      // The insight exists but cannot be followed: an unknown outcome for sync, never retried.
       if (typeof json.insightRef !== "string" || json.insightRef.length === 0) {
         throw new Error(
           "exponential: no insightRef returned. Switch on \"Let the submitter follow the insight's status\" (exposeStatus) on the form's insight destination.",

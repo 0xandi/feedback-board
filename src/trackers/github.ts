@@ -1,6 +1,8 @@
 import { formatCardForTracker, parseTrackerBody } from "../format.js";
+import { refused, send } from "./shared.js";
 import {
   TrackerBusyError,
+  TrackerRejectedError,
   type OutgoingCard,
   type Stage,
   type Tracker,
@@ -114,7 +116,7 @@ export function githubIssues(options: GitHubIssuesOptions): Tracker {
   let ready: Promise<void> | undefined;
 
   async function call(method: string, url: string, body?: unknown): Promise<Response> {
-    const response = await doFetch(url, {
+    const response = await send(doFetch, "github", url, {
       method,
       headers: {
         accept: "application/vnd.github+json",
@@ -132,12 +134,15 @@ export function githubIssues(options: GitHubIssuesOptions): Tracker {
     return response;
   }
 
-  /** Reads a JSON answer; errors name the HTTP status and GitHub's message, never card text, refs or the token. */
+  /**
+   * Reads a JSON answer; a 4xx is TrackerRejectedError, other failures plain errors.
+   * Errors name the HTTP status and GitHub's message, never card text, refs or the token.
+   */
   async function json(response: Response, what: string): Promise<unknown> {
     const answer: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       const message = isObject(answer) && typeof answer.message === "string" ? `: ${answer.message.slice(0, 200)}` : "";
-      throw new Error(`github: ${what}HTTP ${response.status}${message}`);
+      throw new (refused(response.status) ? TrackerRejectedError : Error)(`github: ${what}HTTP ${response.status}${message}`);
     }
     return answer;
   }
@@ -231,7 +236,13 @@ export function githubIssues(options: GitHubIssuesOptions): Tracker {
     weightCapability: "comment",
 
     async submit(card: OutgoingCard) {
-      await check();
+      try {
+        await check();
+      } catch (error) {
+        // Nothing was filed yet: a failed startup check is a rejection, retried with backoff.
+        if (error instanceof TrackerBusyError || error instanceof TrackerRejectedError) throw error;
+        throw new TrackerRejectedError(error instanceof Error ? error.message : String(error));
+      }
       const formatted = formatCardForTracker(card, { maxLength: MAX_BODY });
       const title = (card.kind === "bug" ? `${BUG_PREFIX}${formatted.title}` : formatted.title).slice(0, MAX_TITLE);
       const key = card.key.replace(/[^A-Za-z0-9_-]/g, "");

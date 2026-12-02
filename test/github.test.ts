@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { TrackerBusyError, USER_INPUT_NOTICE, VISIBILITY_LINE, type OutgoingCard, type WeightSnapshot } from "../src/index.js";
+import { TrackerBusyError, TrackerRejectedError, USER_INPUT_NOTICE, VISIBILITY_LINE, type OutgoingCard, type WeightSnapshot } from "../src/index.js";
 import { githubIssues, stageOf, votesComment, type GitHubIssuesOptions } from "../src/trackers/github.js";
 import { FakeGitHub } from "./github-fake.js";
 
@@ -67,7 +67,7 @@ describe("startup check", () => {
     await tracker.statuses([]);
     gh.next.push({ status: 422, json: { message: "Validation Failed" } });
     const error = await tracker.submit({ ...card, title: "Secret plan", body: "Secret body" }).catch((e: Error) => e);
-    expect(String(error)).toBe("Error: github: issue create failed: HTTP 422: Validation Failed");
+    expect(String(error)).toBe("TrackerRejectedError: github: issue create failed: HTTP 422: Validation Failed");
     expect(String(error)).not.toContain(TOKEN);
   });
 });
@@ -300,6 +300,39 @@ describe("rate limits", () => {
     const { gh, tracker } = await ready();
     gh.next.push({ status: 403, json: { message: "Resource not accessible by personal access token" } });
     await expect(tracker.submit(card)).rejects.toThrow("github: issue create failed: HTTP 403: Resource not accessible by personal access token");
+  });
+
+  it("tells a refusal (4xx, failed startup check, unreachable) from an unknown outcome (5xx, no issue number, timeout)", async () => {
+    const { gh, tracker } = await ready();
+    gh.next.push({ status: 403, json: { message: "Resource not accessible by personal access token" } });
+    await expect(tracker.submit(card)).rejects.toBeInstanceOf(TrackerRejectedError);
+    gh.next.push({ status: 502, json: { message: "Bad gateway" } });
+    const unknown = await tracker.submit(card).catch((e: Error) => e);
+    expect(unknown).not.toBeInstanceOf(TrackerRejectedError);
+    expect(String(unknown)).toBe("Error: github: issue create failed: HTTP 502: Bad gateway");
+    gh.next.push({ status: 201, json: {} });
+    const noNumber = await tracker.submit(card).catch((e: Error) => e);
+    expect(String(noNumber)).toBe("Error: github: issue create failed: no issue number");
+
+    const failedCheck = setup();
+    failedCheck.gh.repoStatus = 401;
+    await expect(failedCheck.tracker.submit(card)).rejects.toBeInstanceOf(TrackerRejectedError);
+    failedCheck.gh.repoStatus = 500;
+    await expect(failedCheck.tracker.submit(card)).rejects.toBeInstanceOf(TrackerRejectedError);
+
+    const refusedConnection = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+    const down = githubIssues({ owner: "acme", repo: "app", token: TOKEN, fetch: (async () => { throw refusedConnection; }) as unknown as typeof fetch });
+    await expect(down.submit(card)).rejects.toThrow(/^github: tracker unreachable \(ECONNREFUSED\)$/);
+    const connectTimeout = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" }) });
+    const dropped = githubIssues({ owner: "acme", repo: "app", token: TOKEN, fetch: (async () => { throw connectTimeout; }) as unknown as typeof fetch });
+    await expect(dropped.submit(card)).rejects.toThrow(/^github: tracker unreachable \(UND_ERR_CONNECT_TIMEOUT\)$/);
+    const slow = (async (url: string, init: RequestInit) => {
+      if (init.method === "POST" && url.endsWith("/issues")) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      return gh.fetch(url, init);
+    }) as unknown as typeof fetch;
+    const late = githubIssues({ owner: "acme", repo: "app", token: TOKEN, fetch: slow });
+    const timeout = await late.submit(card).catch((e: Error) => e);
+    expect(timeout).toBeInstanceOf(DOMException);
   });
 
   it("is busy during the startup check too", async () => {

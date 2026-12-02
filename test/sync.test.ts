@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   TrackerBusyError,
+  TrackerRejectedError,
   type OutgoingCard,
   type Tracker,
   type TrackerStatus,
   type WeightSnapshot,
 } from "../src/index.js";
+import { OUTCOME_UNKNOWN } from "../src/sync.js";
 import { exponential } from "../src/trackers/exponential.js";
 import { githubIssues } from "../src/trackers/github.js";
 import { FakeGitHub } from "./github-fake.js";
@@ -20,7 +22,11 @@ class FakeTracker implements Tracker {
   pushed: WeightSnapshot[][] = [];
   withdrawn: string[] = [];
   states = new Map<string, TrackerStatus>();
+  /** Gets the number of this submit call (1, 2, ...). */
   submitError: ((n: number) => Error | undefined) | undefined;
+  /** Runs inside submit() before it answers, while the card is being filed. */
+  onSubmit: ((card: OutgoingCard) => Promise<void>) | undefined;
+  submitCalls = 0;
   statusError: Error | undefined;
   onStatuses: (() => Promise<void>) | undefined;
   pushError: Error | undefined;
@@ -29,7 +35,8 @@ class FakeTracker implements Tracker {
   private next = 0;
 
   async submit(card: OutgoingCard) {
-    const error = this.submitError?.(this.submitted.length + 1);
+    const error = this.submitError?.(++this.submitCalls);
+    await this.onSubmit?.(card);
     if (error) throw error;
     this.submitted.push(card);
     return { ref: `ref-${++this.next}` };
@@ -57,6 +64,17 @@ const pastEditWindow = () => sql(`UPDATE ${S}.cards SET created_at = now() - int
 const refOf = async (id: string) => String((await sql(`SELECT tracker_ref FROM ${S}.cards WHERE id = $1`, [id]))[0]?.tracker_ref);
 const events = (id: string) => sql(`SELECT from_stage, to_stage FROM ${S}.card_events WHERE card_id = $1 ORDER BY id`, [id]);
 const sync = (b: Awaited<ReturnType<typeof board>>) => b.api.sync({ force: true });
+/** Moves the board's clock forward: every stored time goes back by `minutes`. */
+const advance = async (minutes: number) => {
+  await sql(
+    `UPDATE ${S}.cards SET created_at = created_at - make_interval(mins => $1::int),
+       next_file_at = next_file_at - make_interval(mins => $1::int), filing_since = filing_since - make_interval(mins => $1::int)`,
+    [minutes],
+  );
+  await sql(`UPDATE ${S}.sync_state SET last_synced_at = last_synced_at - make_interval(mins => $1::int)`, [minutes]);
+};
+const filing = async (id: string) =>
+  (await sql(`SELECT sync_attempts, sync_error, tracker_ref, next_file_at IS NOT NULL AS backoff FROM ${S}.cards WHERE id = $1`, [id]))[0];
 
 async function setup(extra: Record<string, unknown> = {}) {
   const tracker = new FakeTracker();
@@ -206,6 +224,32 @@ describe("Exponential published text", () => {
 });
 
 describe("claim and lease", () => {
+  it("answers running to a sync that starts while another is inside the tracker", async () => {
+    const { b, tracker } = await setup();
+    await b.api.create(alice, { kind: "feature", title: "Held" });
+    await pastEditWindow();
+    let second: unknown;
+    tracker.onSubmit = async () => {
+      second = await b.api.sync({ force: true });
+    };
+    expect(await b.api.sync()).toMatchObject({ ran: true, filed: 1 });
+    expect(second).toMatchObject({ ran: false, reason: "running" });
+  });
+
+  it("releases only its own lease", async () => {
+    const { b, tracker } = await setup();
+    await b.api.create(alice, { kind: "feature", title: "Slow" });
+    await pastEditWindow();
+    tracker.onSubmit = async () => {
+      // This run's lease ran out and another run took a new one.
+      await sql(`UPDATE ${S}.sync_state SET running_until = now() + interval '4 minutes'`, []);
+    };
+    expect(await b.api.sync()).toMatchObject({ ran: true });
+    const [state] = await sql(`SELECT running_until IS NOT NULL AS held FROM ${S}.sync_state`, []);
+    expect(state).toEqual({ held: true });
+    expect(await b.api.sync({ force: true })).toMatchObject({ ran: false, reason: "running" });
+  });
+
   it("runs one sync when two start at the same moment", async () => {
     const { b } = await setup();
     const results = await Promise.all([b.api.sync(), b.api.sync()]);
@@ -284,51 +328,224 @@ describe("filing", () => {
     expect(result.error).toBeUndefined();
   });
 
-  it("does not file a card another run is filing, and retries an interrupted filing once its marker is stale", async () => {
-    const { b, tracker } = await setup();
-    const { card } = await b.api.create(alice, { kind: "feature", title: "In flight" });
-    await pastEditWindow();
-    // Another run marked it just now and is waiting for the tracker.
-    await sql(`UPDATE ${S}.cards SET filing_since = now()`, []);
-    expect(await sync(b)).toMatchObject({ filed: 0 });
-    expect(tracker.submitted).toEqual([]);
-    // That run died after submit() but before storing the ref.
-    await sql(`UPDATE ${S}.cards SET filing_since = now() - interval '6 minutes'`, []);
-    expect(await sync(b)).toMatchObject({ filed: 1 });
-    expect(tracker.submitted.map((c) => c.key)).toEqual([card.id]);
-    const [row] = await sql(`SELECT sync_attempts, sync_error, filing_since FROM ${S}.cards WHERE id = $1`, [card.id]);
-    expect(row).toEqual({ sync_attempts: 1, sync_error: null, filing_since: null });
-  });
-
-  it("sends the same key on every retry and counts interrupted filings as attempts", async () => {
+  it("sends the same key on every retry", async () => {
     const { b, tracker } = await setup();
     const { card } = await b.api.create(alice, { kind: "feature", title: "Flaky" });
     await pastEditWindow();
     const keys: string[] = [];
-    tracker.submitError = () => new Error("lost answer");
+    tracker.submitError = (n) => (n === 1 ? new TrackerRejectedError("refused") : undefined);
     const submit = tracker.submit.bind(tracker);
     tracker.submit = async (c) => {
       keys.push(c.key);
       return submit(c);
     };
     await sync(b);
-    await sql(`UPDATE ${S}.cards SET filing_since = now() - interval '6 minutes'`, []); // as if the next run died
-    tracker.submitError = undefined;
+    await advance(1);
     await sync(b);
     expect(keys).toEqual([card.id, card.id]);
-    expect((await sql(`SELECT sync_attempts FROM ${S}.cards WHERE id = $1`, [card.id]))[0]).toEqual({ sync_attempts: 2 });
+    expect((await sql(`SELECT sync_attempts FROM ${S}.cards WHERE id = $1`, [card.id]))[0]).toEqual({ sync_attempts: 1 });
   });
 
-  it("gives up on a card after 5 failed attempts and keeps the last error", async () => {
+  it("does not file a card another run is filing; stops it when that run died, and files it again only after refile()", async () => {
+    const { b, tracker, onError } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Killed mid-call" });
+    await pastEditWindow();
+    // As if a run claimed the card, the tracker created the insight, and the run died before storing the ref.
+    await sql(`UPDATE ${S}.cards SET filing_since = now() WHERE id = $1`, [card.id]);
+    expect(await sync(b)).toMatchObject({ filed: 0, failed: 0 }); // the lease still runs: nobody touches it
+    await advance(6);
+    expect(await sync(b)).toMatchObject({ filed: 0, failed: 1 });
+    await advance(60);
+    expect(await sync(b)).toMatchObject({ filed: 0, failed: 0 });
+    expect(tracker.submitCalls).toBe(0);
+    expect(await sql(`SELECT sync_error, filing_since, sync_attempts FROM ${S}.cards WHERE id = $1`, [card.id])).toEqual([
+      { sync_error: OUTCOME_UNKNOWN, filing_since: null, sync_attempts: 1 },
+    ]);
+    const reports = onError.mock.calls.filter(([, info]) => info.where === "sync.file");
+    expect(reports).toHaveLength(1);
+    expect(reports[0]![1]).toMatchObject({ cardId: card.id });
+    expect(String(reports[0]![0])).toContain("api.refile");
+
+    await b.api.refile(card.id);
+    expect(await sync(b)).toMatchObject({ filed: 1 });
+    expect(tracker.submitted.map((c) => c.key)).toEqual([card.id]);
+  });
+
+  it("retries a rejected card after 1, 5, 30, 120 and 720 minutes, then gives up and keeps the last error", async () => {
     const { b, tracker, onError } = await setup();
     const { card } = await b.api.create(alice, { kind: "feature", title: "Broken" });
     await pastEditWindow();
-    tracker.submitError = (n) => new Error(`rejected ${n}`);
-    for (let i = 0; i < 5; i++) expect(await sync(b)).toMatchObject({ failed: 1, error: expect.stringMatching(/rejected/) });
+    tracker.submitError = (n) => new TrackerRejectedError(`rejected ${n}`);
+    expect(await sync(b)).toMatchObject({ failed: 1, error: "rejected 1" });
+    for (const [i, minutes] of [1, 5, 30, 120, 720].entries()) {
+      await advance(minutes - 1);
+      expect(await sync(b)).toMatchObject({ failed: 0 });
+      await advance(1);
+      expect(await sync(b)).toMatchObject({ failed: 1, error: `rejected ${i + 2}` });
+    }
+    await advance(24 * 60);
     expect(await sync(b)).toMatchObject({ failed: 0 });
-    const [row] = await sql(`SELECT sync_attempts, sync_error, tracker_ref FROM ${S}.cards WHERE id = $1`, [card.id]);
-    expect(row).toEqual({ sync_attempts: 5, sync_error: "rejected 1", tracker_ref: null });
+    expect(tracker.submitCalls).toBe(6);
+    expect(await filing(card.id)).toEqual({ sync_attempts: 6, sync_error: "rejected 6", tracker_ref: null, backoff: true });
+    expect(onError).toHaveBeenCalledTimes(6);
+    expect(onError).toHaveBeenCalledWith(expect.any(TrackerRejectedError), { where: "sync.file", cardId: card.id });
+  });
+});
+
+describe("filing outcomes", () => {
+  it("never submits a card again after a timeout that may have filed it, and reports it once", async () => {
+    const { b, tracker, onError } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Slow tracker" });
+    await pastEditWindow();
+    // The insight is created, then the answer times out.
+    tracker.onSubmit = async (c) => void tracker.submitted.push(c);
+    tracker.submitError = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    expect(await sync(b)).toMatchObject({ filed: 0, failed: 1, error: expect.stringMatching(/may have filed/) });
+    tracker.submitError = undefined;
+    for (const minutes of [1, 10, 60, 24 * 60]) {
+      await advance(minutes);
+      expect(await sync(b)).toMatchObject({ filed: 0, failed: 0 });
+    }
+    expect(tracker.submitted).toHaveLength(1);
+    expect(await filing(card.id)).toEqual({ sync_attempts: 1, sync_error: "outcome unknown", tracker_ref: null, backoff: false });
+    expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(expect.any(Error), { where: "sync.file", cardId: card.id });
+    const reported = onError.mock.calls[0]![0] as Error;
+    expect(reported.message).toMatch(/refile/);
+    expect(reported.cause).toBeInstanceOf(DOMException);
+  });
+
+  it("files a card refused three times exactly once, never calling submit inside the backoff window", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Refused" });
+    await pastEditWindow();
+    tracker.submitError = (n) => (n <= 3 ? new TrackerRejectedError("exponential: Field too long") : undefined);
+    const steps: [number, number][] = [[0, 1], [0, 1], [1, 2], [4, 2], [1, 3], [29, 3], [1, 4], [1000, 4]];
+    for (const [minutes, calls] of steps) {
+      await advance(minutes);
+      await sync(b);
+      expect(tracker.submitCalls).toBe(calls);
+    }
+    expect(tracker.submitted.map((c) => c.key)).toEqual([card.id]);
+    expect(await filing(card.id)).toEqual({ sync_attempts: 3, sync_error: null, tracker_ref: "ref-1", backoff: false });
+  });
+
+  it("files every card that came due during a 10-minute outage once the tracker is back, without refile", async () => {
+    const { b, tracker } = await setup();
+    // Due at minute 0, 3 and 7 of the outage.
+    for (const [title, age] of [["First", 6], ["Second", 2], ["Third", -2]] as const) {
+      await b.api.create(alice, { kind: "feature", title });
+      await sql(`UPDATE ${S}.cards SET created_at = now() - make_interval(mins => $1::int) WHERE title = $2`, [age, title]);
+    }
+    let minute = 0;
+    tracker.submitError = () => (minute < 10 ? new TrackerRejectedError("exponential: tracker unreachable (ECONNREFUSED)") : undefined);
+    for (; minute < 60; minute++) {
+      await sync(b);
+      await advance(1);
+    }
+    expect(tracker.submitted.map((c) => c.title).sort()).toEqual(["First", "Second", "Third"]);
+    const rows = await sql(`SELECT tracker_ref FROM ${S}.cards WHERE tracker_ref IS NULL OR sync_error IS NOT NULL`, []);
+    expect(rows).toEqual([]);
+  });
+
+  it("recovers from an outage where the Exponential host drops packets (connect timeout), without refile", async () => {
+    let down = true;
+    const submitted: string[] = [];
+    const fetch = (async (url: string, init: RequestInit) => {
+      if (down) {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" }),
+        });
+      }
+      if (url.endsWith("/submit")) {
+        submitted.push(JSON.parse(String(init.body)).data.title);
+        return Response.json({ ok: true, insightRef: `sig.ref.${submitted.length}` });
+      }
+      if (url.endsWith("/insights/status")) return Response.json({ ok: true, insights: [] });
+      return Response.json({ ok: true, updated: 0, withdrawn: 0 });
+    }) as unknown as typeof globalThis.fetch;
+    const tracker = exponential({ baseUrl: "https://exp.test", formSlug: "board", fields: { title: "title", body: "body" }, fetch });
+    const b = await board({ tracker, source: "nuro", onError: () => {} });
+    for (const [title, age] of [["First", 6], ["Second", 2], ["Third", -2]] as const) {
+      await b.api.create(alice, { kind: "feature", title });
+      await sql(`UPDATE ${S}.cards SET created_at = now() - make_interval(mins => $1::int) WHERE title = $2`, [age, title]);
+    }
+    for (let minute = 0; minute < 40; minute++) {
+      down = minute < 10;
+      await sync(b);
+      await advance(1);
+    }
+    expect(submitted.sort()).toEqual(["First", "Second", "Third"]);
+    expect(await sql(`SELECT title FROM ${S}.cards WHERE tracker_ref IS NULL OR sync_error IS NOT NULL`, [])).toEqual([]);
+  });
+
+  it("refile() files a card stopped by an unknown outcome on the next sync", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Lost answer" });
+    await pastEditWindow();
+    tracker.submitError = (n) => (n === 1 ? new Error("exponential: HTTP 502") : undefined);
+    await sync(b);
+    await advance(60);
+    expect(await sync(b)).toMatchObject({ filed: 0 });
+    expect(tracker.submitCalls).toBe(1);
+
+    await b.api.refile(card.id);
+    expect(await filing(card.id)).toEqual({ sync_attempts: 0, sync_error: null, tracker_ref: null, backoff: false });
+    expect(await sync(b)).toMatchObject({ filed: 1 });
+    expect(tracker.submitted.map((c) => c.key)).toEqual([card.id]);
+
+    await expect(b.api.refile(card.id)).rejects.toMatchObject({ code: "conflict" });
+    await expect(b.api.refile("00000000-0000-4000-8000-00000000000f")).rejects.toMatchObject({ code: "not_found" });
+    await expect(b.api.refile("nope")).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("clears the backoff with refile()", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Fixed form" });
+    await pastEditWindow();
+    tracker.submitError = (n) => (n === 1 ? new TrackerRejectedError("exponential: Form not found") : undefined);
+    await sync(b);
+    await b.api.refile(card.id);
+    expect(await sync(b)).toMatchObject({ filed: 1 });
+  });
+});
+
+describe("editing while filing", () => {
+  it("refuses edit and delete while the card is being sent, and shows it as not editable", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Racing" });
+    await pastEditWindow();
+    const seen: unknown[] = [];
+    tracker.onSubmit = async () => {
+      seen.push(await b.api.edit(alice, card.id, { title: "Changed" }).catch((e) => e));
+      seen.push(await b.api.remove(alice, card.id).catch((e) => e));
+      seen.push((await b.api.list(alice, { kind: "feature" })).cards[0]?.editable);
+      // Sharing stays changeable (FB-0009).
+      seen.push((await b.api.edit(alice, card.id, { shareable: false })).card.shareable);
+    };
+    expect(await sync(b)).toMatchObject({ filed: 1 });
+    const conflict = { code: "conflict", message: "This card is being sent to the team" };
+    expect(seen).toEqual([expect.objectContaining(conflict), expect.objectContaining(conflict), false, false]);
+    expect((await sql(`SELECT title FROM ${S}.cards WHERE id = $1`, [card.id]))[0]).toEqual({ title: "Racing" });
+    await expect(b.api.refile(card.id)).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("lets the author edit again once a filing marker is stale (the run died)", async () => {
+    const { b } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Stuck" });
+    await sql(`UPDATE ${S}.cards SET filing_since = now() - interval '6 minutes'`, []);
+    expect((await b.api.edit(alice, card.id, { title: "Unstuck" })).card).toMatchObject({ title: "Unstuck", editable: true });
+  });
+
+  it("queues a withdrawal when the card is deleted while being filed", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Forget me" });
+    await pastEditWindow();
+    tracker.onSubmit = async () => void (await b.api.forgetUser(alice.id));
+    expect(await sync(b)).toMatchObject({ filed: 0 });
+    expect(await sql(`SELECT id FROM ${S}.cards WHERE id = $1`, [card.id])).toEqual([]);
+    // Queued in the file phase and withdrawn by the same run's withdraw phase.
+    expect(tracker.withdrawn).toEqual(["ref-1"]);
   });
 });
 

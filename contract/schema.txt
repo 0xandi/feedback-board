@@ -15,6 +15,7 @@ column cards.hidden_at timestamp with time zone
 column cards.id uuid not null default gen_random_uuid()
 column cards.kind text not null
 column cards.locale text
+column cards.next_file_at timestamp with time zone
 column cards.published_at timestamp with time zone
 column cards.search_text text not null default ''::text
 column cards.shareable boolean not null default false

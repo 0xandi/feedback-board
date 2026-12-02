@@ -18,6 +18,7 @@ import {
   type TrackerStatus,
   type Transaction,
   TrackerBusyError,
+  TrackerRejectedError,
   type UpdatedCard,
   type WeightSnapshot,
 } from "feedback-board";
@@ -43,7 +44,7 @@ class MemoryTracker implements Tracker {
   async submit(_card: OutgoingCard) {
     const mode = this.nextSubmit;
     this.nextSubmit = null;
-    if (mode === "fail") throw new Error("tracker rejected the card");
+    if (mode === "fail") throw new TrackerRejectedError("tracker rejected the card");
     if (mode === "busy") throw new TrackerBusyError();
     return { ref: `ref-${++this.next}` };
   }
@@ -154,13 +155,18 @@ async function trackedBoard(db: Driver, schema: string) {
   const { card: gone } = await api.create(carol, { kind: "bug", title: "Logo is blurry" });
   // Past the 5-minute edit window, so sync files them.
   await db.sql(`UPDATE ${schema}.cards SET created_at = now() - interval '6 minutes'`, []);
-  // A failed submit counts an attempt; a busy tracker releases the card and stops the phase.
+  // A rejected submit counts an attempt and backs off; a busy tracker releases the card and stops the phase.
   tracker.nextSubmit = "fail";
   expect(await api.sync({ force: true })).toMatchObject({ ran: true, filed: 2, failed: 1 });
   expect(onError).toHaveBeenCalledTimes(1);
   onError.mockClear();
-  const [failed] = await db.sql(`SELECT sync_attempts, filing_since FROM ${schema}.cards WHERE tracker_ref IS NULL`, []);
-  expect(failed).toMatchObject({ sync_attempts: 1, filing_since: null });
+  const [failed] = await db.sql(
+    `SELECT sync_attempts, filing_since, next_file_at > now() AS backoff FROM ${schema}.cards WHERE tracker_ref IS NULL`,
+    [],
+  );
+  expect(failed).toMatchObject({ sync_attempts: 1, filing_since: null, backoff: true });
+  // Past the backoff, so the next sync tries it again.
+  await db.sql(`UPDATE ${schema}.cards SET next_file_at = now() - interval '1 second' WHERE tracker_ref IS NULL`, []);
   tracker.nextSubmit = "busy";
   expect(await api.sync({ force: true })).toMatchObject({ ran: true, filed: 0, throttled: true });
   const [released] = await db.sql(`SELECT sync_attempts, filing_since FROM ${schema}.cards WHERE tracker_ref IS NULL`, []);
