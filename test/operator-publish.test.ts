@@ -85,17 +85,48 @@ describe("operator publish with a tracker", () => {
     const { b, tracker, card } = await tracked({ shareDefault: undefined });
     tracker.states.set("ref-1", { stage: "planned", published: true });
     await syncNow(b);
-    await expect(b.api.publish(op, card.id)).rejects.toMatchObject({ code: "conflict" });
+    // Unpublished by the operator: stays hidden even once the author shares it.
+    const { card: off } = await b.api.publish(op, card.id, { on: false });
+    expect(off).toMatchObject({ published: false, shareable: false });
+    await b.api.edit(alice, card.id, { shareable: true });
+    expect(await ids(b, bob)).toEqual([]);
+    await b.api.edit(alice, card.id, { shareable: false });
+
+    // With a tracker the decision is recorded before the author shares (no conflict),
+    // but the card stays invisible to others until she does.
+    const res = await request(b, "POST", `/cards/${card.id}/publish`, { user: op, body: { on: true } });
+    expect(res.status).toBe(200);
+    expect((await res.json()).card).toMatchObject({ published: true, shareable: false });
+    expect(await ids(b, bob)).toEqual([]);
+    await syncNow(b);
     expect(await ids(b, bob)).toEqual([]);
 
     await b.api.edit(alice, card.id, { shareable: true });
-    await b.api.publish(op, card.id);
     expect(await ids(b, bob)).toEqual([card.id]);
     // The author withdraws consent after the operator published: hidden again.
     await b.api.edit(alice, card.id, { shareable: false });
     expect(await ids(b, bob)).toEqual([]);
     await syncNow(b);
     expect(await ids(b, bob)).toEqual([]);
+  });
+
+  it("after the tracker is removed, operators publish and unpublish through published_at again", async () => {
+    const { b, card } = await tracked();
+    await b.api.publish(op, card.id);
+    const noTracker = await board();
+
+    const { card: off } = await noTracker.api.publish(op, card.id, { on: false });
+    expect(off.published).toBe(false);
+    expect(await ids(noTracker, bob)).toEqual([]);
+    expect(await sql(`SELECT operator_published, published_at FROM ${S}.cards WHERE id = $1`, [card.id])).toEqual([
+      { operator_published: null, published_at: null },
+    ]);
+
+    // A leftover unpublish decision does not block publishing either.
+    await b.api.publish(op, card.id, { on: false });
+    const { card: on } = await noTracker.api.publish(op, card.id);
+    expect(on.published).toBe(true);
+    expect(await ids(noTracker, bob)).toEqual([card.id]);
   });
 
   it("keeps operator-rewritten text when the tracker brings different text", async () => {

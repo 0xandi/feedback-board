@@ -586,10 +586,14 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       );
     },
 
+    /**
+     * Without a tracker: publication follows published_at, so a decision left from
+     * tracker mode (operator_published) is cleared or it would win (FB-0009).
+     */
     async setPublished(q: Sql, id: string, on: boolean) {
       await q(
         `UPDATE ${s}.cards SET published_at = CASE WHEN $2::boolean THEN coalesce(published_at, now()) END,
-           updated_at = now() WHERE id = $1::uuid`,
+           operator_published = NULL, updated_at = now() WHERE id = $1::uuid`,
         [id, on],
       );
     },
