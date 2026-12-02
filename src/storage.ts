@@ -112,6 +112,16 @@ const iso = (v: unknown) => new Date(v as string).toISOString();
 const json = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
 
 /**
+ * Whether a card counts as published (FB-0009 amendment of 2026-12-01): the
+ * operator decision when one is set, else the tracker's state or, without a
+ * tracker, the operator's `published_at`. Sync writes only `published_at`.
+ */
+export function publishedSql(alias?: string): string {
+  const c = alias ? `${alias}.` : "";
+  return `coalesce(${c}operator_published, ${c}published_at IS NOT NULL)`;
+}
+
+/**
  * The visibility predicate, shared by list, similar, vote, edit, operator
  * lookups and the Updates feed. Same space; operators see everything there;
  * others never see hidden cards, always see their own, and see other users'
@@ -131,7 +141,7 @@ const kindsIn = (visibility: Record<CardKind, VisibilityMode>, mode: VisibilityM
 
 /** Whether other users of the space see card `c` (not hidden is checked by the caller). */
 function shownToOthersSql(p: Params, visibility: Record<CardKind, VisibilityMode>): string {
-  return `(c.published_at IS NOT NULL AND (c.by_team OR (c.shareable AND (
+  return `(${publishedSql("c")} AND (c.by_team OR (c.shareable AND (
       c.kind = ANY(${p.add(kindsIn(visibility, "public"))}::text[])
       OR (c.kind = ANY(${p.add(kindsIn(visibility, "resolved"))}::text[]) AND c.stage = 'done')))))`;
 }
@@ -159,7 +169,7 @@ function recentSql(p: Params, v: Viewer): string {
 function columns(s: string, p: Params, userId: string): string {
   const user = p.add(userId);
   return `c.id, c.space, c.author_id, c.by_team, c.kind, c.title, c.body, c.locale, c.context, c.stage,
-    c.stage_changed_at, c.published_at IS NOT NULL AS published, c.hidden_at IS NOT NULL AS hidden,
+    c.stage_changed_at, ${publishedSql("c")} AS published, c.hidden_at IS NOT NULL AS hidden,
     c.tracker_ref, coalesce(c.filing_since >= now() - interval '${FILING_LEASE}', false) AS filing, c.merged_into, m.title AS merged_title, m.stage AS merged_stage,
     m.stage_changed_at AS merged_stage_changed_at, c.shareable, c.vote_count, c.weight, c.created_at, c.updated_at,
     EXISTS (SELECT 1 FROM ${s}.votes v WHERE v.card_id = c.id AND v.user_id = ${user}) AS voted`;
@@ -420,7 +430,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
         sql,
         v,
         (p) => `c.author_id IS NOT NULL AND c.hidden_at IS NULL AND c.merged_into IS NULL
-          AND c.published_at IS NULL AND c.stage = 'received'
+          AND NOT ${publishedSql("c")} AND c.stage = 'received'
           AND (${p.add(kind)}::text IS NULL OR c.kind = ${p.add(kind)})`,
         `ORDER BY c.created_at, c.id LIMIT ${Math.trunc(limit)}`,
       );
@@ -514,11 +524,12 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       return id;
     },
 
-    async updateText(q: Sql, id: string, text: { title?: string; body?: string; searchText: string }) {
+    /** `byOperator`: an operator rewrite with publish, which tracker text never replaces (FB-0009). */
+    async updateText(q: Sql, id: string, text: { title?: string; body?: string; searchText: string; byOperator?: boolean }) {
       await q(
         `UPDATE ${s}.cards SET title = coalesce($2, title), body = coalesce($3, body), search_text = $4,
-           updated_at = now() WHERE id = $1::uuid`,
-        [id, text.title ?? null, text.body ?? null, text.searchText],
+           operator_text = operator_text OR $5::boolean, updated_at = now() WHERE id = $1::uuid`,
+        [id, text.title ?? null, text.body ?? null, text.searchText, text.byOperator === true],
       );
     },
 
@@ -583,6 +594,11 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       );
     },
 
+    /** With a tracker: the operator decision, which sync never changes (FB-0009). */
+    async setOperatorPublished(q: Sql, id: string, on: boolean) {
+      await q(`UPDATE ${s}.cards SET operator_published = $2::boolean, updated_at = now() WHERE id = $1::uuid`, [id, on]);
+    },
+
     /** Ids of the cards merged into this one. */
     async mergedIds(q: Sql, id: string): Promise<string[]> {
       const rows = await q(`SELECT id FROM ${s}.cards WHERE merged_into = $1::uuid ORDER BY id`, [id]);
@@ -602,7 +618,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     async lockCards(q: Sql, ids: string[], space: string) {
       const rows = await q(
         `SELECT id, kind, stage, merged_into, merged_by, by_team, shareable,
-           published_at IS NOT NULL AS published, hidden_at IS NOT NULL AS hidden
+           ${publishedSql()} AS published, hidden_at IS NOT NULL AS hidden
          FROM ${s}.cards WHERE id = ANY($1::uuid[]) AND space = $2 ORDER BY id FOR UPDATE`,
         [ids, space],
       );
@@ -624,7 +640,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     async releaseIfNotShown(q: Sql, id: string, visibility: Record<CardKind, VisibilityMode>): Promise<CardEvent[]> {
       const [row] = await q(
         `SELECT id, kind, stage, merged_into, merged_by, by_team, shareable,
-           published_at IS NOT NULL AS published, hidden_at IS NOT NULL AS hidden
+           ${publishedSql()} AS published, hidden_at IS NOT NULL AS hidden
          FROM ${s}.cards WHERE id = $1::uuid`,
         [id],
       );
@@ -663,7 +679,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       const follows = await forgetFollows(q, s, userId);
       await q(`DELETE FROM ${s}.rate_limits WHERE user_id = $1`, [userId]);
       const deleted = await q(
-        `DELETE FROM ${s}.cards WHERE author_id = $1 AND published_at IS NULL RETURNING tracker_ref`,
+        `DELETE FROM ${s}.cards WHERE author_id = $1 AND NOT ${publishedSql()} RETURNING tracker_ref`,
         [userId],
       );
       const [anonymised] = await q(
@@ -683,14 +699,14 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
 
     async exportUser(userId: string): Promise<Omit<UserExport, "userId" | "exportedAt">> {
       const cards = await sql(
-        `SELECT id, space, kind, title, body, locale, context, stage, shareable, published_at IS NOT NULL AS published,
+        `SELECT id, space, kind, title, body, locale, context, stage, shareable, ${publishedSql()} AS published,
            hidden_at IS NOT NULL AS hidden, created_at, updated_at
          FROM ${s}.cards WHERE author_id = $1 ORDER BY created_at`,
         [userId],
       );
       const votes = await sql(
         `SELECT v.card_id, v.segment, v.factor, v.created_at,
-           CASE WHEN c.published_at IS NOT NULL THEN c.title END AS card_title
+           CASE WHEN ${publishedSql("c")} THEN c.title END AS card_title
          FROM ${s}.votes v JOIN ${s}.cards c ON c.id = v.card_id
          WHERE v.user_id = $1 ORDER BY v.created_at`,
         [userId],

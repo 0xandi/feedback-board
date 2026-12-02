@@ -383,7 +383,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
       const linked = await cardOfRef(q, row, status.duplicateOf);
       await storage.lockGroup(q, linked ? [row.id, linked] : [row.id], row.space);
       const [card] = await q(
-        `SELECT kind, stage, published_at IS NOT NULL AS published, merged_into, merged_by, by_team, title, body,
+        `SELECT kind, stage, published_at IS NOT NULL AS published, merged_into, merged_by, by_team, title, body, operator_text,
            (status_read_at > $2::timestamptz OR stage_changed_at > $2::timestamptz) AS stale
          FROM ${s}.cards WHERE id = $1::uuid FOR UPDATE`,
         [row.id, startedAt],
@@ -400,6 +400,8 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
         }
       }
 
+      // published_at holds the tracker's state; the operator decision
+      // (operator_published) overrides it and is never changed here (FB-0009).
       const published = byTeam ? Boolean(card.published) : status.published === true;
       if (published !== Boolean(card.published)) {
         await q(
@@ -421,8 +423,9 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
         }
       }
 
-      // Text the team rewrote in the tracker replaces the card text once published (FB-0009).
-      if (published && !byTeam) {
+      // Text the team rewrote in the tracker replaces the card text once published,
+      // unless an operator rewrote it on the board (FB-0009).
+      if (published && !byTeam && !card.operator_text) {
         const title = typeof status.title === "string" ? status.title.trim().slice(0, config.limits.titleMax) : "";
         const body = typeof status.body === "string" ? status.body.trim().slice(0, config.limits.bodyMax) : undefined;
         const newTitle = title.length > 0 && title !== card.title ? title : undefined;

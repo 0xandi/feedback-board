@@ -13,7 +13,7 @@ import { SCHEMA_VERSION } from "../../src/index.js";
 import { MIGRATIONS, migrateTo } from "../../src/migrations.js";
 // @ts-expect-error plain JS helper shared with the contract snapshot
 import { introspect } from "../../scripts/introspect.mjs";
-import { alice, make, S, sql, transaction } from "../helpers.js";
+import { alice, bob, make, S, sql, transaction } from "../helpers.js";
 
 const fixture = (version: number) => new URL(`./fixtures/${version}.sql`, import.meta.url);
 const lock = JSON.parse(readFileSync("migrations.lock.json", "utf8")) as { releases: Record<string, string> };
@@ -95,6 +95,19 @@ describe("upgrade", () => {
       { id: "00000000-0000-4000-8000-000000000001", sync_attempts: 2, sync_error: "exponential: Field too long" },
       { id: "00000000-0000-4000-8000-000000000002", sync_attempts: 5, sync_error: "outcome unknown" },
     ]);
+  });
+
+  it("from version 8 keeps tracker-published cards visible: no operator decision is set", async () => {
+    await migrateTo(transaction, S, 8);
+    await seed(8);
+    await sql(`UPDATE ${S}.cards SET tracker_ref = 'EXP-9' WHERE id = '00000000-0000-4000-8000-000000000001'`, []);
+    await make().api.migrate();
+    expect(await sql(`SELECT id, operator_published, operator_text FROM ${S}.cards ORDER BY id`, [])).toEqual([
+      { id: "00000000-0000-4000-8000-000000000001", operator_published: null, operator_text: false },
+      { id: "00000000-0000-4000-8000-000000000002", operator_published: null, operator_text: false },
+    ]);
+    const seen = (await make().api.list(bob, { kind: "feature" })).cards;
+    expect(seen).toEqual([expect.objectContaining({ id: "00000000-0000-4000-8000-000000000001", published: true })]);
   });
 
   it("from version 6 marks cards imported without filing as imported", async () => {
