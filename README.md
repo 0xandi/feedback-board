@@ -21,7 +21,7 @@ It is a library, not a service. It runs inside your app, on your Postgres databa
 
 - No login, sessions or user table. Your `getUser(request)` returns `{ id, space? }` of the signed-in user.
 - No HTML. Card text is plain text; the UI sets it with `textContent` only. **If you render card text yourself, never insert it as HTML.**
-- No user data to the tracker: no user id, name or space.
+- No user id, name or space to the tracker. The tracker gets the card's title and body, its kind, the author's sharing choice, its locale and every context line (in a trailer below the body), so never put personal data in context keys or values.
 - No SQL built from input. Every value is a query parameter; the schema name is validated.
 - No mail or push notifications.
 
@@ -283,7 +283,7 @@ import { exponential } from "feedback-board/exponential";
 createBoard({
   // ...
   tracker: exponential({
-    baseUrl: "https://www.exponential.im",
+    baseUrl: "https://www.exponential.im", // https only; plain http only for localhost and 127.0.0.1
     // A public form whose insight destination has "Let the submitter follow the
     // insight's status" on. `kind` is the form field mapped to the insight's category.
     formSlug: "my-board",
@@ -297,7 +297,7 @@ createBoard({
 
 **Sync** files new cards, reads stage and publication back and pushes changed weight snapshots. It starts by itself after a board read when the last sync is older than 60 seconds (through `waitUntil`; without it the sync runs detached), and from `POST /sync` with `Authorization: Bearer <syncSecret>` for boards nobody opens. One sync runs at a time across all instances (advisory lock plus a 5-minute lease); a sync within 60 seconds of the last returns `{ ran: false, reason: "recent" }`. `api.sync({ force: true })` skips the gap, for tests and scripts. Failures go to `onError` and `sync_state.last_error`, never into a user's request.
 
-Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed; a card that fails 5 times is left with its last error. Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change (Exponential stores the voter count per insight; weight stays in the board for now). A duplicate in Exponential shows on the board with the canonical's stage and stays unpublished unless it was published itself. Refs never leave the server.
+Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed; a card that fails 5 times is left with its last error. Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change (Exponential stores the voter count per insight; weight stays in the board for now). A duplicate in Exponential shows on the board with the canonical's stage and stays unpublished unless it was published itself; it is merged into the canonical's card only when Exponential names the canonical (`canonicalRef` on the status row; Exponential does not send it today, see ADR-0005). Published text replaces the card text without the user-input notice, the trailer and the "[Bug] " prefix, so a published insight whose text the team did not rewrite shows exactly what the author wrote. Refs never leave the server.
 
 ### GitHub Issues
 
