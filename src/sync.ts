@@ -7,6 +7,7 @@
  * its own TrackerBusyError or error and never undoes another phase's writes.
  * Refs never leave the server: not in results, `sync_error` or `last_error`.
  */
+import { background, safeReport } from "./background.js";
 import { configFor, type ResolvedConfig } from "./config.js";
 import { searchText } from "./search.js";
 import { FILING_LEASE, shownToOthers, type Storage } from "./storage.js";
@@ -93,13 +94,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
   const notify = createNotifier(config, sql, s);
   let lastLazyCheck = -Infinity;
 
-  function report(error: unknown, where: string, cardId?: string) {
-    try {
-      config.onError(error, cardId ? { where, cardId } : { where });
-    } catch {
-      // a throwing onError must not break sync
-    }
-  }
+  const report = (error: unknown, where: string, cardId?: string) => safeReport(config.onError, error, where, cardId);
 
   /** "ok" with the lease it set (its end in microseconds, the run's token), or why not. */
   async function claim(force: boolean): Promise<{ lease: string } | "running" | "recent"> {
@@ -580,11 +575,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
         );
         if (state?.due) await sync();
       })().catch((error) => report(error, "sync"));
-      try {
-        config.raw.waitUntil?.(promise);
-      } catch (error) {
-        report(error, "waitUntil");
-      }
+      background(promise, config.raw.waitUntil, config.onError);
     },
   };
 }

@@ -3,6 +3,7 @@
  * writes it. Every source's output goes through `normaliseEntries`, so the
  * board only ever hands out plain text in the `ChangelogEntry` shape.
  */
+import { background, safeReport } from "./background.js";
 import type { ChangelogEntry, ChangelogResult, ChangelogSection, ChangelogSource, Tracker } from "./types.js";
 
 export const MAX_ENTRIES = 50;
@@ -184,13 +185,7 @@ export function createChangelogCache(options: {
   let stale = false;
   let inFlight: Promise<void> | null = null;
 
-  function report(error: unknown) {
-    try {
-      options.onError(error, { where: "changelog" });
-    } catch {
-      // a throwing onError must not surface either
-    }
-  }
+  const report = (error: unknown) => safeReport(options.onError, error, "changelog");
 
   function refresh(src: ChangelogSource): Promise<void> {
     inFlight ??= (async () => {
@@ -224,12 +219,7 @@ export function createChangelogCache(options: {
       await refresh(source);
       return result();
     }
-    const background = refresh(source);
-    try {
-      options.waitUntil?.(background);
-    } catch (error) {
-      report(error);
-    }
+    background(refresh(source), options.waitUntil, options.onError);
     return result();
   };
 }

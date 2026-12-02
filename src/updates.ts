@@ -8,6 +8,7 @@
  * Every SQL helper takes the query function `q`: the host `sql` or a
  * transaction handle. Card visibility is storage's predicate, never redone here.
  */
+import { background, safeReport } from "./background.js";
 import { configFor, type ResolvedConfig } from "./config.js";
 import { Params, visibleSql, type Viewer } from "./storage.js";
 import type { Sql, Stage, Update, UpdatedCard, UpdatesResult } from "./types.js";
@@ -218,14 +219,6 @@ export async function pruneEvents(q: Sql, s: string): Promise<number> {
 export function createNotifier(config: ResolvedConfig, sql: Sql, s: string) {
   const hook = config.raw.onUpdate;
 
-  function report(error: unknown, where: string, cardId?: string) {
-    try {
-      config.onError(error, cardId ? { where, cardId } : { where });
-    } catch {
-      // a throwing onError must not surface either
-    }
-  }
-
   async function prepare(event: CardEvent, exclude: string | null): Promise<[UpdatedCard, string[]] | null> {
     const [card] = await sql(
       `SELECT c.space, c.kind, c.title, c.hidden_at IS NOT NULL AS hidden, c.merged_into IS NOT NULL AS merged
@@ -276,14 +269,10 @@ export function createNotifier(config: ResolvedConfig, sql: Sql, s: string) {
           const call = await prepare(event, exclude);
           if (call) await hook(...call);
         } catch (error) {
-          report(error, "onUpdate", event.cardId);
+          safeReport(config.onError, error, "onUpdate", event.cardId);
         }
       }
     })();
-    try {
-      config.raw.waitUntil?.(promise);
-    } catch (error) {
-      report(error, "waitUntil");
-    }
+    background(promise, config.raw.waitUntil, config.onError);
   };
 }
