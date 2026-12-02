@@ -1,7 +1,9 @@
 DELETE /cards/:id
 GET /cards
+GET /cards/:id
 GET /changelog
 GET /similar
+GET /triage
 GET /updates
 PATCH /cards/:id
 POST /cards

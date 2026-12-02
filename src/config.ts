@@ -1,3 +1,4 @@
+import { validateOperatorKeys } from "./keys.js";
 import { assertSchemaName } from "./migrations.js";
 import {
   KINDS,
@@ -5,6 +6,7 @@ import {
   type BoardConfig,
   type CardKind,
   type Limits,
+  type OperatorKey,
   type SpaceSettings,
   type Stage,
   type Tab,
@@ -27,6 +29,7 @@ export interface ResolvedConfig extends SpaceConfig {
   schema: string;
   limits: Limits;
   onError: NonNullable<BoardConfig["onError"]>;
+  operatorKeys: OperatorKey[];
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -36,6 +39,7 @@ export const DEFAULT_LIMITS: Limits = {
   votesPerMinute: 30,
   titleMax: 120,
   bodyMax: 4000,
+  operatorKeyRequestsPerMinute: 120,
 };
 
 const MODES: readonly VisibilityMode[] = ["public", "resolved", "private"];
@@ -46,6 +50,7 @@ const CONFIG_KEYS = new Set([
   "sql", "transaction", "getUser", "isOperator", "schema", "tracker", "changelog",
   "waitUntil", "syncSecret", "source", "resolveNames", "visibility", "shareDefault", "kinds", "tabs",
   "showAuthors", "updateStages", "limits", "onCardCreated", "onUpdate", "onError", "settings",
+  "operatorKeys", "onOperatorRequest",
 ]);
 const SETTINGS_KEYS = new Set(["visibility", "kinds", "tabs", "showAuthors", "updateStages", "limits"]);
 
@@ -167,7 +172,7 @@ export function resolveConfig(input: BoardConfig): ResolvedConfig {
   for (const key of ["sql", "transaction", "getUser"]) {
     if (typeof config[key] !== "function") fail(`\`${key}\` is required and must be a function`);
   }
-  for (const key of ["isOperator", "waitUntil", "resolveNames", "onCardCreated", "onUpdate", "onError", "settings"]) {
+  for (const key of ["isOperator", "waitUntil", "resolveNames", "onCardCreated", "onUpdate", "onError", "settings", "onOperatorRequest"]) {
     optionalFunction(config, key);
   }
   const schema = config.schema === undefined ? "feedback_board" : config.schema;
@@ -205,7 +210,9 @@ export function resolveConfig(input: BoardConfig): ResolvedConfig {
     input.onError ??
     ((error: unknown, where: { where: string; cardId?: string }) => console.error(`feedback-board: ${where.where} failed`, error));
 
-  return { ...space, raw: input, schema, limits, onError, shareDefault: shareDefaultOf(config.shareDefault) };
+  const operatorKeys = validateOperatorKeys(config.operatorKeys);
+
+  return { ...space, raw: input, schema, limits, onError, shareDefault: shareDefaultOf(config.shareDefault), operatorKeys };
 }
 
 /** The config for one space: the board config merged with `settings(space)`. */

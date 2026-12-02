@@ -153,6 +153,8 @@ export interface Limits {
   titleMax: number;
   /** Default 4000. */
   bodyMax: number;
+  /** Requests per operator key per minute (FB-0013). Default 120. */
+  operatorKeyRequestsPerMinute: number;
 }
 
 /** Per-space overrides returned by `settings(space)`. */
@@ -351,6 +353,51 @@ export interface BoardConfig {
   onError?: (error: unknown, where: { where: string; cardId?: string }) => void;
   /** Per-space overrides of display and visibility keys. */
   settings?: (space: string) => SpaceSettings | Promise<SpaceSettings>;
+  /**
+   * Hashed operator keys for the `feedback-board` CLI (FB-0013). Without keys,
+   * `Authorization: Bearer fbk_...` is refused and operator routes need a
+   * signed-in operator. Usually `parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS)`.
+   */
+  operatorKeys?: OperatorKey[];
+  /** Runs after every request made with `Bearer fbk_...`, valid or not (a log). Never fails the request. */
+  onOperatorRequest?: (request: OperatorRequest) => void | Promise<void>;
+}
+
+/** An operator key as the host stores it: the SHA-256 of the key, never the key (FB-0013). */
+export interface OperatorKey {
+  /** `[a-z0-9-]{1,40}`, unique. Requests made with the key act as user `key:<name>`. */
+  name: string;
+  /** Hex SHA-256 of the key, as `feedback-board key create` prints it. */
+  sha256: string;
+  /** ISO date or date-time when the key stops working (a date alone is 00:00 UTC). At most one year ahead. */
+  expires: string;
+  /** Only GET routes. Default false (full operator rights). */
+  readOnly?: boolean;
+}
+
+/** What `onOperatorRequest` receives for each request made with `Authorization: Bearer fbk_...`. */
+export interface OperatorRequest {
+  /** The key's name; null when the token matches no configured key (unknown, malformed or removed). Such requests get 401. */
+  key: string | null;
+  method: string;
+  /** The request path as received (without the query). */
+  path: string;
+  cardId?: string;
+  /** The response status. */
+  status: number;
+}
+
+/** What `api.triage()` and `GET /triage` return: user cards waiting for the team, oldest first. */
+export interface TriageResult {
+  cards: Card[];
+}
+
+/** What `api.get()` and `GET /cards/:id` return to an operator. */
+export interface CardDetail {
+  /** With operator fields (context, hidden, filed, shareable). */
+  card: Card;
+  /** The cards merged into this one, oldest first. */
+  merged: { id: string; title: string; author: "user" | "team" }[];
 }
 
 export interface UserExport {

@@ -4,6 +4,9 @@
   "description": "A minimal in-app feature request and bug board. Library, not a service: runs inside your app, on your database and your users.",
   "license": "MIT",
   "type": "module",
+  "bin": {
+    "feedback-board": "./dist/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

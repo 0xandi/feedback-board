@@ -10,7 +10,7 @@ export type BoardErrorCode =
 export interface BoardErrorDetail {
   field?: "kind" | "title" | "body" | "context" | "stage" | "of" | "on" | "space" | "user" | "q" | "row" | "limit" | "cardIds" | "shareable";
   max?: number;
-  limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute";
+  limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute" | "operatorKeyRequestsPerMinute";
   retryAfter?: number;
 }
 

@@ -131,6 +131,16 @@ export const MIGRATIONS: readonly Migration[] = [
     // published (FB-0009 amendment). Off by default; existing rows stay private.
     up: (s) => [`ALTER TABLE ${s}.cards ADD COLUMN shareable boolean NOT NULL DEFAULT false`],
   },
+  {
+    version: 4,
+    name: "operator key rate limits",
+    // rate_limits.action 'operator': requests per operator key per minute,
+    // in rows keyed user_id 'key:<name>' (FB-0013).
+    up: (s) => [
+      `ALTER TABLE ${s}.rate_limits DROP CONSTRAINT rate_limits_action_check`,
+      `ALTER TABLE ${s}.rate_limits ADD CONSTRAINT rate_limits_action_check CHECK (action IN ('create','vote','operator'))`,
+    ],
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

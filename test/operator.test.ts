@@ -78,3 +78,31 @@ describe("markDuplicate", () => {
     expect(card.voters).toBe(1);
   });
 });
+
+describe("triage and get", () => {
+  it("are for operators only and validate kind and limit", async () => {
+    const b = await board();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode" });
+    await expect(b.api.triage(alice)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(b.api.get(alice, card.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(b.api.triage(op, { kind: "idea" as never })).rejects.toMatchObject({ code: "invalid", detail: { field: "kind" } });
+    for (const limit of [0, 101, 1.5, Number.NaN]) {
+      await expect(b.api.triage(op, { limit })).rejects.toMatchObject({ code: "invalid", detail: { field: "limit", max: 100 } });
+    }
+    expect((await b.api.triage(op, { kind: "bug" })).cards).toEqual([]);
+    expect((await b.api.triage(op)).cards).toEqual([expect.objectContaining({ id: card.id, context: null, shareable: true })]);
+    await expect(b.api.get(op, "not-a-card")).rejects.toMatchObject({ code: "not_found" });
+    expect(await b.api.get(op, card.id)).toEqual({ card: expect.objectContaining({ id: card.id, hidden: false }), merged: [] });
+  });
+
+  it("triage leaves out anonymised cards of forgotten users and other spaces", async () => {
+    const b = await board();
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Will be forgotten" });
+    await b.api.create({ id: "dora", space: "acme" }, { kind: "feature", title: "Acme card" });
+    await b.api.publish(op, card.id);
+    await b.api.forgetUser("alice");
+    await b.api.publish(op, card.id, { on: false });
+    expect((await b.api.triage(op)).cards).toEqual([]);
+    expect((await b.api.triage({ id: "op", space: "acme" })).cards.map((c) => c.title)).toEqual(["Acme card"]);
+  });
+});

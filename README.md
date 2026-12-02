@@ -180,6 +180,8 @@ Give the board a database role limited to its schema where you can.
 | POST | `/cards/:id/publish` | operator, no tracker; 409 when the author did not share the card | `{ on?, title?, body? }` | 200 `{ card }` |
 | POST | `/cards/:id/stage` | operator, no tracker | `{ stage }` | 200 `{ card }` |
 | POST | `/cards/:id/duplicate` | operator, no tracker | `{ of: id \| null }` | 200 `{ card }` |
+| GET | `/triage?kind=&limit=` | operator | | 200 `{ cards }`: user cards not hidden, merged or published, stage received, oldest first (`limit` 1 to 100, default 20) |
+| GET | `/cards/:id` | operator | | 200 `{ card, merged }`: the card with context, and the cards merged into it |
 | POST | `/sync` | cron, `Authorization: Bearer <syncSecret>` | | 200 |
 
 Writes need `content-type: application/json` (an empty body counts as `{}`) and at most 64 KB. Every response has `cache-control: no-store`, except `GET /changelog` (`private, max-age=60`).
@@ -189,14 +191,46 @@ Errors: `{ error: { code, message, detail? } }`. `message` is English and safe t
 | Code | Status | When |
 |---|---|---|
 | `invalid` | 400 | bad input (`detail.field`, `detail.max`) |
-| `unauthorized` | 401 | no user |
+| `unauthorized` | 401 | no user, or an operator key that is unknown, malformed or expired |
 | `forbidden` | 403 | not an operator, the tracker owns the action, or not your card |
 | `not_found` | 404 | unknown route or card not visible in your space |
 | `conflict` | 409 | the card can no longer be changed; bad duplicate link |
 | `limit` | 422 | a card cap (`detail.limit`, `detail.retryAfter`) |
-| `rate` | 429 | too many votes (`Retry-After` header) |
+| `rate` | 429 | too many votes or operator key requests (`Retry-After` header) |
 
 Other errors are not caught: your framework logs them and answers 500.
+
+### Operator keys and the CLI
+
+The `feedback-board` command lets a person or their coding agent triage over the routes above with an operator key, never the database (FB-0013).
+
+```sh
+npx feedback-board key create --name agent [--read-only] [--expires 90d]
+```
+
+prints the key once (`fbk_...`; it is stored nowhere) and its SHA-256 as config. Give the board the hashes, usually through env:
+
+```ts
+import { parseOperatorKeys } from "feedback-board";
+// FEEDBACK_BOARD_KEYS="agent:<sha256>:2027-03-01,reader:<sha256>:2027-03-01:ro"
+createBoard({ ..., operatorKeys: parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS) });
+```
+
+A request with `Authorization: Bearer fbk_...` then acts as operator `key:<name>` in the space of the `X-Feedback-Board-Space` header (default `default`), without `getUser` or `isOperator`. Without configured keys such a request gets 401. Read-only keys reach GET routes only (403 otherwise); no key reaches `DELETE /cards/:id` or `/sync`, and `forgetUser`, `exportUser` and `importCards` have no route. Each key may send `limits.operatorKeyRequestsPerMinute` requests (default 120, then 429), and `onOperatorRequest({ key, method, path, cardId?, status })` logs every `Bearer fbk_` request, with `key: null` when the token matches no configured key (so guessed or revoked keys show up too). Remove a key from the list to revoke it; several keys may be valid at once for rotation.
+
+```sh
+export FEEDBACK_BOARD_URL=https://app.example.com/api/feedback   # or --url; https except localhost
+export FEEDBACK_BOARD_KEY=fbk_...                                   # env only, never a flag
+npx feedback-board new                 # cards waiting for triage
+npx feedback-board top --kind feature  # most wanted
+npx feedback-board show 3f2a1b4c       # full id or a unique prefix of 8+ characters (any card of the space)
+npx feedback-board similar "dark mode"
+npx feedback-board publish 3f2a1b4c --title "Dark mode"   # also unpublish, hide, unhide, stage <id> <stage>
+```
+
+`GET /cards/:id` takes the same prefixes for operators (404 for none, 409 for several). `--expires 90d` rounds up to the next 00:00 UTC, so a key works at least that many full days. Global options such as `--json` may come before or after the command.
+
+User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Exit codes: 0 ok, 1 usage, 2 auth, 3 not found or conflict, 4 rate limited, 5 network or server.
 
 ### Updates
 
@@ -328,6 +362,9 @@ English is built in (the store carries kinds, stages and errors; the element add
 | `limits.cardsPerSpacePerDay` | 500 | Per space |
 | `limits.votesPerMinute` | 30 | Vote toggles per user |
 | `limits.titleMax` / `bodyMax` | 120 / 4000 | Characters |
+| `limits.operatorKeyRequestsPerMinute` | 120 | Requests per operator key |
+| `operatorKeys` | none | Hashed keys for the CLI: `parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS)` or `[{ name, sha256, expires, readOnly? }]`; `expires` at most one year ahead |
+| `onOperatorRequest` | none | `({ key, method, path, cardId?, status }) => void` after every `Bearer fbk_` request; `key` is null for an unknown key |
 | `onCardCreated` | none | `(card) => void`, after commit; gets `space`, `authorId` and `context` |
 | `onUpdate` | none | `(card, followers) => void`, once per update-worthy stage change, after commit and never awaited by sync; `card` is the update plus `eventId` and `space`, `followers` are user ids. At most once: the feed is the reliable channel |
 | `onError` | `console.error` | `(error, { where, cardId? })` for hook, sync and changelog source failures |

@@ -198,6 +198,48 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       );
     },
 
+    /**
+     * Cards waiting for triage: written by a user, not hidden, not merged, not
+     * published, still received. Oldest first.
+     */
+    triage(v: Viewer, kind: CardKind | null, limit: number): Promise<CardRow[]> {
+      return select(
+        sql,
+        v,
+        (p) => `c.author_id IS NOT NULL AND c.hidden_at IS NULL AND c.duplicate_of IS NULL
+          AND c.published_at IS NULL AND c.stage = 'received'
+          AND (${p.add(kind)}::text IS NULL OR c.kind = ${p.add(kind)})`,
+        `ORDER BY c.created_at, c.id LIMIT ${Math.trunc(limit)}`,
+      );
+    },
+
+    /**
+     * Up to two ids in the space starting with `prefix` (hex and hyphens only,
+     * so no LIKE wildcards), whatever their visibility or age: for operators.
+     */
+    async idsStartingWith(space: string, prefix: string): Promise<string[]> {
+      const rows = await sql(
+        `SELECT id FROM ${s}.cards WHERE space = $1 AND id::text LIKE $2 ORDER BY id LIMIT 2`,
+        [space, `${prefix}%`],
+      );
+      return rows.map((r) => String(r.id));
+    },
+
+    /**
+     * The cards merged into `id` in the viewer's space, oldest first. Every
+     * card is user-written today, also those with a NULL author_id (a
+     * forgotten user's text), so `author` is always "user" and the CLI wraps
+     * the title as untrusted. Team cards must bring their own marker column
+     * and map it here; a NULL author_id alone never means "team".
+     */
+    async mergedInto(v: Viewer, id: string): Promise<{ id: string; title: string; author: "user" | "team" }[]> {
+      const rows = await sql(
+        `SELECT id, title FROM ${s}.cards WHERE duplicate_of = $1::uuid AND space = $2 ORDER BY created_at, id`,
+        [id, v.space],
+      );
+      return rows.map((r) => ({ id: String(r.id), title: String(r.title), author: "user" as const }));
+    },
+
     /** Takes the board-wide create lock until the transaction ends. */
     async lockCreates(q: Sql) {
       await q(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext($1), 1)`, [s]);
@@ -225,7 +267,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
      * and the seconds until the window ends. The caller throws when over the
      * cap, which rolls the increment back.
      */
-    async countAction(q: Sql, userId: string, action: "create" | "vote", window: "1 day" | "1 minute") {
+    async countAction(q: Sql, userId: string, action: "create" | "vote" | "operator", window: "1 day" | "1 minute") {
       const [row] = await q(
         `INSERT INTO ${s}.rate_limits AS r (user_id, action, window_start, count)
          VALUES ($1, $2, now(), 1)

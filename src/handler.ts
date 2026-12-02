@@ -4,23 +4,34 @@
  * `app/api/feedback/[...path]/route.ts` exporting GET, POST, PATCH and DELETE).
  * Errors that are not a BoardError are not caught: the host framework logs
  * them and answers 500, so host error tracking keeps working.
+ *
+ * Operator keys (FB-0013): `Authorization: Bearer fbk_...` replaces `getUser`
+ * and `isOperator` for that request. The request acts as `key:<name>` in the
+ * space of the `X-Feedback-Board-Space` header (default "default"), is counted
+ * per key per minute. Every `Bearer fbk_` request, also with an unknown key,
+ * is reported to `onOperatorRequest`. Read-only keys reach
+ * GET routes only; no key reaches a delete route or /sync.
  */
-import type { BoardApi } from "./board.js";
+import type { BoardApi, KeyAccess } from "./board.js";
 import type { ResolvedConfig } from "./config.js";
 import { BoardError, STATUS } from "./errors.js";
-import type { BoardUser, CardKind, Stage } from "./types.js";
+import { hashKey, isExpired, KEY_FORMAT } from "./keys.js";
+import type { BoardUser, CardKind, OperatorKey, Stage } from "./types.js";
 
 const MAX_BODY = 64 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ID_PREFIX = /^[0-9a-f-]{8,35}$/i;
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Body = Record<string, unknown>;
 type Call = (ctx: { user: BoardUser; id: string; url: URL; body: Body }) => Promise<unknown>;
 
 interface Route {
-  /** Trailing segments; ":id" is a card id. */
+  /** Trailing segments; ":id" is a card id. `prefix`: ":id" may also be a unique id prefix (operators). */
   path: string[];
-  methods: Partial<Record<Method, { call: Call; status?: number; cache?: string }>>;
+  prefix?: true;
+  /** `key: false`: never reachable with an operator key (FB-0013). */
+  methods: Partial<Record<Method, { call: Call; status?: number; cache?: string; key?: false }>>;
 }
 
 /** The route table. `src/contract.ts` derives contract/routes.txt from it, so the snapshot always matches what the handler serves. */
@@ -35,9 +46,19 @@ export function routes(api: BoardApi, options: { changelog?: boolean } = {}): Ro
     },
     {
       path: ["cards", ":id"],
+      prefix: true,
       methods: {
+        GET: { call: ({ user, id }) => api.get(user, id) },
         PATCH: { call: ({ user, id, body }) => api.edit(user, id, body) },
-        DELETE: { call: ({ user, id }) => api.remove(user, id), status: 204 },
+        DELETE: { call: ({ user, id }) => api.remove(user, id), status: 204, key: false },
+      },
+    },
+    {
+      path: ["triage"],
+      methods: {
+        GET: {
+          call: ({ user, url }) => api.triage(user, { kind: url.searchParams.get("kind") as CardKind | null, limit: limitOf(url) }),
+        },
       },
     },
     { path: ["cards", ":id", "vote"], methods: { POST: { call: ({ user, id, body }) => api.vote(user, id, body.on as boolean) } } },
@@ -109,7 +130,7 @@ function match(route: Route, segments: string[]): { id: string } | null {
     const want = route.path[i]!;
     const got = tail[i]!;
     if (want === ":id") {
-      if (!UUID.test(got)) return null;
+      if (!UUID.test(got) && !(route.prefix && ID_PREFIX.test(got))) return null;
       id = got;
     } else if (want !== got) return null;
   }
@@ -146,9 +167,90 @@ async function readBody(request: Request): Promise<Body> {
   return body as Body;
 }
 
-export function createHandler({ api, config }: { api: BoardApi; config: ResolvedConfig }) {
+const KEY_SCHEME = "Bearer fbk_";
+const SPACE_HEADER = "x-feedback-board-space";
+/** One answer for a missing, unknown, malformed or expired key, so none can be told apart. */
+const badKey = () => json(401, { error: { code: "unauthorized", message: "The operator key is not valid" } });
+
+export function createHandler({ api, config, keys }: { api: BoardApi; config: ResolvedConfig; keys: KeyAccess }) {
   const table = routes(api, { changelog: config.raw.changelog !== undefined });
   const secret = config.raw.syncSecret;
+  const operatorKeys = config.operatorKeys;
+  const onOperatorRequest = config.raw.onOperatorRequest;
+
+  /** The configured key with this hash, comparing against every key in constant time. */
+  async function keyOf(token: string): Promise<OperatorKey | null> {
+    if (!KEY_FORMAT.test(token)) return null;
+    const hash = await hashKey(token);
+    let found: OperatorKey | null = null;
+    for (const key of operatorKeys) if (sameSecret(hash, key.sha256) && !found) found = key;
+    return found;
+  }
+
+  /** Routes the request as `user`; with a key, applies its limits first. */
+  async function dispatch(
+    request: Request,
+    url: URL,
+    segments: string[],
+    method: Method,
+    user: BoardUser | (() => Promise<BoardUser>),
+    key?: OperatorKey,
+  ): Promise<{ response: Response; cardId?: string }> {
+    let cardId: string | undefined;
+    try {
+      const who = typeof user === "function" ? await user() : user;
+      if (key) await keys.countRequest(key.name);
+      const found = table.map((route) => ({ route, m: match(route, segments) })).find((r) => r.m !== null);
+      if (!found) throw new BoardError("not_found", "Not found");
+      if (UUID.test(found.m!.id)) cardId = found.m!.id.toLowerCase();
+      const entry = found.route.methods[method];
+      if (!entry) {
+        const response = json(405, { error: { code: "invalid", message: "Method not allowed" } }, {
+          allow: Object.keys(found.route.methods).join(", "),
+        });
+        return { response, ...(cardId ? { cardId } : {}) };
+      }
+      if (key && entry.key === false) throw new BoardError("forbidden", "Operator keys cannot do this");
+      if (key?.readOnly && method !== "GET") throw new BoardError("forbidden", "This operator key is read-only");
+      const body = method === "POST" || method === "PATCH" ? await readBody(request) : {};
+      const result = await entry.call({ user: who, id: found.m!.id, url, body });
+      const response =
+        entry.status === 204
+          ? new Response(null, { status: 204, headers: HEADERS })
+          : json(entry.status ?? 200, result, entry.cache ? { "cache-control": entry.cache } : {});
+      return { response, ...(cardId ? { cardId } : {}) };
+    } catch (error) {
+      if (error instanceof BoardError) return { response: errorResponse(error), ...(cardId ? { cardId } : {}) };
+      throw error;
+    }
+  }
+
+  /** A request with `Authorization: Bearer fbk_...`. */
+  async function keyed(request: Request, url: URL, segments: string[], method: Method, token: string): Promise<Response> {
+    // Unknown, malformed, removed and expired keys are reported too (key: null
+    // for the first three), so a leaked or guessed key shows up in the log.
+    let key: OperatorKey | null = null;
+    let status = 500;
+    let cardId: string | undefined;
+    try {
+      key = operatorKeys.length === 0 ? null : await keyOf(token);
+      if (!key || isExpired(key)) {
+        status = 401;
+        return badKey();
+      }
+      const space = request.headers.get(SPACE_HEADER) ?? "default";
+      const user = keys.asOperator({ id: `key:${key.name}`, space });
+      const result = await dispatch(request, url, segments, method, user, key);
+      status = result.response.status;
+      cardId = result.cardId;
+      return result.response;
+    } finally {
+      if (onOperatorRequest) {
+        const event = { key: key?.name ?? null, method, path: url.pathname, ...(cardId ? { cardId } : {}), status };
+        keys.fire("onOperatorRequest", cardId, () => onOperatorRequest(event));
+      }
+    }
+  }
 
   return async function handler(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -165,26 +267,14 @@ export function createHandler({ api, config }: { api: BoardApi; config: Resolved
       return json(200, await api.sync());
     }
 
-    try {
+    const auth = request.headers.get("authorization") ?? "";
+    if (auth.startsWith(KEY_SCHEME)) return keyed(request, url, segments, method, auth.slice(7));
+
+    const signedIn = async (): Promise<BoardUser> => {
       const raw = await config.raw.getUser(request);
       if (!raw) throw new BoardError("unauthorized", "Sign in to use the board");
-      const user: BoardUser = { id: raw.id, ...(raw.space === undefined ? {} : { space: raw.space }) };
-
-      const found = table.map((route) => ({ route, m: match(route, segments) })).find((r) => r.m !== null);
-      if (!found) throw new BoardError("not_found", "Not found");
-      const entry = found.route.methods[method];
-      if (!entry) {
-        return json(405, { error: { code: "invalid", message: "Method not allowed" } }, {
-          allow: Object.keys(found.route.methods).join(", "),
-        });
-      }
-      const body = method === "POST" || method === "PATCH" ? await readBody(request) : {};
-      const result = await entry.call({ user, id: found.m!.id, url, body });
-      if (entry.status === 204) return new Response(null, { status: 204, headers: HEADERS });
-      return json(entry.status ?? 200, result, entry.cache ? { "cache-control": entry.cache } : {});
-    } catch (error) {
-      if (error instanceof BoardError) return errorResponse(error);
-      throw error;
-    }
+      return { id: raw.id, ...(raw.space === undefined ? {} : { space: raw.space }) };
+    };
+    return (await dispatch(request, url, segments, method, signedIn)).response;
   };
 }

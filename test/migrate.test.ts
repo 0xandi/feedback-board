@@ -36,6 +36,17 @@ describe("migrate", () => {
     expect(await sql(`SELECT shareable FROM ${S}.cards`, [])).toEqual([{ shareable: false }]);
   });
 
+  it("version 4 lets rate_limits count operator key requests", async () => {
+    await migrateTo(transaction, S, 3);
+    const insert = () => sql(`INSERT INTO ${S}.rate_limits (user_id, action, window_start, count) VALUES ('key:agent', 'operator', now(), 1)`, []);
+    await expect(insert()).rejects.toThrow(/rate_limits_action_check/);
+    expect(await make().api.migrate()).toEqual({ from: 3, to: SCHEMA_VERSION });
+    await insert();
+    await expect(sql(`INSERT INTO ${S}.rate_limits (user_id, action, window_start, count) VALUES ('a', 'other', now(), 1)`, [])).rejects.toThrow(
+      /rate_limits_action_check/,
+    );
+  });
+
   it("refuses a v0.1 schema", async () => {
     await sql(`CREATE SCHEMA ${S}`, []);
     await sql(`CREATE TABLE ${S}.cards (id uuid PRIMARY KEY, scope text)`, []);

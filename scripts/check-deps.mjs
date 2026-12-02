@@ -4,7 +4,9 @@
 //    empty; a peer dependency must be on PEER_ALLOWLIST and marked optional; no
 //    install lifecycle script (INSTALL_SCRIPTS), since it would run on every host.
 // 2. dist: every import/export specifier in built .js files is a relative path,
-//    except `react` in the files of the React entry (exports["./react"]).
+//    except `react` in the files of the React entry (exports["./react"]) and
+//    Node built-ins (`node:*`) in the CLI (package.json `bin` and dist/cli/),
+//    which runs only in Node; the library itself stays runtime-neutral.
 // Usage: node scripts/check-deps.mjs [packageDir]   (default: cwd, needs a build)
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -58,13 +60,20 @@ export function reactEntryFiles(pkg) {
   return targets.filter((t) => t.endsWith(".js")).map((t) => t.replace(/^\.\//, ""));
 }
 
+/** Whether a built file belongs to the CLI: a `bin` target or under dist/cli/. */
+export function isCliFile(pkg, file) {
+  const bin = typeof pkg.bin === "string" ? [pkg.bin] : Object.values(pkg.bin ?? {});
+  return file.startsWith("dist/cli/") || bin.some((target) => target.replace(/^\.\//, "") === file);
+}
+
 /** Problems in built files: bare imports outside the allowance. */
-export function checkFiles(files, reactFiles) {
+export function checkFiles(files, reactFiles, isCli = () => false) {
   const problems = [];
   for (const [file, code] of Object.entries(files)) {
     for (const spec of specifiers(code)) {
       if (isRelative(spec)) continue;
       if (spec === "react" && reactFiles.includes(file)) continue;
+      if (spec.startsWith("node:") && isCli(file)) continue;
       problems.push(`${file} imports "${spec}"`);
     }
   }
@@ -85,7 +94,7 @@ function main(dir) {
     console.error("check-deps: no .js files in dist/ (run npm run build first)");
     process.exit(1);
   }
-  const problems = [...checkManifest(pkg), ...checkFiles(files, reactEntryFiles(pkg))];
+  const problems = [...checkManifest(pkg), ...checkFiles(files, reactEntryFiles(pkg), (file) => isCliFile(pkg, file))];
   if (problems.length) {
     console.error(`check-deps: ${pkg.name} must have zero runtime dependencies:`);
     for (const p of problems) console.error(`  - ${p}`);
