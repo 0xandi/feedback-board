@@ -216,7 +216,7 @@ import { parseOperatorKeys } from "feedback-board";
 createBoard({ ..., operatorKeys: parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS) });
 ```
 
-A request with `Authorization: Bearer fbk_...` then acts as operator `key:<name>` in the space of the `X-Feedback-Board-Space` header (default `default`), without `getUser` or `isOperator`. Without configured keys such a request gets 401. Read-only keys reach GET routes only (403 otherwise); no key reaches `DELETE /cards/:id` or `/sync`, and `forgetUser`, `exportUser` and `importCards` have no route. Each key may send `limits.operatorKeyRequestsPerMinute` requests (default 120, then 429), and `onOperatorRequest({ key, method, path, cardId?, status })` logs every `Bearer fbk_` request, with `key: null` when the token matches no configured key (so guessed or revoked keys show up too). Remove a key from the list to revoke it; several keys may be valid at once for rotation.
+A request with `Authorization: Bearer fbk_...` then acts as operator `key:<name>` in the space of the `X-Feedback-Board-Space` header (default `default`), without `getUser` or `isOperator`. Without configured keys such a request gets 401. Read-only keys reach GET routes only (403 otherwise); no key reaches `DELETE /cards/:id` or `/sync`, and keys neither vote nor create user cards with `POST /cards` (so an agent cannot raise the voter counts `top` ranks by), and `forgetUser`, `exportUser` and `importCards` have no route. Each key may send `limits.operatorKeyRequestsPerMinute` requests (default 120, then 429), and `onOperatorRequest({ key, method, path, cardId?, status })` logs every `Bearer fbk_` request, with `key: null` when the token matches no configured key (so guessed or revoked keys show up too). Remove a key from the list to revoke it; several keys may be valid at once for rotation.
 
 ```sh
 export FEEDBACK_BOARD_URL=https://app.example.com/api/feedback   # or --url; https except localhost
@@ -230,7 +230,7 @@ npx feedback-board publish 3f2a1b4c --title "Dark mode"   # also unpublish, hide
 
 `GET /cards/:id` takes the same prefixes for operators (404 for none, 409 for several). `--expires 90d` rounds up to the next 00:00 UTC, so a key works at least that many full days. Global options such as `--json` may come before or after the command.
 
-User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Exit codes: 0 ok, 1 usage, 2 auth, 3 not found or conflict, 4 rate limited, 5 network or server.
+User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key), 3 not found, conflict or not allowed (a valid key that cannot do this, such as a read-only key writing or a stage the tracker decides), 4 rate limited, 5 network or server.
 
 ### Updates
 
