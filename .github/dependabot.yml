@@ -30,18 +30,20 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  # Driver test packages (test/drivers, never shipped). Majors come as their
-  # own PR, as above, except Prisma: prisma, @prisma/client and
-  # @prisma/adapter-pg must share one version, so their major is one PR.
+  # Driver test packages (test/drivers, never shipped). Patch and minor only:
+  # these test the recipes hosts use today, so a new major of a driver is a
+  # planned change (a new recipe and test), not a Dependabot PR.
   - package-ecosystem: npm
     directory: /test/drivers
     schedule:
       interval: weekly
     versioning-strategy: increase
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
-      prisma-major:
-        patterns: ["prisma", "@prisma/*"]
-        update-types: ["major"]
       drivers:
         patterns: ["*"]
         update-types: ["minor", "patch"]
@@ -53,6 +55,8 @@ updates:
     schedule:
       interval: weekly
     versioning-strategy: increase
+    cooldown:
+      default-days: 7
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
@@ -61,7 +65,7 @@ updates:
         patterns: ["*"]
 
   # The Next.js app `feedback-board init` is tested in (test/init-app, never
-  # shipped). Majors come as their own PR, Prisma's as one, as above.
+  # shipped). Patch and minor only, as for test/drivers.
   - package-ecosystem: npm
     directory: /test/init-app
     schedule:
@@ -69,10 +73,10 @@ updates:
     versioning-strategy: increase
     cooldown:
       default-days: 7
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
-      prisma-major:
-        patterns: ["prisma", "@prisma/*"]
-        update-types: ["major"]
       init-app:
         patterns: ["*"]
         update-types: ["minor", "patch"]

@@ -144,7 +144,7 @@ Second   para.</summary></entry>
     expect(entry!.summary).toBe("&b;&b;");
   });
 
-  it("parses a feed with one 1 MB tag or a million tiny declarations in under 100 ms", () => {
+  it("parses a feed with one 1 MB tag or a million tiny declarations in under 1 s", () => {
     const mb = 1_000_000;
     const hostile = {
       "a name without =": `<rss ${"a".repeat(mb)}>`,
@@ -166,7 +166,9 @@ Second   para.</summary></entry>
         }
         best = Math.min(best, performance.now() - started);
       }
-      expect(best, shape).toBeLessThan(100);
+      // Linear parsing takes a few ms; quadratic parsing of 1 MB takes many
+      // seconds. 1 s keeps that proof and survives a busy shared CI runner.
+      expect(best, shape).toBeLessThan(1000);
     }
   });
 
