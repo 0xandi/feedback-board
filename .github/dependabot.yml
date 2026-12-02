@@ -25,13 +25,17 @@ updates:
         update-types: ["minor", "patch"]
 
   # Driver test packages (test/drivers, never shipped). Majors come as their
-  # own PR, as above.
+  # own PR, as above, except Prisma: prisma, @prisma/client and
+  # @prisma/adapter-pg must share one version, so their major is one PR.
   - package-ecosystem: npm
     directory: /test/drivers
     schedule:
       interval: weekly
     versioning-strategy: increase
     groups:
+      prisma-major:
+        patterns: ["prisma", "@prisma/*"]
+        update-types: ["major"]
       drivers:
         patterns: ["*"]
         update-types: ["minor", "patch"]
