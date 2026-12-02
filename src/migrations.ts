@@ -154,6 +154,16 @@ export const MIGRATIONS: readonly Migration[] = [
       `UPDATE ${s}.cards SET sync_error = 'outcome unknown' WHERE tracker_ref IS NULL AND sync_attempts >= 5`,
     ],
   },
+  {
+    version: 6,
+    name: "similar search rate limit",
+    // rate_limits.action 'similar': similar-card searches per user per minute
+    // (limits.similarPerMinute).
+    up: (s) => [
+      `ALTER TABLE ${s}.rate_limits DROP CONSTRAINT rate_limits_action_check`,
+      `ALTER TABLE ${s}.rate_limits ADD CONSTRAINT rate_limits_action_check CHECK (action IN ('create','vote','operator','similar'))`,
+    ],
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

@@ -48,6 +48,18 @@ describe("migrate", () => {
     );
   });
 
+  it("version 6 lets rate_limits count similar searches", async () => {
+    await migrateTo(transaction, S, 5);
+    const insert = () => sql(`INSERT INTO ${S}.rate_limits (user_id, action, window_start, count) VALUES ('alice', 'similar', now(), 1)`, []);
+    await expect(insert()).rejects.toThrow(/rate_limits_action_check/);
+    expect(await make().api.migrate()).toEqual({ from: 5, to: SCHEMA_VERSION });
+    await insert();
+    await sql(`INSERT INTO ${S}.rate_limits (user_id, action, window_start, count) VALUES ('key:agent', 'operator', now(), 1)`, []);
+    await expect(sql(`INSERT INTO ${S}.rate_limits (user_id, action, window_start, count) VALUES ('a', 'other', now(), 1)`, [])).rejects.toThrow(
+      /rate_limits_action_check/,
+    );
+  });
+
   it("sets a 5 s lock_timeout in every migration transaction and names the table when it runs out", async () => {
     const seen: string[] = [];
     const timingOut: Transaction = (fn) =>

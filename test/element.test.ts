@@ -223,6 +223,45 @@ describe("failures", () => {
     await vi.waitFor(() => expect(f.calls.filter((c) => c.url === "/fb/cards?kind=bug").length).toBe(2));
   });
 
+  it("stays under the similar search limit (60 a minute) during a minute of steady typing, and a 429 on hints stays silent", async () => {
+    const { f, el } = await fakeBoard([card({ title: "One" })]);
+    button(el.shadowRoot!, "Request a feature")!.click();
+    const title = $<HTMLInputElement>(el, "input[required]")!;
+    const searches = () => f.calls.filter((c) => c.url.startsWith("/fb/similar"));
+    vi.useFakeTimers();
+    try {
+      // 170 ms per key (about 60 words a minute, above an average typist) and a
+      // 350 ms pause after every word, just over the default 300 ms debounce,
+      // for a full minute: every pause sends a search.
+      const words = "add an export of all invoices as csv and pdf for the accountant every month".split(" ");
+      let text = "";
+      let elapsed = 0;
+      for (let w = 0; elapsed < 60_000; w++) {
+        for (const ch of `${words[w % words.length]} `) {
+          text += ch;
+          type(title, text.slice(-100));
+          await vi.advanceTimersByTimeAsync(170);
+          elapsed += 170;
+        }
+        await vi.advanceTimersByTimeAsync(350);
+        elapsed += 350;
+        for (const call of searches()) if (!call.done) call.reply(200, { cards: [] });
+      }
+      expect(searches().length).toBeGreaterThan(0);
+      expect(searches().length).toBeLessThanOrEqual(60);
+
+      type(title, "one more idea");
+      await vi.advanceTimersByTimeAsync(300);
+      searches().find((c) => !c.done)!.reply(429, { error: { code: "rate", detail: { limit: "similarPerMinute", retryAfter: 5 } } });
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(visible($(el, "[part=hints]"))).toBe(false));
+    expect($(el, "[role=alert]")!.textContent).toBe("");
+    expect(title.value).toBe("one more idea");
+  });
+
   it("marks the field of an invalid answer", async () => {
     const { f, el } = await fakeBoard([]);
     el.compose("feature");

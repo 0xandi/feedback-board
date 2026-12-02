@@ -37,6 +37,7 @@ export const DEFAULT_LIMITS: Limits = {
   openCardsPerUser: 20,
   cardsPerSpacePerDay: 500,
   votesPerMinute: 30,
+  similarPerMinute: 60,
   titleMax: 120,
   bodyMax: 4000,
   operatorKeyRequestsPerMinute: 120,
