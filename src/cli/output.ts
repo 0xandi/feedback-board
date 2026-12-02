@@ -3,7 +3,8 @@
  * shell commands, so it is always marked as untrusted data (FB-0013): human
  * output wraps it in <user-content> blocks after the notice, JSON output puts it
  * in `untrusted*` fields next to a top-level `notice`. Team cards (FB-0014) are
- * the team's own text and are printed as is.
+ * the team's own text: human output prints them without a block; JSON keeps the
+ * one card shape of the CLI PRD for every card, and `author` says who wrote it.
  */
 import { USER_INPUT_NOTICE } from "../format.js";
 import type { Card, CardContext } from "../types.js";
@@ -24,21 +25,18 @@ export interface Merged {
 }
 
 /**
- * One card in `--json` output. User text goes in `untrustedTitle` and
- * `untrustedBody`; a team card (author "team") carries `title` and `body`
- * instead, because the team wrote it.
+ * One card in `--json` output, the same shape for every card: its text is in
+ * `untrustedTitle` and `untrustedBody`, and `author` ("user" or "team") says
+ * who wrote it.
  */
-export type JsonCard = JsonCardBase & ({ untrustedTitle: string; untrustedBody: string } | { title: string; body: string });
-
-/** A card merged into the shown one, in `--json` output. */
-export type JsonMerged = { id: string; author: "user" | "team" } & ({ untrustedTitle: string } | { title: string });
-
-interface JsonCardBase {
+export interface JsonCard {
   id: string;
   kind: string;
   stage: string;
   voters: number;
   author: "user" | "team";
+  untrustedTitle: string;
+  untrustedBody: string;
   published: boolean;
   shareable?: boolean;
   hidden?: boolean;
@@ -46,6 +44,13 @@ interface JsonCardBase {
   mergedInto?: string;
   ownStage?: string;
   merged?: JsonMerged[];
+}
+
+/** A card merged into the shown one, in `--json` output. */
+export interface JsonMerged {
+  id: string;
+  author: "user" | "team";
+  untrustedTitle: string;
 }
 
 const authorOf = (card: CliCard) => card.author ?? "user";
@@ -93,16 +98,15 @@ export function jsonCard(card: CliCard, merged?: Merged[]): JsonCard {
     stage: card.stage,
     voters: card.voters,
     author: authorOf(card),
-    ...(authorOf(card) === "team" ? { title: card.title, body: card.body } : { untrustedTitle: card.title, untrustedBody: card.body }),
+    untrustedTitle: card.title,
+    untrustedBody: card.body,
     published: card.published,
     ...(card.shareable === undefined ? {} : { shareable: card.shareable }),
     ...(card.hidden === undefined ? {} : { hidden: card.hidden }),
     ...(card.context ? { context: card.context } : {}),
     ...(into ? { mergedInto: into } : {}),
     ...(into && card.ownStage ? { ownStage: card.ownStage } : {}),
-    ...(merged
-      ? { merged: merged.map((m): JsonMerged => (m.author === "team" ? { id: m.id, author: m.author, title: m.title } : { id: m.id, author: m.author, untrustedTitle: m.title })) }
-      : {}),
+    ...(merged ? { merged: merged.map((m): JsonMerged => ({ id: m.id, author: m.author, untrustedTitle: m.title })) } : {}),
   };
 }
 
@@ -113,8 +117,5 @@ export function cardsOutput(cards: CliCard[], options: { json: boolean; merged?:
     return `${JSON.stringify({ notice: NOTICE, cards: out }, null, 2)}\n`;
   }
   if (cards.length === 0) return "No cards.\n";
-  const text = `${cards.map((card) => humanCard(card, options.merged)).join("\n\n")}\n`;
-  // The notice comes before any user text; output with team text only needs none.
-  const userText = cards.some((c) => authorOf(c) === "user") || (options.merged ?? []).some((m) => m.author === "user");
-  return userText ? `${NOTICE}\n\n${text}` : text;
+  return `${NOTICE}\n\n${cards.map((card) => humanCard(card, options.merged)).join("\n\n")}\n`;
 }
