@@ -88,16 +88,22 @@ export async function main(argv: string[], io: Io): Promise<number> {
     return exit;
   };
 
-  const name = argv[0] === "key" ? `key ${argv[1] ?? ""}`.trim() : argv[0];
-  if (name === undefined || name === "--help" || name === "-h" || name === "help") {
+  // Global options may come before the command: `feedback-board --json top`.
+  let at = 0;
+  while (at < argv.length && argv[at]!.startsWith("-")) at += argv[at] === "--url" || argv[at] === "--space" ? 2 : 1;
+  const leading = argv.slice(0, at);
+  const words = argv.slice(at);
+  const name = words[0] === "key" ? `key ${words[1] ?? ""}`.trim() : words[0];
+  if (name === undefined || name === "help") {
+    const help = name === "help" || leading.includes("--help") || leading.includes("-h");
     io.stdout.write(USAGE);
-    return name === undefined ? EXIT.usage : EXIT.ok;
+    return help ? EXIT.ok : EXIT.usage;
   }
-  const options = OPTIONS[name];
-  if (!options) return fail("usage", `Unknown command: ${name}`, EXIT.usage);
+  if (!Object.hasOwn(OPTIONS, name)) return fail("usage", `Unknown command: ${name}`, EXIT.usage);
+  const options = OPTIONS[name]!;
 
   try {
-    const rest = argv.slice(name.split(" ").length);
+    const rest = [...leading, ...words.slice(name.split(" ").length)];
     const { values, positionals } = parseArgs({ args: rest, options: { ...GLOBAL, ...options }, allowPositionals: true, strict: true });
     const v = values as Record<string, string | boolean | undefined>;
     if (v.help) {
@@ -121,7 +127,9 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const key = io.env.FEEDBACK_BOARD_KEY;
     if (!key) return fail("unauthorized", "Set FEEDBACK_BOARD_KEY to an operator key (feedback-board key create)", EXIT.auth);
     const conn: Connection = { base, key, fetch: io.fetch, ...(typeof v.space === "string" ? { space: v.space } : {}) };
-    const output = await BOARD_COMMANDS[name]!(conn, positionals, {
+    const command = Object.hasOwn(BOARD_COMMANDS, name) ? BOARD_COMMANDS[name] : undefined;
+    if (!command) return fail("usage", `Unknown command: ${name}`, EXIT.usage);
+    const output = await command(conn, positionals, {
       json,
       ...(typeof v.kind === "string" ? { kind: v.kind } : {}),
       ...(typeof v.limit === "string" ? { limit: v.limit } : {}),

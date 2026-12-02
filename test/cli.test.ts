@@ -42,13 +42,28 @@ describe("cli key create", () => {
     const key = /(fbk_[A-Za-z0-9_-]+)/.exec(out)![1]!;
     expect(key).toMatch(/^fbk_[A-Za-z0-9_-]{43}$/);
     const sha = createHash("sha256").update(key).digest("hex");
-    expect(out).toContain(`agent:${sha}:2026-12-31:ro`);
-    expect(out).toContain(`{ name: "agent", sha256: "${sha}", expires: "2026-12-31", readOnly: true }`);
+    expect(out).toContain(`agent:${sha}:2027-01-01:ro`);
+    expect(out).toContain(`{ name: "agent", sha256: "${sha}", expires: "2027-01-01", readOnly: true }`);
     expect(out.split(key)).toHaveLength(2);
-    expect(parseOperatorKeys(`agent:${sha}:2026-12-31:ro`)).toEqual([{ name: "agent", sha256: sha, expires: "2026-12-31", readOnly: true }]);
+    expect(parseOperatorKeys(`agent:${sha}:2027-01-01:ro`)).toEqual([{ name: "agent", sha256: sha, expires: "2027-01-01", readOnly: true }]);
 
     const json = await runCli(["key", "create", "--name", "ci", "--json"], {}, { now: () => now });
-    expect(json.json()).toMatchObject({ name: "ci", readOnly: false, expires: "2027-03-01", env: expect.stringMatching(/^ci:[0-9a-f]{64}:2027-03-01$/) });
+    expect(json.json()).toMatchObject({ name: "ci", readOnly: false, expires: "2027-03-02", env: expect.stringMatching(/^ci:[0-9a-f]{64}:2027-03-02$/) });
+  });
+
+  it("Nd keeps the key working at least N full days; impossible dates are refused", async () => {
+    const expires = async (now: string, value: string) =>
+      (await runCli(["key", "create", "--name", "agent", "--expires", value, "--json"], {}, { now: () => new Date(now) })).json().expires;
+    // A date-only expiry stops at 00:00 UTC, so 1d late in the day must not end a minute later.
+    expect(await expires("2026-12-02T23:59:00Z", "1d")).toBe("2026-12-04");
+    expect(await expires("2026-12-02T10:00:00Z", "1d")).toBe("2026-12-04");
+    expect(await expires("2026-12-02T00:00:00Z", "1d")).toBe("2026-12-03");
+    expect(await expires("2026-12-02T10:00:00Z", "365d")).toBe("2027-12-03");
+    expect(await expires("2026-12-02T10:00:00Z", "2027-02-28")).toBe("2027-02-28");
+    for (const value of ["2027-02-30", "2027-13-01", "0d"]) {
+      const bad = await runCli(["key", "create", "--name", "agent", "--expires", value], {}, { now: () => new Date("2026-12-02T10:00:00Z") });
+      expect(bad.code, value).toBe(1);
+    }
   });
 
   it("rejects a bad name, a missing name and an expiry over a year", async () => {
@@ -157,6 +172,36 @@ describe("cli read commands", () => {
     expect(human.out).toContain(`<user-content id="${dup.id}">\nNight theme\n</user-content>`);
   });
 
+  it("a prefix finds an old closed card that the lists leave out, also for actions", async () => {
+    const { b, run } = await setup();
+    const id = "cccccccc-0000-4000-8000-000000000001";
+    await sql(
+      `INSERT INTO ${S}.cards (id, author_id, kind, title, stage, stage_changed_at, created_at)
+       VALUES ($1, 'alice', 'feature', 'Old idea', 'closed', now() - interval '200 days', now() - interval '300 days')`,
+      [id],
+    );
+    expect((await b.api.list(op, { kind: "feature" })).cards.map((c) => c.id)).not.toContain(id);
+    const shown = await run(["show", "cccccccc", "--json"]);
+    expect(shown.code).toBe(0);
+    expect(shown.json().cards[0]).toMatchObject({ id, untrustedTitle: "Old idea", stage: "closed" });
+    const hidden = await run(["hide", "cccccccc-00", "--json"]);
+    expect(hidden.code).toBe(0);
+    expect(hidden.json().cards[0]).toMatchObject({ id, hidden: true });
+  });
+
+  it("a merged card without an author (a forgotten user) is still wrapped as user text", async () => {
+    const { b, run } = await setup();
+    const main_ = await published(b, alice, "Dark mode");
+    await sql(`INSERT INTO ${S}.cards (id, author_id, kind, title, duplicate_of) VALUES ($1, NULL, 'feature', 'Night theme', $2)`, [
+      "dddddddd-0000-4000-8000-000000000001",
+      main_.id,
+    ]);
+    const shown = await run(["show", main_.id, "--json"]);
+    expect(shown.json().cards[0].merged).toEqual([{ id: "dddddddd-0000-4000-8000-000000000001", author: "user", untrustedTitle: "Night theme" }]);
+    const human = await run(["show", main_.id]);
+    expect(human.out).toContain(`<user-content id="dddddddd-0000-4000-8000-000000000001">\nNight theme\n</user-content>`);
+  });
+
   it("ids: a too short prefix is usage, unknown and ambiguous prefixes are not found or conflict", async () => {
     const { run } = await setup();
     for (const id of ["aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002"]) {
@@ -254,6 +299,11 @@ describe("cli exit codes and connection", () => {
     expect((await run([])).code).toBe(1);
     expect((await run(["--help"])).code).toBe(0);
     expect((await run(["frobnicate"])).code).toBe(1);
+    for (const name of ["toString", "constructor", "hasOwnProperty", "__proto__"]) {
+      const inherited = await run([name]);
+      expect(inherited.code, name).toBe(1);
+      expect(inherited.err, name).toMatch(/Unknown command/);
+    }
     expect((await run(["top", "--nope"])).code).toBe(1);
     expect((await run(["top", "--kind", "idea"])).code).toBe(1);
     expect((await run(["top", "--limit", "0"])).code).toBe(1);
@@ -262,6 +312,22 @@ describe("cli exit codes and connection", () => {
     expect(http.code).toBe(1);
     expect(http.err).toMatch(/https/);
     expect((await run(["top", "--url", "https://example.com/api/feedback"])).code).toBe(0);
+  });
+
+  it("global options may come before the command", async () => {
+    const { b, run } = await setup();
+    await published(b, alice, "Dark mode");
+    const json = await run(["--json", "top"]);
+    expect(json.code).toBe(0);
+    expect(json.json().cards[0].untrustedTitle).toBe("Dark mode");
+    const url = await run(["--url", URL_, "--json", "top", "--kind", "feature"], { FEEDBACK_BOARD_URL: undefined });
+    expect(url.code).toBe(0);
+    expect(url.json().cards).toHaveLength(1);
+    expect((await run(["--help"])).out).toContain("Usage: feedback-board");
+    expect((await run(["--json"])).code).toBe(1);
+    const unknown = await run(["--json", "frobnicate"]);
+    expect(unknown.code).toBe(1);
+    expect(unknown.json().error.code).toBe("usage");
   });
 
   it("auth errors exit 2: no key, an unknown key", async () => {
