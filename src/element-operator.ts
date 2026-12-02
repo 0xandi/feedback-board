@@ -57,6 +57,8 @@ export function operatorView(host: OperatorHost, first: Card): OperatorView {
   let targets: Card[] = [];
   let seq = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** The merge targets were searched since the details last opened. */
+  let searched = false;
   const ctxHead = h("p", { class: "note" });
   const ctx = h("dl");
   const el = h("div", { class: "more" }, opHead, h("div", { class: "row" }, hideBtn, pubBtn), stageRow, mergeRow, ctxHead, ctx);
@@ -100,7 +102,8 @@ export function operatorView(host: OperatorHost, first: Card): OperatorView {
     el,
     selects() {
       fill();
-      if (!mergeRow.hidden) search(0);
+      searched = !mergeRow.hidden;
+      if (searched) search(0);
     },
     update(x, allowed, open) {
       card = x;
@@ -117,6 +120,12 @@ export function operatorView(host: OperatorHost, first: Card): OperatorView {
       text(mergeLabel, m(u.operator.merge));
       text(filterLabel, m(u.operator.mergeFilter));
       if (open && allowed.length) fill();
+      // Details opened before this view existed (the chunk was still loading): search now.
+      if (open && !searched && !mergeRow.hidden) {
+        searched = true;
+        search(0);
+      }
+      if (!open) searched = false;
       const context = host.snapshot().info?.operator ? x.context : null;
       ctxHead.hidden = ctx.hidden = !context || !Object.keys(context).length;
       text(ctxHead, m(u.operator.context));

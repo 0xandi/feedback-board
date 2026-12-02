@@ -14,7 +14,9 @@ import { createBoardClient, type BoardClient } from "../src/client.js";
 import { themeParts, themeTokens } from "../src/contract.js";
 import { FeedbackBoardElement } from "../src/element.js";
 import { fromJson, type Tracker } from "../src/index.js";
+import enUi from "../src/locales/en-ui.js";
 import pt from "../src/locales/pt.js";
+import { format } from "../src/messages.js";
 import type { Card } from "../src/types.js";
 import { card, deferredFetch, info } from "./client-fakes.js";
 import { alice, bob, board, carol, op, published, type make } from "./helpers.js";
@@ -492,6 +494,54 @@ describe("tabs, updates and changelog", () => {
     const el2 = mountEl(client, (e) => (e.tab = "changelog"));
     await vi.waitFor(() => expect($$(el2, "[part=changelog-entry]").length).toBe(1));
     expect($(el2, "a")).toBeNull();
+  });
+});
+
+describe("operator tools view", () => {
+  // The element passes its own helpers; these do the same with attributes and text only.
+  function h(tag: string, attrs: Record<string, unknown> = {}, ...kids: (Node | string)[]) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (typeof v === "function") el.addEventListener(k, v as EventListener);
+      else if (v !== false && v != null) el.setAttribute(k, v === true ? "" : String(v));
+    }
+    el.append(...kids);
+    return el;
+  }
+
+  it("searches merge targets when it is created for a card whose details are already open", async () => {
+    const { operatorView } = await import("../src/element-operator.js");
+    const x = card({ title: "Dark theme" });
+    const target = card({ title: "Dark mode", shareable: true });
+    const mergeTargets = vi.fn(async () => ({ ok: true as const, value: [target] }));
+    const client = { operator: { mergeTargets }, stageName: (_k: string, st: string) => st } as unknown as BoardClient;
+    const host = document.createElement("div").attachShadow({ mode: "open" });
+    const ui = createBoardClient({ baseUrl: "/x", fetch: (async () => new Response("{}")) as typeof fetch });
+    const view = operatorView(
+      {
+        root: host,
+        h: h as never,
+        btn: (part, click, ...kids) => h("button", { part, click }, ...kids) as HTMLButtonElement,
+        text: (el, value) => void (el.textContent = value),
+        client: () => client,
+        snapshot: () => ({ ...ui.getSnapshot(), info: { ...info, operator: true } }),
+        ui: () => enUi,
+        m: (msg, params) => format(msg, params as never, ui.intl),
+        act: () => {},
+      },
+      x,
+    );
+    host.append(view.el);
+    // No selects() call: the details were opened before this view existed.
+    view.update(x, ["hide", "publish", "stage", "merge"], true);
+    await vi.waitFor(() => expect(mergeTargets).toHaveBeenCalledWith(x.id, "Dark theme"));
+    const sel = host.querySelectorAll("select")[1]!;
+    await vi.waitFor(() => expect(Array.from(sel.options).map((o) => o.value)).toEqual(["", target.id]));
+    // Later updates while open do not search again; reopening does.
+    view.update(x, ["hide", "publish", "stage", "merge"], true);
+    view.update(x, ["hide", "publish", "stage", "merge"], false);
+    view.update(x, ["hide", "publish", "stage", "merge"], true);
+    await vi.waitFor(() => expect(mergeTargets).toHaveBeenCalledTimes(2));
   });
 });
 
