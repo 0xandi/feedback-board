@@ -15,6 +15,10 @@ A card is shown to other users only when two things are true: its author ticked 
 
 With a tracker, operators also publish and unpublish on the board (CLI `publish`/`unpublish`, the web component, `api.publish`). The board keeps its own operator decision next to the tracker's state: not set (follow the tracker), published, or unpublished. A card is shown to other users when it is shareable and either the operator published it, or no operator decision is set and the tracker marks it published. `unpublish` hides the card at once, whatever the tracker says. Sync never changes the operator decision. Text the operator gives with `publish` (title, body) wins over text from the tracker. The stage stays tracker-owned when a tracker is configured, because two writers would conflict on every sync.
 
+## Amendment (2026-12-02): team cards are seen in every mode
+
+A card written by the team (FB-0014) is shown to every user of the space once published, whatever its kind's mode: it holds the team's words, not a user's. The modes keep applying to cards written by users. Details in the FB-0014 amendment of the same date.
+
 ## Considered options
 
 - **v0.1's `visibility: "all"`:** showed unreviewed cards of public kinds to everyone. Removed.
