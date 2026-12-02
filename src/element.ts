@@ -154,7 +154,7 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
   /** The bug form's technical details: what the store would send, the keys the user removed, and which preview is current. */
   let ctx: CardContext = {};
   let omit: string[] = [];
-  let ctxRun = 0;
+  let ctxShown: Promise<CardContext> | undefined;
   let opLoad: Promise<void> | undefined;
   const views = new Map<string, CardView>();
   const hintViews = new Map<string, CardView>();
@@ -702,14 +702,13 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     ctx = {};
     omit = [];
     ctxList.replaceChildren();
-    const run = ++ctxRun;
-    if (!ctxBox.hidden) {
-      void c.previewContext("bug", board.context).then((x) => {
-        if (run !== ctxRun) return;
-        ctx = x;
-        renderContext();
-      });
-    }
+    // The card later carries exactly this preview minus the removed lines; a failed preview shows and sends none.
+    const shown = (ctxShown = ctxBox.hidden ? undefined : c.previewContext("bug", board.context).catch(() => ({})));
+    void shown?.then((x) => {
+      if (shown !== ctxShown) return;
+      ctx = x;
+      renderContext();
+    });
     text(submitBtn, m(how === "edit" ? u.form.save : u.form.submit));
     text(cancelBtn, m(u.form.cancel));
     hintSaid = "";
@@ -736,7 +735,10 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     const body = bodyIn.value;
     const r = editing
       ? await c.edit(editId, { title: titleIn.value, body })
-      : await c.create({ kind: formKind, title: titleIn.value, body, context: board.context, omitContext: omit, shareable: shareIn.checked });
+      : await c.create({
+          kind: formKind, title: titleIn.value, body, context: board.context, shareable: shareIn.checked,
+          ...(ctxShown && { shownContext: await ctxShown, omitContext: omit }),
+        });
     sending = false;
     schedule();
     if (!r.ok) {

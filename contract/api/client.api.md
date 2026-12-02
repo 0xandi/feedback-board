@@ -55,6 +55,9 @@ export interface BoardClientOptions {
     initial?: BoardInitialData;
     locale?: string;
     messages?: DeepPartial<Messages>;
+    onError?: (error: unknown, where: {
+        where: "context";
+    }) => void;
 }
 
 export interface BoardInitialData {
@@ -165,6 +168,7 @@ export interface NewCardInput {
     kind: CardKind;
     omitContext?: string[];
     shareable?: boolean;
+    shownContext?: CardContext;
     title: string;
 }
 

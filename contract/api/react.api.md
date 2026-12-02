@@ -59,6 +59,9 @@ export interface BoardClientOptions {
     initial?: BoardInitialData;
     locale?: string;
     messages?: DeepPartial<Messages>;
+    onError?: (error: unknown, where: {
+        where: "context";
+    }) => void;
 }
 
 export interface BoardInitialData {

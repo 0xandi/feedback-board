@@ -407,8 +407,8 @@ Every bug report carries what the team needs to reproduce it, without the user t
 | `error1`..`error3` | bug reports | up to three uncaught errors or unhandled rejections of the last 10 minutes, newest first: `TypeError: x is undefined at app.js:12, 8s before` |
 
 - Errors: the client listens once per page and keeps the last five: message (200 characters), file name and line. Never stack traces, console output or request data; errors from other origins' scripts ("Script error.") are skipped. `captureErrors: false` turns this off.
-- The `context` option is the host hook: an object, or a function called for each card that may be async. Its values override the automatic ones; a hook that throws or takes over 500 ms is skipped and the card is still sent. `context: false` sends no automatic values.
-- The bug form of `<feedback-board>` shows a collapsed "Technical details" list of what will be sent; the user can remove any line (`create({ ..., omitContext: ["browser"] })` in your own UI).
+- The `context` option is the host hook: an object, or a function called for each card that may be async. Its values override the automatic ones; a hook that throws or takes over 500 ms is skipped, reported to the `onError` option (default `console.error`), and the card is still sent. `context: false` sends no automatic values.
+- The bug form of `<feedback-board>` shows a collapsed "Technical details" list of what will be sent; the user can remove any line and the card carries exactly the lines left. In your own UI, show `previewContext("bug")` and send it back: `create({ ..., shownContext: preview, omitContext: ["browser"] })`; nothing the user did not see is added.
 - The client fits the context into the server's limits (20 keys of `[a-zA-Z][a-zA-Z0-9_]{0,39}`, 500 characters per value, 4 KB): it drops empty values and keys the server would refuse, then automatic keys before yours.
 - The code that builds the context is a small chunk the client loads with `import()` on the first card or preview; readers and voters never download it.
 - Hook values are your responsibility: no emails, names or tokens in keys or values. They reach the tracker too.

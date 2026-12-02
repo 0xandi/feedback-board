@@ -143,6 +143,12 @@ export interface BoardClientOptions {
    * true in a browser; `false` (or `context: false`) sends none.
    */
   captureErrors?: boolean;
+  /**
+   * Called when the context hook throws or takes over 500 ms (`where:
+   * "context"`); the card is still sent without the hook's values. Default
+   * `console.error`.
+   */
+  onError?: (error: unknown, where: { where: "context" }) => void;
   /** Default 300. */
   hintDebounceMs?: number;
   /** Default 3. */
@@ -157,6 +163,12 @@ export interface NewCardInput {
   context?: CardContext;
   /** Context keys the user removed in the form: left out of the request. */
   omitContext?: string[];
+  /**
+   * The context the user saw, from `previewContext`. When given, the card
+   * carries exactly this minus `omitContext`: no automatic, host or
+   * `context` values are added, so nothing the user did not see is sent.
+   */
+  shownContext?: CardContext;
   /** Passed through to the server as is. */
   shareable?: boolean;
 }
@@ -408,7 +420,13 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
   /** Sends a new card, inserts it into its list and reloads that list. */
   async function post(kind: CardKind, body: Record<string, unknown> | Promise<Record<string, unknown>>): Promise<Result<Card>> {
     setList(kind, { creating: true });
-    const r = await call<{ card: Card }>("POST", "/cards", await body);
+    let r: Result<{ card: Card }>;
+    try {
+      r = await call<{ card: Card }>("POST", "/cards", await body);
+    } catch {
+      // The context module did not load (offline, or an old chunk gone after a deploy).
+      r = fail("network");
+    }
     setList(kind, { creating: false }, !r.ok);
     if (!r.ok) return r;
     const card = r.value.card;
@@ -513,8 +531,8 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
   if (options.captureErrors !== false && options.context !== false) captureErrors();
 
   /** Loaded on first use: only users who write a card need it (keeps `/client` small). */
-  const contextFor = (kind: CardKind, input?: CardContext, omit?: string[]) =>
-    import("./card-context.js").then((m) => m.contextFor(options, kind, input, omit));
+  const contextFor = (kind: CardKind, input?: CardContext, omit?: string[], shown?: CardContext) =>
+    import("./card-context.js").then((m) => m.contextFor(options, kind, input, omit, shown));
 
   const client: BoardClient = {
     subscribe(listener) {
@@ -538,10 +556,10 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
       if (started !== undefined) body.fillMs = Math.max(0, Date.now() - started);
       return post(
         kind,
-        contextFor(kind, input.context, input.omitContext).then((context) => (Object.keys(context).length ? { ...body, context } : body)),
+        contextFor(kind, input.context, input.omitContext, input.shownContext).then((context) => (Object.keys(context).length ? { ...body, context } : body)),
       );
     },
-    previewContext: contextFor,
+    previewContext: (kind, context) => contextFor(kind, context),
     edit: (id, input) => mutate(id, "edit", "PATCH", `/cards/${id}`, input),
     async remove(id) {
       const r = await mutate(id, "remove", "DELETE", `/cards/${id}`);

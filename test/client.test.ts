@@ -646,6 +646,66 @@ describe("client store: bug context", () => {
     ).toEqual({ page: "/editor", appVersion: "1", viewport: "1024x768", language: "fr-CH", n: "5" });
   });
 
+  it("reports a hook that throws or times out to onError, default console.error", async () => {
+    browser();
+    const onError = vi.fn();
+    const boom = new Error("no Sentry");
+    await sent({ onError, context: () => { throw boom; } }, { kind: "bug", title: "Broken" });
+    expect(onError).toHaveBeenCalledWith(boom, { where: "context" });
+
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await sent({ context: async () => Promise.reject(boom) }, { kind: "bug", title: "Broken" });
+    expect(spy).toHaveBeenCalledWith("feedback-board: context hook failed", boom);
+    spy.mockRestore();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const late = vi.fn();
+    const s = setup({ onError: late, context: () => new Promise(() => {}) });
+    const p = s.client.create({ kind: "bug", title: "Broken" });
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.waitFor(() => expect(s.calls).toHaveLength(1));
+    expect(late.mock.calls[0]![0]).toBeInstanceOf(Error);
+    expect(String(late.mock.calls[0]![0])).toContain("500 ms");
+    s.calls[0]!.reply(201, { card: card({ kind: "bug" }) });
+    await p;
+    vi.useRealTimers();
+  });
+
+  it("sends exactly the shown context minus removed keys, adding nothing new", async () => {
+    browser();
+    const ctx = await sent(
+      { context: () => ({ fresh: "new" }), appVersion: "2" },
+      { kind: "bug", title: "Broken", context: { plan: "team" }, shownContext: { page: "/old", error1: "Shown error", error2: "Kept" }, omitContext: ["error1"] },
+    );
+    expect(ctx).toEqual({ page: "/old", error2: "Kept" });
+  });
+
+  it("never sends a lone surrogate half, so Postgres accepts the JSON", async () => {
+    browser();
+    const ctx = await sent({ context: () => ({ cut: "x".repeat(499) + "\u{1F600}", lone: "a\ud83db", whole: "\u{1F600}" }) }, { kind: "bug", title: "Broken" });
+    expect(ctx).toMatchObject({ cut: "x".repeat(499), lone: "ab", whole: "\u{1F600}" });
+  });
+
+  it("resolves a network error, not a rejection, when the context module fails to load", async () => {
+    browser();
+    vi.resetModules();
+    vi.doMock("../src/card-context.js", () => {
+      throw new Error("chunk gone");
+    });
+    try {
+      const { createBoardClient } = await import("../src/client.js");
+      const { fn, calls } = deferredFetch();
+      const client = createBoardClient({ baseUrl: "/api/feedback", fetch: fn });
+      const r = await client.create({ kind: "bug", title: "Broken thing" });
+      expect(r).toMatchObject({ ok: false, error: { code: "network" } });
+      expect(client.getSnapshot().lists.bug.creating).toBe(false);
+      expect(calls).toHaveLength(0);
+    } finally {
+      vi.doUnmock("../src/card-context.js");
+      vi.resetModules();
+    }
+  });
+
   it("fits the context into the server's limits, dropping automatic keys before host keys", async () => {
     browser();
     const many = Object.fromEntries(Array.from({ length: 18 }, (_, i) => [`k${i}`, "v"]));

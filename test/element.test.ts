@@ -390,6 +390,48 @@ describe("create, hints, edit and delete", () => {
     expect(log[0]!.detail.card).not.toHaveProperty("context");
   });
 
+  it("sends the previewed details minus removed lines, even when a new error happens before Send", async () => {
+    const b = await board();
+    const el = mountEl(clientFor(b, alice));
+    await vi.waitFor(() => expect(button(el.shadowRoot!, "Request a feature")).not.toBeNull());
+    const fire = (message: string) => window.dispatchEvent(new ErrorEvent("error", { message, filename: "/app.js", lineno: 1 }));
+    fire("SecretError: user 42 token abc");
+    el.compose("bug");
+    const details = $<HTMLDetailsElement>(el, "form details")!;
+    await vi.waitFor(() => expect(button(details, "Remove Recent error 1")).not.toBeNull());
+    expect(details.textContent).toContain("SecretError");
+    // An error after the preview renumbers the buffer; the form keeps what it showed.
+    fire("NewError: never shown");
+    details.open = true;
+    button(details, "Remove Recent error 1")!.click();
+
+    const log = events(el, "card-created");
+    type($<HTMLInputElement>(el, "input[required]")!, "Broken after the error");
+    $<HTMLButtonElement>(el, "button[type=submit]")!.click();
+    await vi.waitFor(() => expect(log.length).toBe(1));
+    const { cards } = await b.api.list(op, { kind: "bug" });
+    const context = cards.find((c) => c.id === log[0]!.detail.card.id)!.context!;
+    expect(JSON.stringify(context)).not.toMatch(/SecretError|NewError/);
+    expect(context).toHaveProperty("page");
+  });
+
+  it("shows no details and still sends the bug when the preview fails", async () => {
+    const b = await board();
+    const client = clientFor(b, alice);
+    client.previewContext = () => Promise.reject(new Error("chunk gone"));
+    const el = mountEl(client);
+    await vi.waitFor(() => expect(button(el.shadowRoot!, "Request a feature")).not.toBeNull());
+    el.compose("bug");
+    const details = $<HTMLDetailsElement>(el, "form details")!;
+    await vi.waitFor(() => expect(details.querySelector("li")?.textContent).toBe("No technical details attached."));
+    const log = events(el, "card-created");
+    type($<HTMLInputElement>(el, "input[required]")!, "Broken without details");
+    $<HTMLButtonElement>(el, "button[type=submit]")!.click();
+    await vi.waitFor(() => expect(log.length).toBe(1));
+    const { cards } = await b.api.list(op, { kind: "bug" });
+    expect(cards.find((c) => c.id === log[0]!.detail.card.id)!.context ?? null).toBeNull();
+  });
+
   it("says when every technical detail was removed", async () => {
     const b = await board();
     const client = createBoardClient({ baseUrl: "/api/feedback", fetch: fetchFor(b, alice), context: false });
