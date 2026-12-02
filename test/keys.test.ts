@@ -37,6 +37,8 @@ describe("operator keys", () => {
       [[ok, ok], /used twice/],
       [[{ ...ok, sha256: "abc" }], /64 hex/],
       [[{ ...ok, expires: "soon" }], /ISO date/],
+      [[{ ...ok, expires: "2027-02-30" }], /ISO date/],
+      [[{ ...ok, expires: "2027-02-30T10:00:00Z" }], /ISO date/],
       [[{ ...ok, expires: inDays(400) }], /more than one year ahead/],
       [[{ ...ok, readOnly: "yes" }], /readOnly must be true or false/],
     ];
@@ -48,11 +50,13 @@ describe("operator keys", () => {
 
 describe("handler with operator keys", () => {
   it("refuses a key when none are configured; cookie operators work as before", async () => {
-    const b = await board();
+    const seen: OperatorRequest[] = [];
+    const b = await board({ onOperatorRequest: (event) => void seen.push(event) });
     const card = await published(b, alice, "Dark mode");
     const res = await request(b, "GET", "/cards?kind=feature", bearer(createKey()));
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: { code: "unauthorized", message: "The operator key is not valid" } });
+    await vi.waitFor(() => expect(seen).toEqual([{ key: null, method: "GET", path: "/api/feedback/cards", status: 401 }]));
     expect((await request(b, "POST", `/cards/${card.id}/hide`, { user: op, body: {} })).status).toBe(200);
     expect((await request(b, "GET", "/triage", { user: alice })).status).toBe(403);
   });
@@ -144,7 +148,7 @@ describe("handler with operator keys", () => {
     ]);
   });
 
-  it("calls onOperatorRequest for each request of a known key; a throwing hook never breaks the request", async () => {
+  it("calls onOperatorRequest for each keyed request, unknown keys too; a throwing hook never breaks the request", async () => {
     const { key, entry } = await newKey("agent");
     const old = await newKey("old", { expires: inDays(-1) });
     const seen: OperatorRequest[] = [];
@@ -163,14 +167,17 @@ describe("handler with operator keys", () => {
     expect((await request(b, "GET", "/nope", bearer(key))).status).toBe(404);
     expect((await request(b, "GET", "/triage", bearer(old.key))).status).toBe(401);
     expect((await request(b, "GET", "/triage", bearer(createKey()))).status).toBe(401);
-    await vi.waitFor(() => expect(seen).toHaveLength(4));
+    expect((await request(b, "GET", "/triage", bearer("fbk_short"))).status).toBe(401);
+    await vi.waitFor(() => expect(seen).toHaveLength(6));
     expect(seen).toEqual([
       { key: "agent", method: "POST", path: `/api/feedback/cards/${card.id}/hide`, cardId: card.id, status: 200 },
       { key: "agent", method: "GET", path: "/api/feedback/triage", status: 200 },
       { key: "agent", method: "GET", path: "/api/feedback/nope", status: 404 },
       { key: "old", method: "GET", path: "/api/feedback/triage", status: 401 },
+      { key: null, method: "GET", path: "/api/feedback/triage", status: 401 },
+      { key: null, method: "GET", path: "/api/feedback/triage", status: 401 },
     ]);
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(6));
     expect(onError.mock.calls[0]![1]).toEqual({ where: "onOperatorRequest", cardId: card.id });
   });
 });

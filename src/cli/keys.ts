@@ -2,7 +2,7 @@
  * `feedback-board key create`: offline. Prints a new key once with the line the
  * host adds to its config; the key itself is never written anywhere (FB-0013).
  */
-import { createKey, hashKey } from "../keys.js";
+import { createKey, hashKey, isCalendarDate } from "../keys.js";
 
 const NAME = /^[a-z0-9-]{1,40}$/;
 const DAY = 86_400_000;
@@ -10,20 +10,24 @@ const MAX_DAYS = 365;
 
 export class UsageError extends Error {}
 
-/** `90d` or `2027-03-01` -> "YYYY-MM-DD", at most one year from `now`. */
+/**
+ * `90d` or `2027-03-01` -> "YYYY-MM-DD", at most one year from `now`. A key
+ * stops working at 00:00 UTC of that date, so `Nd` rounds up to the next UTC
+ * midnight: the key works at least N full days.
+ */
 export function expiryOf(value: string | undefined, now: Date): string {
   const text = value ?? "90d";
   let at: number;
   const days = /^(\d{1,3})d$/.exec(text);
   if (days) {
-    at = now.getTime() + Number(days[1]) * DAY;
-  } else if (/^\d{4}-\d{2}-\d{2}$/.test(text) && Number.isFinite(Date.parse(text))) {
+    at = Math.ceil((now.getTime() + Number(days[1]) * DAY) / DAY) * DAY;
+  } else if (isCalendarDate(text)) {
     at = Date.parse(text);
   } else {
     throw new UsageError("--expires must be a number of days like 90d or a date like 2027-03-01");
   }
-  if (at <= now.getTime()) throw new UsageError("--expires must be in the future");
-  if (at - now.getTime() > MAX_DAYS * DAY) throw new UsageError(`--expires can be at most ${MAX_DAYS}d (one year)`);
+  if (at <= now.getTime() || (days && Number(days[1]) === 0)) throw new UsageError("--expires must be in the future");
+  if ((days ? Number(days[1]) * DAY : at - now.getTime()) > MAX_DAYS * DAY) throw new UsageError(`--expires can be at most ${MAX_DAYS}d (one year)`);
   return new Date(at).toISOString().slice(0, 10);
 }
 

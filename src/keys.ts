@@ -69,12 +69,19 @@ export function validateOperatorKeys(value: unknown, now = Date.now()): Operator
     names.add(name);
     const hash = typeof sha256 === "string" ? sha256.toLowerCase() : "";
     if (!SHA256.test(hash)) fail(`operator key "${name}": sha256 must be 64 hex characters (from feedback-board key create)`);
-    const at = typeof expires === "string" && DATE.test(expires) ? Date.parse(expires) : Number.NaN;
+    const at = typeof expires === "string" && DATE.test(expires) && isCalendarDate(expires.slice(0, 10)) ? Date.parse(expires) : Number.NaN;
     if (!Number.isFinite(at)) fail(`operator key "${name}": expires must be an ISO date like 2027-03-01`);
     if (at - now > MAX_AHEAD) fail(`operator key "${name}": expires is more than one year ahead`);
     if (readOnly !== undefined && typeof readOnly !== "boolean") fail(`operator key "${name}": readOnly must be true or false`);
     return { name, sha256: hash, expires: expires as string, ...(readOnly ? { readOnly: true } : {}) };
   });
+}
+
+/** A real `YYYY-MM-DD` date: Date.parse would turn 2027-02-30 into 2027-03-02. */
+export function isCalendarDate(text: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const at = Date.parse(`${text}T00:00:00Z`);
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === text;
 }
 
 /** Whether the key no longer works: `expires` is the instant it stops (a date alone is 00:00 UTC). */
