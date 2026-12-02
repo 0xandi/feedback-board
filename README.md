@@ -58,7 +58,7 @@ With an `src/` folder the files go under `src/`. init never overwrites a file: i
 Then follow the steps it prints:
 
 1. Set `DATABASE_URL` (Prisma: the variable your datasource reads). Prisma: `npx prisma migrate dev` (production: `npx prisma migrate deploy`); Prisma 7 also needs `npm install @prisma/adapter-pg`. pg and postgres.js: nothing to run, the tables are created on the next server start. Next.js 14: set `experimental: { instrumentationHook: true }` in `next.config`.
-2. Fill in `getUser` in `lib/feedback-board.ts`: return `{ id, space? }` of the signed-in user or `null`. The file has the lines for Auth.js / NextAuth, Clerk and Better Auth in a comment. Set `isOperator` for the people who triage in the board UI.
+2. Fill in `getUser` in `lib/feedback-board.ts`: return `{ id, space? }` of the signed-in user or `null`. The file has the lines for Auth.js / NextAuth, Clerk and Better Auth in a comment; they import the auth module inside `getUser`, which keeps `npx feedback-board migrate` working. Set `isOperator` for the people who triage in the board UI.
 3. Add the board to a page, e.g. `app/feedback/page.tsx`:
 
    ```tsx
@@ -84,7 +84,7 @@ Then follow the steps it prints:
 
 CI runs exactly this for pg, postgres.js and Prisma 7 in a fresh Next.js app on every change: init, `tsc`, `next build` with no database reachable, then the app served against Postgres (`scripts/init-apps.mjs`).
 
-**Migrating as a deploy step** instead of on server start: `npx feedback-board migrate` imports your board config (`lib/feedback-board.ts` or `src/lib/feedback-board.ts`, or `--config <file>`), reads `.env.local` and `.env` (variables already set win), and runs `board.api.migrate()`. It takes the same advisory lock as `instrumentation.ts`, so both may run at once. A `.ts` config needs Node 22.18 or later, which loads TypeScript, and must import only packages and plain relative files (no path aliases such as `@/`). Prisma hosts migrate with Prisma: after updating feedback-board, add a migration with the output of `schemaSql("feedback_board", <version in your last board migration>)`.
+**Migrating as a deploy step** instead of on server start: `npx feedback-board migrate` imports your board config (`lib/feedback-board.ts` or `src/lib/feedback-board.ts`, or `--config <file>`), reads `.env.local` and `.env` (variables already set win), and runs `board.api.migrate()`. It takes the same advisory lock as `instrumentation.ts`, so both may run at once. A `.ts` config needs Node 22.18 or later, which loads TypeScript. Its top-level imports must be packages or plain relative files, since Node resolves no path aliases such as `@/`: import your auth module inside `getUser` with `await import("@/auth")`, as the recipes in the generated file do. Prisma hosts migrate with Prisma: after updating feedback-board, add a migration with the output of `schemaSql("feedback_board", <version in your last board migration>)`.
 
 ## Server
 

@@ -211,12 +211,17 @@ export const board = createBoard({
   sql,
   transaction,
   // Who is asking: { id, space? } of the signed-in user, or null (the board then answers 401).
-  // Recipes, inside this function:
-  //   Auth.js / NextAuth v5:  const session = await auth(); // import { auth } from "@/auth"
+  // Recipes, inside this function. Import your auth module here with await import(),
+  // not at the top of this file: \`npx feedback-board migrate\` loads this file in plain
+  // Node.js, which resolves no path aliases such as "@/" and no Next.js-only modules.
+  //   Auth.js / NextAuth v5:  const { auth } = await import("@/auth");
+  //                           const session = await auth();
   //                           return session?.user?.id ? { id: session.user.id } : null;
-  //   Clerk:                  const { userId, orgId } = await auth(); // import { auth } from "@clerk/nextjs/server"
+  //   Clerk:                  const { auth } = await import("@clerk/nextjs/server");
+  //                           const { userId, orgId } = await auth();
   //                           return userId ? { id: userId, ...(orgId ? { space: orgId } : {}) } : null;
-  //   Better Auth:            const session = await auth.api.getSession({ headers: request.headers }); // import { auth } from "@/lib/auth"
+  //   Better Auth:            const { auth } = await import("@/lib/auth");
+  //                           const session = await auth.api.getSession({ headers: request.headers });
   //                           return session ? { id: session.user.id } : null;
   // \`space\` is optional: users only see cards of their own space (e.g. their organisation).
   getUser: async (request) => {
@@ -263,6 +268,12 @@ ${instrumentationBody(configImport)}
 `;
 }
 
+/** Whether an instrumentation file's code (comments aside) imports the board config and calls migrate(). */
+export function migratesBoard(text: string): boolean {
+  const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'])\/\/.*$/gm, "$1");
+  return /feedback-board["']/.test(code) && /\.migrate\(/.test(code);
+}
+
 function migrationFile(): string {
   return `-- Written by \`feedback-board init\`: the feedback board's tables in their own schema,
 -- at board schema version ${SCHEMA_VERSION}. After updating feedback-board, add a new migration
@@ -271,14 +282,19 @@ ${schemaSql().join(";\n\n")};
 `;
 }
 
-function envLines(): string {
-  return `
-# feedback-board: hashed operator keys for the CLI (npx feedback-board key create --name agent),
+const ENV_LINES: Record<(typeof ENV_KEYS)[number], string> = {
+  FEEDBACK_BOARD_KEYS: `# feedback-board: hashed operator keys for the CLI (npx feedback-board key create --name agent),
 # entries name:sha256:YYYY-MM-DD[:ro] separated by commas. Never the keys themselves.
 FEEDBACK_BOARD_KEYS=
-# feedback-board: optional, enables POST /sync for a cron job (at least 16 random characters).
+`,
+  FEEDBACK_BOARD_SYNC_SECRET: `# feedback-board: optional, enables POST /sync for a cron job (at least 16 random characters).
 FEEDBACK_BOARD_SYNC_SECRET=
-`;
+`,
+};
+
+/** The placeholder lines for the keys .env.example lacks. */
+function envLines(keys: readonly (typeof ENV_KEYS)[number][]): string {
+  return `\n${keys.map((key) => ENV_LINES[key]).join("")}`;
 }
 
 export function pageFile(): string {
@@ -326,7 +342,7 @@ export function plan(root: string, project: Project, now: Date): InitPlan {
     const found = [path, `${base}instrumentation.js`].find((p) => existsSync(join(root, p)));
     if (!found) {
       files.push({ path, action: "create", content: instrumentationFile("./lib/feedback-board") });
-    } else if (readFileSync(join(root, found), "utf8").includes("feedback-board")) {
+    } else if (migratesBoard(readFileSync(join(root, found), "utf8"))) {
       kept.push(found);
     } else {
       conflicts.push(found);
@@ -340,7 +356,7 @@ export function plan(root: string, project: Project, now: Date): InitPlan {
   const envText = existsSync(envPath) ? readFileSync(envPath, "utf8") : null;
   const missing = ENV_KEYS.filter((key) => !new RegExp(`^${key}=`, "m").test(envText ?? ""));
   if (missing.length > 0) {
-    files.push({ path: ".env.example", action: envText === null ? "create" : "append", content: envText === null ? envLines().trimStart() : envLines() });
+    files.push({ path: ".env.example", action: envText === null ? "create" : "append", content: envText === null ? envLines(missing).trimStart() : envLines(missing) });
   }
 
   const page = { path: `${base}app/feedback/page.tsx`, content: pageFile() };
@@ -463,6 +479,14 @@ export async function runMigrate(
   }
   loadEnvFiles(root, options.env);
   let mod: Record<string, unknown>;
+  // A create-next-app package.json has no "type": Node then warns on every load of
+  // an ESM .ts config (MODULE_TYPELESS_PACKAGE_JSON), noise in deploy logs.
+  const emitWarning = process.emitWarning;
+  process.emitWarning = function (this: unknown, warning: string | Error, ...rest: unknown[]) {
+    const code = typeof rest[0] === "object" && rest[0] !== null ? (rest[0] as { code?: unknown }).code : rest[1];
+    if (code === "MODULE_TYPELESS_PACKAGE_JSON") return;
+    return (emitWarning as (...args: unknown[]) => void).call(this, warning, ...rest);
+  } as typeof process.emitWarning;
   try {
     mod = (await import(pathToFileURL(resolve(root, file)).href)) as Record<string, unknown>;
   } catch (error) {
@@ -470,7 +494,13 @@ export async function runMigrate(
     if (code === "ERR_UNKNOWN_FILE_EXTENSION") {
       throw new UsageError(`This Node.js cannot load ${file}: use Node.js 22.18 or later (TypeScript support), or run node --experimental-strip-types node_modules/feedback-board/dist/cli.js migrate`);
     }
+    const alias = /["']([@~]\/[^"']*)["']/.exec(String((error as { message?: unknown }).message))?.[1];
+    if (alias) {
+      throw new UsageError(`${file} imports "${alias}", a path alias plain Node.js cannot resolve. Import it inside getUser instead, as the recipes in the file do: const { auth } = await import("${alias}"); or pass --config <file> with a board config that uses no path aliases.`);
+    }
     throw error;
+  } finally {
+    process.emitWarning = emitWarning;
   }
   const board = (mod.board ?? mod.default) as Partial<MigratableBoard> | undefined;
   if (typeof board?.api?.migrate !== "function") {

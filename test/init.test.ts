@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { GET_USER_STUB, pageFile } from "../src/cli/init.js";
+import { GET_USER_STUB, migratesBoard, pageFile } from "../src/cli/init.js";
 import { main } from "../src/cli/main.js";
 import { schemaSql, SCHEMA_VERSION } from "../src/index.js";
 import { make, S, sql } from "./helpers.js";
@@ -212,6 +212,26 @@ describe("init never overwrites", () => {
     expect(existsSync(join(dir, "lib/feedback-board.ts"))).toBe(true);
   });
 
+  it("an instrumentation.ts that only mentions feedback-board, in a comment, is not taken as migrating it", async () => {
+    const dir = project("next-pg");
+    writeFileSync(join(dir, "instrumentation.ts"), "// TODO: wire feedback-board later\nexport async function register() {}\n");
+    const { code, err } = await run(dir, ["init"]);
+    expect(code).toBe(3);
+    expect(err).toContain("Add to register() in instrumentation.ts");
+    expect(migratesBoard('// const { board } = await import("./lib/feedback-board");\n// await board.api.migrate();\n')).toBe(false);
+    expect(migratesBoard('const { board } = await import("@/lib/feedback-board");\nawait board.api.migrate();\n')).toBe(true);
+  });
+
+  it("appends only the key .env.example lacks", async () => {
+    const dir = project("next-pg");
+    writeFileSync(join(dir, ".env.example"), "DATABASE_URL=\nFEEDBACK_BOARD_KEYS=\n");
+    expect((await run(dir, ["init"])).code).toBe(0);
+    const env = read(dir, ".env.example");
+    expect(env.match(/^FEEDBACK_BOARD_KEYS=/gm)).toHaveLength(1);
+    expect(env.match(/^FEEDBACK_BOARD_SYNC_SECRET=/gm)).toHaveLength(1);
+    expect(env.startsWith("DATABASE_URL=\nFEEDBACK_BOARD_KEYS=\n\n# feedback-board: optional")).toBe(true);
+  });
+
   it("leaves .env.example alone when it has both keys", async () => {
     const dir = project("next-postgres");
     writeFileSync(join(dir, ".env.example"), "FEEDBACK_BOARD_KEYS=\nFEEDBACK_BOARD_SYNC_SECRET=\n");
@@ -327,6 +347,54 @@ describe("feedback-board migrate", () => {
     const wrong = await run(dir, ["migrate"]);
     expect(wrong.code).toBe(1);
     expect(wrong.err).toContain("must export the board");
+  });
+
+  it("loads a generated config whose getUser follows a recipe with a path alias", async () => {
+    const dir = project("next-pg");
+    await run(dir, ["init"]);
+    const generated = read(dir, "lib/feedback-board.ts");
+    // The Auth.js recipe from the comment, filled in as its lines say.
+    const recipe = /\/\/ +Auth\.js \/ NextAuth v5: +(.*)\n\s*\/\/ +(.*)\n\s*\/\/ +(.*)\n/.exec(generated)!.slice(1).join("\n    ");
+    expect(recipe).toContain('await import("@/auth")');
+    expect(generated).not.toMatch(/^import .*@\//m);
+    // The board from the test database stands in for createBoard; the recipe stays as written.
+    (globalThis as Record<string, unknown>).__feedbackBoardMigrateTest = make();
+    configFor(dir, "lib/feedback-board.ts", `export const board = { ...(globalThis as any).__feedbackBoardMigrateTest, getUser: async () => {\n    ${recipe}\n  } };\n`);
+    const { code, out } = await run(dir, ["migrate"]);
+    expect(code).toBe(0);
+    expect(out).toContain("version");
+  });
+
+  it("a config with a top-level path alias import gets the fix in its error", async () => {
+    const dir = project("next-pg");
+    configFor(dir, "lib/feedback-board.ts", 'import { auth } from "@/auth";\nexport const board = { auth };\n');
+    const { code, err } = await run(dir, ["migrate"]);
+    expect(code).toBe(1);
+    expect(err).toContain('imports "@/auth", a path alias');
+    expect(err).toContain('await import("@/auth")');
+  });
+
+  it("drops Node's MODULE_TYPELESS_PACKAGE_JSON warning while loading the config, and only that", async () => {
+    const dir = project("next-pg");
+    (globalThis as Record<string, unknown>).__feedbackBoardMigrateTest = make();
+    configFor(dir, "lib/feedback-board.ts", [
+      'process.emitWarning("typeless", { code: "MODULE_TYPELESS_PACKAGE_JSON" });',
+      'process.emitWarning("typeless", "Warning", "MODULE_TYPELESS_PACKAGE_JSON");',
+      'process.emitWarning("other", { code: "FB_OTHER" });',
+      "export const board = (globalThis as any).__feedbackBoardMigrateTest;",
+    ].join("\n"));
+    const original = process.emitWarning;
+    const seen: unknown[] = [];
+    const spy = ((warning: unknown) => void seen.push(warning)) as typeof process.emitWarning;
+    process.emitWarning = spy;
+    try {
+      expect((await run(dir, ["migrate"])).code).toBe(0);
+      expect(seen).toEqual(["other"]);
+      // Restored after the config is loaded.
+      expect(process.emitWarning).toBe(spy);
+    } finally {
+      process.emitWarning = original;
+    }
   });
 
   it("a database error exits 5", async () => {
