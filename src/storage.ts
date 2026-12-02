@@ -302,15 +302,22 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     return recordMergeEvent(q, s, cardId, "merged", target, from, (await shownStage(q, cardId))!);
   }
 
-  /** Undoes a merge; the card shows its own stage again. Null when it was not merged. */
-  async function unmerge(q: Sql, cardId: string): Promise<CardEvent | null> {
+  /**
+   * Undoes a merge; the card shows its own stage again. Null when it was not
+   * merged. `by` 'team' (an operator's unmerge) keeps `merged_by = 'team'`
+   * with no `merged_into`, so a tracker duplicate link no longer merges the
+   * card (FB-0014: the operator's decision wins); null lets the tracker link
+   * it again (the tracker dropped its link, or the receiving card stopped
+   * being shown).
+   */
+  async function unmerge(q: Sql, cardId: string, by: "team" | null = null): Promise<CardEvent | null> {
     const [row] = await q(`SELECT merged_into FROM ${s}.cards WHERE id = $1::uuid FOR UPDATE`, [cardId]);
     if (row?.merged_into == null) return null;
     const old = String(row.merged_into);
     const from = (await shownStage(q, cardId))!;
     await q(
-      `UPDATE ${s}.cards SET merged_into = NULL, merged_by = NULL, weight_changed_at = now(), updated_at = now() WHERE id = $1::uuid`,
-      [cardId],
+      `UPDATE ${s}.cards SET merged_into = NULL, merged_by = $2, weight_changed_at = now(), updated_at = now() WHERE id = $1::uuid`,
+      [cardId, by],
     );
     await recount(q, old, true);
     return recordMergeEvent(q, s, cardId, "unmerged", old, from, (await shownStage(q, cardId))!);

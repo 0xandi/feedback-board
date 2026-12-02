@@ -740,6 +740,31 @@ describe("tracker mode merging (FB-0014)", () => {
     expect((await cardOf(b, dup.card.id))?.mergedInto?.id).toBe(two.card.id);
   });
 
+  it("keeps an operator's unmerge of a tracker merge: the next syncs do not merge it again", async () => {
+    const { b, tracker } = await setup();
+    const canonical = await filedCard(b, "Dark mode");
+    const dup = await filedCard(b, "Night theme", bob);
+    tracker.states.set(canonical.ref, { stage: "planned", published: true });
+    tracker.states.set(dup.ref, { stage: "planned", published: false, duplicateOf: canonical.ref });
+    await sync(b);
+    await sync(b);
+    expect((await cardOf(b, dup.card.id))?.mergedInto?.id).toBe(canonical.card.id);
+
+    await b.api.unmerge(op, dup.card.id);
+    await sync(b);
+    await sync(b);
+    expect((await cardOf(b, dup.card.id))?.mergedInto).toBeNull();
+    expect((await cardOf(b, canonical.card.id))?.voters).toBe(0);
+    const types = await sql(`SELECT type FROM ${S}.card_events WHERE card_id = $1 AND type <> 'stage' ORDER BY id`, [dup.card.id]);
+    expect(types.map((r) => r.type)).toEqual(["merged", "unmerged"]);
+
+    // An operator's merge undoes the override: the card is the team's to place again.
+    await b.api.merge(op, dup.card.id, canonical.card.id);
+    await b.api.unmerge(op, dup.card.id);
+    await sync(b);
+    expect((await cardOf(b, dup.card.id))?.mergedInto).toBeNull();
+  });
+
   it("releases the merged cards when the tracker unpublishes the receiving card", async () => {
     const { b, tracker } = await setup();
     const target = await filedCard(b, "Dark mode");

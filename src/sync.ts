@@ -363,7 +363,8 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
    *
    * FB-0014: a team card keeps its publication and text (the board owns both).
    * A tracker duplicate link merges the card (`merged_by = 'tracker'`) unless
-   * an operator merged it; a missing link undoes only the tracker's own merge.
+   * an operator merged or unmerged it (`merged_by = 'team'`, with or without
+   * `merged_into`); a missing link undoes only the tracker's own merge.
    * A card that stops being published releases the cards merged into it.
    */
   async function apply(

@@ -717,7 +717,7 @@ export function createBoard(input: BoardConfig): Board {
 
     unmerge(user, cardId) {
       return operatorAction(user, cardId, { trackerAllowed: true }, async (q, row) => {
-        const event = await storage.unmerge(q, row.card.id);
+        const event = await storage.unmerge(q, row.card.id, "team");
         return event ? [event] : [];
       });
     },
