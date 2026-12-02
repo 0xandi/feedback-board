@@ -23,7 +23,9 @@ export interface BoardApi {
     hide(user: BoardUser, cardId: string, on?: boolean): Promise<{
         card: Card;
     }>;
-    importCards(rows: ImportCard[]): Promise<{
+    importCards(rows: ImportCard[], options?: {
+        file?: boolean;
+    }): Promise<{
         ids: string[];
     }>;
     list(user: BoardUser, options: {
