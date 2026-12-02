@@ -275,20 +275,22 @@ describe("cli actions", () => {
     expect(res.err).toMatch(/did not share/);
   });
 
-  it("a read-only key gets exit 2 on writes", async () => {
+  it("a read-only key gets exit 3 on writes: the key is valid, the action is not allowed", async () => {
     const { b, run } = await setup({}, { readOnly: true });
     const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode" });
     expect((await run(["show", card.id])).code).toBe(0);
     const res = await run(["hide", card.id]);
-    expect(res.code).toBe(2);
+    expect(res.code).toBe(3);
     expect(res.err).toMatch(/read-only/);
   });
 
-  it("with a tracker the stage stays with the tracker (exit 2)", async () => {
+  it("with a tracker the stage stays with the tracker (exit 3, not an auth error)", async () => {
     const tracker: Tracker = { submit: async () => ({ ref: "T-1" }), statuses: async () => new Map(), weightCapability: "none" };
     const { b, run } = await setup({ tracker });
     const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode" });
-    expect((await run(["stage", card.id, "planned"])).code).toBe(2);
+    const staged = await run(["stage", card.id, "planned"]);
+    expect(staged.code).toBe(3);
+    expect(staged.err).toMatch(/tracker decides/);
     expect((await run(["hide", card.id])).code).toBe(0);
   });
 });

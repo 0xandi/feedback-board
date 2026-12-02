@@ -129,6 +129,41 @@ describe("handler with operator keys", () => {
     expect((await request(b, "POST", "/sync", bearer(key))).status).toBe(401);
   });
 
+  it("keys neither vote nor create user cards; a read-only key still gets the read-only answer", async () => {
+    const { key, entry } = await newKey("agent");
+    const reader = await newKey("reader", { readOnly: true });
+    const b = await board({ operatorKeys: [entry, reader.entry] });
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode" });
+    for (const [path, body] of [
+      [`/cards/${card.id}/vote`, { on: true }],
+      ["/cards", { kind: "feature", title: "Made by key" }],
+    ] as const) {
+      const res = await request(b, "POST", path, { ...bearer(key), body });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ error: { code: "forbidden", message: "Operator keys cannot do this" } });
+      const ro = await request(b, "POST", path, { ...bearer(reader.key), body });
+      expect(await ro.json()).toMatchObject({ error: { code: "forbidden", message: "This operator key is read-only" } });
+    }
+    expect((await b.api.get(op, card.id)).card.voters).toBe(0);
+    const triage = await (await request(b, "GET", "/triage", bearer(key))).json();
+    expect(triage.cards.map((c: { title: string }) => c.title)).toEqual(["Dark mode"]);
+  });
+
+  it("logs the card an id prefix named", async () => {
+    const { key, entry } = await newKey("agent");
+    const seen: OperatorRequest[] = [];
+    const b = await board({ operatorKeys: [entry], onOperatorRequest: (event) => void seen.push(event) });
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode" });
+    const prefix = card.id.slice(0, 8);
+    expect((await request(b, "GET", `/cards/${prefix}`, bearer(key))).status).toBe(200);
+    expect((await request(b, "GET", "/cards/00000000", bearer(key))).status).toBe(404);
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    expect(seen).toEqual([
+      { key: "agent", method: "GET", path: `/api/feedback/cards/${prefix}`, cardId: card.id, status: 200 },
+      { key: "agent", method: "GET", path: "/api/feedback/cards/00000000", status: 404 },
+    ]);
+  });
+
   it("rate-limits each key per minute with 429 and retryAfter", async () => {
     const one = await newKey("one");
     const two = await newKey("two");

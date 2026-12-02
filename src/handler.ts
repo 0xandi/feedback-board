@@ -10,7 +10,9 @@
  * space of the `X-Feedback-Board-Space` header (default "default"), is counted
  * per key per minute. Every `Bearer fbk_` request, also with an unknown key,
  * is reported to `onOperatorRequest`. Read-only keys reach
- * GET routes only; no key reaches a delete route or /sync.
+ * GET routes only; no key reaches a delete route or /sync. Keys do not vote
+ * and do not write user cards either, so an agent cannot raise the voter
+ * counts `top` ranks by or add cards that look user-written.
  */
 import type { BoardApi, KeyAccess } from "./board.js";
 import type { ResolvedConfig } from "./config.js";
@@ -41,7 +43,8 @@ export function routes(api: BoardApi, options: { changelog?: boolean } = {}): Ro
       path: ["cards"],
       methods: {
         GET: { call: ({ user, url }) => api.list(user, { kind: url.searchParams.get("kind") as CardKind }) },
-        POST: { call: ({ user, body }) => api.create(user, body as never), status: 201 },
+        // Keys get team cards (`asTeam`) with the Merging feature, never user cards.
+        POST: { call: ({ user, body }) => api.create(user, body as never), status: 201, key: false },
       },
     },
     {
@@ -61,7 +64,10 @@ export function routes(api: BoardApi, options: { changelog?: boolean } = {}): Ro
         },
       },
     },
-    { path: ["cards", ":id", "vote"], methods: { POST: { call: ({ user, id, body }) => api.vote(user, id, body.on as boolean) } } },
+    {
+      path: ["cards", ":id", "vote"],
+      methods: { POST: { call: ({ user, id, body }) => api.vote(user, id, body.on as boolean), key: false } },
+    },
     { path: ["cards", ":id", "hide"], methods: { POST: { call: ({ user, id, body }) => api.hide(user, id, body.on as boolean | undefined) } } },
     { path: ["cards", ":id", "publish"], methods: { POST: { call: ({ user, id, body }) => api.publish(user, id, body) } } },
     { path: ["cards", ":id", "stage"], methods: { POST: { call: ({ user, id, body }) => api.setStage(user, id, body.stage as Stage) } } },
@@ -135,6 +141,12 @@ function match(route: Route, segments: string[]): { id: string } | null {
     } else if (want !== got) return null;
   }
   return { id };
+}
+
+/** The card id in a `{ card }` result, if any. */
+function cardIdOf(result: unknown): string | undefined {
+  const card = (result as { card?: { id?: unknown } } | null)?.card;
+  return typeof card?.id === "string" ? card.id : undefined;
 }
 
 /** Compares in constant time over UTF-8 bytes; no node:crypto, so edge runtimes work. */
@@ -240,10 +252,12 @@ export function createHandler({ api, config, keys }: { api: BoardApi; config: Re
         });
         return { response, ...(cardId ? { cardId } : {}) };
       }
-      if (key && entry.key === false) throw new BoardError("forbidden", "Operator keys cannot do this");
       if (key?.readOnly && method !== "GET") throw new BoardError("forbidden", "This operator key is read-only");
+      if (key && entry.key === false) throw new BoardError("forbidden", "Operator keys cannot do this");
       const body = method === "POST" || method === "PATCH" ? await readBody(request) : {};
       const result = await entry.call({ user: who, id: found.m!.id, url, body });
+      // An id prefix (operators, FB-0013) is resolved inside the call: log the card it named.
+      if (!cardId && found.route.prefix) cardId = cardIdOf(result);
       const response =
         entry.status === 204
           ? new Response(null, { status: 204, headers: HEADERS })
