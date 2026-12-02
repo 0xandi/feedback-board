@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { alice, assertVoteInvariant, bob, board, carol, op, published, sql, S } from "./helpers.js";
+import type { Transaction } from "../src/index.js";
+import { usingPostgres } from "./db.js";
+import { alice, assertVoteInvariant, bob, board, carol, op, published, sql, S, transaction } from "./helpers.js";
 
 describe("forgetUser", () => {
   it("deletes votes, follows, rate rows and unpublished cards; anonymises published ones", async () => {
@@ -24,6 +26,45 @@ describe("forgetUser", () => {
     expect(row?.weight_changed_at).not.toBeNull();
     expect((await b.api.list(alice, { kind: "feature" })).cards.find((c) => c.id === kept.id)).toMatchObject({ mine: false });
     expect((await b.api.vote(bob, kept.id, true)).card.voters).toBe(2);
+  });
+
+  it("anonymised cards lose their context, locale and fill time", async () => {
+    const b = await board();
+    const { card } = await b.api.create(alice, {
+      kind: "feature", title: "With context", context: { url: "/settings", plan: "pro" }, locale: "de", fillMs: 4200,
+    });
+    await b.api.publish(op, card.id);
+    expect((await b.api.get(op, card.id)).card).toMatchObject({ context: { url: "/settings", plan: "pro" }, locale: "de" });
+    await b.api.forgetUser("alice");
+    const seen = (await b.api.list(op, { kind: "feature" })).cards.find((c) => c.id === card.id);
+    expect(seen).toMatchObject({ title: "With context", context: null, locale: null, mine: false });
+    expect(await sql(`SELECT author_id, context, locale, fill_ms FROM ${S}.cards WHERE id = $1`, [card.id])).toEqual([
+      { author_id: null, context: null, locale: null, fill_ms: null },
+    ]);
+  });
+
+  it.skipIf(!usingPostgres)("runs next to the user's own votes without a deadlock (real Postgres)", async () => {
+    let deadlocks = 0;
+    const counting: Transaction = async (fn) => {
+      try {
+        return await transaction(fn);
+      } catch (error) {
+        if ((error as { code?: unknown }).code === "40P01") deadlocks++;
+        throw error;
+      }
+    };
+    const b = await board({ transaction: counting });
+    const cards = [];
+    for (let i = 0; i < 4; i++) cards.push(await published(b, bob, `Bob's card ${i}`));
+    for (let round = 0; round < 15; round++) {
+      const user = { id: `user-${round}` };
+      for (const card of cards) await b.api.vote(user, card.id, true);
+      const target = cards[round % cards.length]!;
+      const [forgotten] = await Promise.allSettled([b.api.forgetUser(user.id), b.api.vote(user, target.id, false)]);
+      expect(forgotten.status).toBe("fulfilled");
+    }
+    expect(deadlocks).toBe(0);
+    await assertVoteInvariant();
   });
 
   it("withdraws deleted cards that were filed with the tracker", async () => {

@@ -661,10 +661,13 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     /**
      * FB-0011, inside the caller's transaction: votes (lowering counts and
      * weights), follows, rate-limit rows and unpublished cards go; published
-     * cards lose their author. Returns the refs of deleted filed cards.
+     * cards lose their author, context, locale and fill time. Returns the
+     * refs of deleted filed cards.
      */
     async forgetUser(q: Sql, userId: string): Promise<ForgetResult & { withdrawRefs: string[] }> {
-      // The cards whose votes, author or count change, locked first like any other change.
+      // vote locks the user's rate-limit row, then the card: the same order here, or the two deadlock.
+      await q(`SELECT action FROM ${s}.rate_limits WHERE user_id = $1 ORDER BY action FOR UPDATE`, [userId]);
+      // The cards whose votes, author or count change, locked in id order like any other change.
       const touched = await q(
         `SELECT card_id AS id FROM ${s}.votes WHERE user_id = $1 UNION SELECT id FROM ${s}.cards WHERE author_id = $1`,
         [userId],
@@ -693,7 +696,8 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
         [userId],
       );
       const [anonymised] = await q(
-        `WITH u AS (UPDATE ${s}.cards SET author_id = NULL, updated_at = now() WHERE author_id = $1 RETURNING 1)
+        `WITH u AS (UPDATE ${s}.cards SET author_id = NULL, context = NULL, locale = NULL, fill_ms = NULL, updated_at = now()
+                    WHERE author_id = $1 RETURNING 1)
          SELECT count(*)::int AS n FROM u`,
         [userId],
       );
