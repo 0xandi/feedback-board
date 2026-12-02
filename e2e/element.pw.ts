@@ -26,6 +26,8 @@ test.beforeAll(async () => {
 
 /** Paths the page requested, per page. */
 const requested = new WeakMap<Page, string[]>();
+/** The board behind each page. */
+const boards = new WeakMap<Page, ReturnType<typeof createBoard>>();
 
 /** A board with a few cards, served to `page` as `user`. */
 async function open(page: Page, options: { dark?: boolean; user?: string; tracker?: boolean } = {}) {
@@ -43,6 +45,7 @@ async function open(page: Page, options: { dark?: boolean; user?: string; tracke
     changelog: fromJson({ entries: [{ title: "Dark mode", date: "2026-11-30", url: "https://example.com", sections: [{ kind: "features", items: ["Dark mode"] }] }] }),
   });
   await board.api.migrate();
+  boards.set(page, board);
   const ops = { id: "op" };
   for (const [author, title, stage] of [["bob", "Export to CSV", "received"], ["bob", "Dark mode", "planned"], ["carol", "Offline mode", "done"]] as const) {
     const { card } = await board.api.create({ id: author }, { kind: "feature", title, body: "Some details about it." });
@@ -119,6 +122,36 @@ test("axe clean for an operator with a tracker: Publish, Unpublish and Merge int
   await unpublish.click();
   await expect(el.getByRole("button", { name: "Publish", exact: true }).first()).toBeVisible();
   expect(await axe(page)).toEqual([]);
+});
+
+test("bug form: technical details with recent errors, axe clean, a removed line is not sent", async ({ page }) => {
+  const el = await open(page);
+  // An uncaught error and an unhandled rejection on the host page.
+  await page.evaluate(() => {
+    setTimeout(() => {
+      throw new TypeError("x is undefined");
+    });
+    void Promise.reject(new RangeError("too deep"));
+  });
+  await el.getByRole("tab", { name: "Bug reports" }).click();
+  await el.getByRole("button", { name: "Report a bug" }).click();
+  await el.getByText("Technical details", { exact: true }).click();
+  await expect(el.getByRole("button", { name: "Remove Recent error 2" })).toBeVisible();
+  for (const label of ["Page", "Browser", "Screen size", "Language", "Recent error 1"]) await expect(el.getByText(label, { exact: true })).toBeVisible();
+  expect(await axe(page)).toEqual([]);
+  await el.getByRole("button", { name: "Remove Browser" }).click();
+  await expect(el.getByRole("button", { name: "Remove Screen size" })).toBeFocused();
+  await el.getByLabel("Title").fill("Crash on save");
+  await el.getByRole("button", { name: "Send" }).click();
+  await expect(el.getByRole("heading", { name: "Crash on save" })).toBeVisible();
+  const { cards } = await boards.get(page)!.api.list({ id: "op" }, { kind: "bug" });
+  const context = cards.find((c: { title: string }) => c.title === "Crash on save").context;
+  expect(context).toMatchObject({ page: "/", language: expect.any(String), viewport: expect.stringMatching(/^\d+x\d+$/) });
+  expect(context).not.toHaveProperty("browser");
+  expect([context.error1, context.error2].sort()).toEqual([
+    expect.stringMatching(/^RangeError: too deep, \d+s before$/),
+    expect.stringMatching(/^TypeError: x is undefined( at [^ ]+:\d+)?, \d+s before$/),
+  ]);
 });
 
 test("keyboard: tabs with arrows, visible focus, Escape returns focus", async ({ page }) => {

@@ -208,3 +208,32 @@ describe("no author ids or refs in results", () => {
     expect(text).not.toContain("secret-ref");
   });
 });
+
+describe("context is for the team only", () => {
+  it("never reaches the author or other users in list, similar or updates, also on a published shareable card", async () => {
+    const b = await board();
+    const context = { page: "/editor", browser: "Firefox/140", error1: "TypeError: x is undefined at app.js:12, 8s before" };
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Export broken", context, shareable: true });
+    await b.api.publish(op, card.id);
+    await b.api.setStage(op, card.id, "planned");
+    await b.api.vote(bob, card.id, true);
+
+    for (const user of [alice, bob, carol]) {
+      const results = [
+        await b.api.list(user, { kind: "feature" }),
+        await b.api.similar(user, { kind: "feature", text: "export broken" }),
+        await b.api.updates(user),
+      ];
+      expect(results[0].cards.map((c) => c.id), user.id).toContain(card.id);
+      expect(results[1].cards.map((c) => c.id), user.id).toContain(card.id);
+      const text = JSON.stringify(results);
+      expect(text, user.id).not.toContain("Firefox");
+      expect(text, user.id).not.toContain("/editor");
+      expect(text, user.id).not.toContain('"context"');
+    }
+    expect((await b.api.updates(alice)).updates.map((u) => u.cardId)).toContain(card.id);
+    // Operators get it.
+    expect((await b.api.list(op, { kind: "feature" })).cards.find((c) => c.id === card.id)!.context).toEqual(context);
+    expect((await b.api.get(op, card.id)).card.context).toEqual(context);
+  });
+});
