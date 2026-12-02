@@ -105,13 +105,16 @@ test("axe clean for an operator, with the operator tools loaded lazily", async (
   await expect(el.getByRole("button", { name: "Show again" }).first()).toBeVisible();
 });
 
-test("axe clean for an operator with a tracker: Publish and Unpublish, no stage", async ({ page }) => {
+test("axe clean for an operator with a tracker: Publish, Unpublish and Merge into, no stage", async ({ page }) => {
   const el = await open(page, { user: "op", tracker: true });
   await el.getByRole("button", { name: "Details" }).first().click();
   await expect(el.getByText("Team actions").first()).toBeVisible();
   const unpublish = el.getByRole("button", { name: "Unpublish" }).first();
   await expect(unpublish).toBeVisible();
-  await expect(el.getByRole("combobox")).toHaveCount(0);
+  // The only select is "Merge into" (FB-0014); the stage stays with the tracker (FB-0009).
+  await expect(el.getByRole("combobox")).toHaveCount(1);
+  await expect(el.getByRole("combobox", { name: "Merge into" })).toHaveCount(1);
+  await expect(el.getByRole("combobox", { name: "Stage" })).toHaveCount(0);
   expect(await axe(page)).toEqual([]);
   await unpublish.click();
   await expect(el.getByRole("button", { name: "Publish", exact: true }).first()).toBeVisible();
