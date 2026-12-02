@@ -15,7 +15,7 @@ One separate board inside a host. Users see only the cards of their own space. S
 _Avoid_: Scope, tenant, workspace, organisation
 
 **Operator**:
-A host user the host marks as part of the team running the board. Operators can hide cards and, without a tracker, publish them and move their stage.
+A host user the host marks as part of the team running the board. Operators can hide cards, write cards as the team and merge cards; without a tracker they also publish them and move their stage.
 _Avoid_: Admin, moderator, owner
 
 **Operator key**:
@@ -124,7 +124,7 @@ A user who hears about a card's changes: its author and its voters.
 _Avoid_: Subscriber, watcher
 
 **Update**:
-A stage change on a followed card that the follower has not seen yet. The board exposes updates; the host decides how to show them.
+A stage change on a followed card (or on the card it was merged into), or the card being merged or unmerged, that the follower has not seen yet. The board exposes updates; the host decides how to show them.
 _Avoid_: Notification (the host's delivery), alert, message
 
 ### Changelog

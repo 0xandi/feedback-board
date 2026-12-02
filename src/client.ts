@@ -174,7 +174,9 @@ export interface BoardClient {
     hide(cardId: string, on?: boolean): Promise<Result<Card>>;
     publish(cardId: string, options?: { on?: boolean; title?: string; body?: string }): Promise<Result<Card>>;
     setStage(cardId: string, stage: Stage): Promise<Result<Card>>;
-    markDuplicate(cardId: string, of: string | null): Promise<Result<Card>>;
+    /** Merges the card into `into`, or moves it there (FB-0014). */
+    merge(cardId: string, into: string): Promise<Result<Card>>;
+    unmerge(cardId: string): Promise<Result<Card>>;
   };
   /**
    * Writes server data as ready slices, unless a slice holds data loaded later.
@@ -579,7 +581,8 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
       hide: (id, on = true) => mutate(id, "operator", "POST", `/cards/${id}/hide`, { on }),
       publish: (id, opts = {}) => mutate(id, "operator", "POST", `/cards/${id}/publish`, opts),
       setStage: (id, stage) => mutate(id, "operator", "POST", `/cards/${id}/stage`, { stage }),
-      markDuplicate: (id, of) => mutate(id, "operator", "POST", `/cards/${id}/duplicate`, { of }),
+      merge: (id, into) => mutate(id, "operator", "POST", `/cards/${id}/merge`, { into }),
+      unmerge: (id) => mutate(id, "operator", "POST", `/cards/${id}/unmerge`, {}),
     },
 
     hydrate,

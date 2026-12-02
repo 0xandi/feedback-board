@@ -298,7 +298,8 @@ describe("client store: create, edit, remove, operator", () => {
       [() => client.operator.hide(other.id), "hide", { on: true }],
       [() => client.operator.publish(other.id, { title: "Clean" }), "publish", { title: "Clean" }],
       [() => client.operator.setStage(other.id, "planned"), "stage", { stage: "planned" }],
-      [() => client.operator.markDuplicate(other.id, null), "duplicate", { of: null }],
+      [() => client.operator.merge(other.id, mine.id), "merge", { into: mine.id }],
+      [() => client.operator.unmerge(other.id), "unmerge", {}],
     ] as const) {
       const p = (run as () => Promise<unknown>)();
       expect(client.getSnapshot().lists.feature.busy[other.id]).toBe("operator");

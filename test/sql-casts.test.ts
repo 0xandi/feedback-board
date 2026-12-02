@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /** Columns of type uuid in the board schema. */
-const UUID_COLUMNS = ["id", "card_id", "duplicate_of"];
+const UUID_COLUMNS = ["id", "card_id", "merged_into"];
 /** Tables whose `id` is not a uuid. */
 const NON_UUID_ID = ["card_events", "sync_state"];
 
@@ -133,7 +133,7 @@ describe("uuid parameters are cast", () => {
       "`UPDATE ${s}.cards SET x = 1 WHERE id = $1`",
       "`SELECT 1 FROM ${s}.cards c WHERE c.id = ${p.add(id)} AND c.space = $2`",
       "`DELETE FROM ${s}.votes WHERE card_id = $1 AND user_id = $2`",
-      "`SELECT 1 FROM ${s}.cards WHERE duplicate_of = $1`",
+      "`SELECT 1 FROM ${s}.cards WHERE merged_into = $1`",
       "`SELECT id FROM ${s}.cards WHERE id <> $3`",
       "`SELECT 1 FROM ${s}.follows f WHERE f.card_id IS DISTINCT FROM $1`",
       "`SELECT 1 FROM ${s}.cards WHERE id = ANY($1::text[])`",

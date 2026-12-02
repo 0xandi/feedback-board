@@ -11,8 +11,8 @@
  * per key per minute. Every `Bearer fbk_` request, also with an unknown key,
  * is reported to `onOperatorRequest`. Read-only keys reach
  * GET routes only; no key reaches a delete route or /sync. Keys do not vote
- * and do not write user cards either, so an agent cannot raise the voter
- * counts `top` ranks by or add cards that look user-written.
+ * and write only team cards (`asTeam: true`, FB-0014), so an agent cannot
+ * raise the voter counts `top` ranks by or add cards that look user-written.
  */
 import type { BoardApi, KeyAccess } from "./board.js";
 import type { ResolvedConfig } from "./config.js";
@@ -32,8 +32,8 @@ interface Route {
   /** Trailing segments; ":id" is a card id. `prefix`: ":id" may also be a unique id prefix (operators). */
   path: string[];
   prefix?: true;
-  /** `key: false`: never reachable with an operator key (FB-0013). */
-  methods: Partial<Record<Method, { call: Call; status?: number; cache?: string; key?: false }>>;
+  /** `key: false`: never reachable with an operator key (FB-0013); a function: only for the bodies it accepts. */
+  methods: Partial<Record<Method, { call: Call; status?: number; cache?: string; key?: false | ((body: Body) => boolean) }>>;
 }
 
 /** The route table. `src/contract.ts` derives contract/routes.txt from it, so the snapshot always matches what the handler serves. */
@@ -43,8 +43,8 @@ export function routes(api: BoardApi, options: { changelog?: boolean } = {}): Ro
       path: ["cards"],
       methods: {
         GET: { call: ({ user, url }) => api.list(user, { kind: url.searchParams.get("kind") as CardKind }) },
-        // Keys get team cards (`asTeam`) with the Merging feature, never user cards.
-        POST: { call: ({ user, body }) => api.create(user, body as never), status: 201, key: false },
+        // Keys write team cards (`asTeam`, FB-0014), never user cards.
+        POST: { call: ({ user, body }) => api.create(user, body as never), status: 201, key: (body) => body.asTeam === true },
       },
     },
     {
@@ -71,10 +71,8 @@ export function routes(api: BoardApi, options: { changelog?: boolean } = {}): Ro
     { path: ["cards", ":id", "hide"], methods: { POST: { call: ({ user, id, body }) => api.hide(user, id, body.on as boolean | undefined) } } },
     { path: ["cards", ":id", "publish"], methods: { POST: { call: ({ user, id, body }) => api.publish(user, id, body) } } },
     { path: ["cards", ":id", "stage"], methods: { POST: { call: ({ user, id, body }) => api.setStage(user, id, body.stage as Stage) } } },
-    {
-      path: ["cards", ":id", "duplicate"],
-      methods: { POST: { call: ({ user, id, body }) => api.markDuplicate(user, id, body.of as string | null) } },
-    },
+    { path: ["cards", ":id", "merge"], methods: { POST: { call: ({ user, id, body }) => api.merge(user, id, body.into as string) } } },
+    { path: ["cards", ":id", "unmerge"], methods: { POST: { call: ({ user, id }) => api.unmerge(user, id) } } },
     { path: ["updates"], methods: { GET: { call: ({ user, url }) => api.updates(user, { limit: limitOf(url) }) } } },
     {
       path: ["updates", "seen"],
@@ -255,6 +253,7 @@ export function createHandler({ api, config, keys }: { api: BoardApi; config: Re
       if (key?.readOnly && method !== "GET") throw new BoardError("forbidden", "This operator key is read-only");
       if (key && entry.key === false) throw new BoardError("forbidden", "Operator keys cannot do this");
       const body = method === "POST" || method === "PATCH" ? await readBody(request) : {};
+      if (key && typeof entry.key === "function" && !entry.key(body)) throw new BoardError("forbidden", "Operator keys cannot do this");
       const result = await entry.call({ user: who, id: found.m!.id, url, body });
       // An id prefix (operators, FB-0013) is resolved inside the call: log the card it named.
       if (!cardId && found.route.prefix) cardId = cardIdOf(result);

@@ -4,7 +4,7 @@ import { BoardError, notFound } from "./errors.js";
 import { createHandler } from "./handler.js";
 import { migrateTo, readVersion, SCHEMA_VERSION } from "./migrations.js";
 import { likePatterns, queryPrefixes, rank, searchText } from "./search.js";
-import { createStorage, FILING_LEASE, type CardRow, type Viewer } from "./storage.js";
+import { createStorage, FILING_LEASE, retryDeadlocks, shownToOthers, type CardRow, type Viewer } from "./storage.js";
 import { createSync } from "./sync.js";
 import {
   createNotifier,
@@ -42,9 +42,14 @@ import {
 
 export interface BoardApi {
   list(user: BoardUser, options: { space?: string; kind: CardKind }): Promise<ListResult>;
+  /** `asTeam: true` (operators only): a team card, published at once, without the per-user limits. */
   create(user: BoardUser, input: NewCard): Promise<{ card: Card }>;
-  /** Title and body while editable; `shareable` at any time (author only). */
+  /**
+   * Title and body while editable; `shareable` at any time (author only).
+   * Operators change the title and body of team cards at any time.
+   */
   edit(user: BoardUser, cardId: string, input: CardEdit): Promise<{ card: Card }>;
+  /** The author's editable card; for operators a team card nothing is merged into. */
   remove(user: BoardUser, cardId: string): Promise<void>;
   vote(user: BoardUser, cardId: string, on: boolean): Promise<{ card: Card }>;
   similar(user: BoardUser, options: { space?: string; kind: CardKind; text: string }): Promise<{ cards: Card[] }>;
@@ -66,10 +71,16 @@ export interface BoardApi {
    * card text. Publishing a card its author did not share is a `conflict`.
    */
   publish(user: BoardUser, cardId: string, options?: { on?: boolean; title?: string; body?: string }): Promise<{ card: Card }>;
-  /** Operator, only without a tracker. Moves the card's duplicates too. */
+  /** Operator, only without a tracker. Cards merged into it show the new stage. */
   setStage(user: BoardUser, cardId: string, stage: Stage): Promise<{ card: Card }>;
-  /** Operator, only without a tracker. `null` unlinks (the stage stays). */
-  markDuplicate(user: BoardUser, cardId: string, of: string | null): Promise<{ card: Card }>;
+  /**
+   * Operator, with or without a tracker (FB-0014): merges the card into
+   * another published card of the same space and kind, or moves it there when
+   * it is merged already.
+   */
+  merge(user: BoardUser, cardId: string, into: string): Promise<{ card: Card }>;
+  /** Operator, with or without a tracker: the card stands on its own again. */
+  unmerge(user: BoardUser, cardId: string): Promise<{ card: Card }>;
   /** FB-0011: deletes the user's votes, follows and unpublished cards; anonymises published ones. All spaces. */
   forgetUser(userId: string): Promise<ForgetResult>;
   /** FB-0011: the user's cards, votes and follows. All spaces. */
@@ -207,9 +218,11 @@ function booleanOf(value: unknown, fallback: boolean, field: "on" | "shareable")
 
 /** The card without operator fields. */
 function plain(card: Card): Card {
-  const { context: _c, hidden: _h, filed: _f, ...rest } = card;
+  const { context: _c, hidden: _h, filed: _f, ownStage: _o, ...rest } = card;
   return rest;
 }
+
+const conflict = (message: string, detail?: BoardError["detail"]) => new BoardError("conflict", message, detail);
 
 export function createBoard(input: BoardConfig): Board {
   const config = resolveConfig(input);
@@ -217,7 +230,9 @@ export function createBoard(input: BoardConfig): Board {
   const { limits } = config;
   const s = config.schema;
   const sql: Sql = raw.sql;
-  const storage = createStorage({ sql, transaction: raw.transaction, schema: s });
+  // A deadlock aborts one of two transactions (40P01); it ran no side effects, so it runs again.
+  const transaction = retryDeadlocks(raw.transaction);
+  const storage = createStorage({ sql, transaction, schema: s });
   const syncer = createSync(config, storage);
   const notify = createNotifier(config, sql, s);
   const tracked = raw.tracker !== undefined;
@@ -306,6 +321,15 @@ export function createBoard(input: BoardConfig): Board {
     return ids[0]!;
   }
 
+  /** Team cards are changed by operators only: invisible is not_found, visible is forbidden. */
+  async function assertTeamCard(row: CardRow & { visible: boolean }, u: BoardUser, original: BoardUser): Promise<CardRow> {
+    if (!(await isOperator(u, original))) {
+      if (row.visible) throw new BoardError("forbidden", "Only operators can change a team card");
+      throw notFound();
+    }
+    return row;
+  }
+
   async function readCard(viewer: Viewer, id: string, q: Sql = sql): Promise<Card> {
     const row = await storage.get(q, viewer, id);
     if (!row) throw notFound();
@@ -316,25 +340,34 @@ export function createBoard(input: BoardConfig): Board {
     user: BoardUser,
     cardId: unknown,
     options: { trackerAllowed: boolean; lockIds?: string[] },
-    action: (q: Sql, row: CardRow, viewer: Viewer) => Promise<void>,
+    action: (q: Sql, row: CardRow, viewer: Viewer) => Promise<CardEvent[]>,
   ): Promise<{ card: Card }> {
     await ensureReady();
     const u = await operatorOf(user);
     if (tracked && !options.trackerAllowed) throw new BoardError("forbidden", "The tracker decides this");
     const id = cardIdOf(cardId);
     const { viewer } = await viewerOf(u, u.space, true);
-    await raw.transaction(async (q) => {
-      if (options.lockIds) await storage.lockCards(q, [id, ...options.lockIds]);
+    const events = await transaction(async (q) => {
+      await storage.lockGroup(q, [id, ...(options.lockIds ?? [])], viewer.space);
       const row = await storage.get(q, viewer, id, true);
       if (!row) throw notFound();
-      await action(q, row, viewer);
+      const found = await action(q, row, viewer);
+      await seenByOperator(q, viewer, found);
+      return found;
     });
+    notify(events, u.id);
     return { card: await readCard(viewer, id) };
   }
 
-  /** The acting operator does not get an update for their own stage change. */
+  /**
+   * The acting operator does not get an update for their own change: marks
+   * the event cards seen, and for a stage change the cards merged into it.
+   */
   async function seenByOperator(q: Sql, viewer: Viewer, events: CardEvent[]) {
-    if (events.length > 0) await markSeen(q, s, viewer.userId, viewer.space, events.map((e) => e.cardId));
+    if (events.length === 0) return;
+    const ids = events.map((e) => e.cardId);
+    for (const e of events) if (e.type === "stage") ids.push(...(await storage.mergedIds(q, e.cardId)));
+    await markSeen(q, s, viewer.userId, viewer.space, ids);
   }
 
   const api: BoardApi = {
@@ -383,10 +416,13 @@ export function createBoard(input: BoardConfig): Board {
       const locale = localeOf(input.locale);
       const fillMs = fillMsOf(input.fillMs);
       const shareable = booleanOf(input.shareable, config.shareDefault[kind], "shareable");
+      if (input.asTeam !== undefined && typeof input.asTeam !== "boolean") invalid("`asTeam` must be true or false");
+      const asTeam = input.asTeam === true;
+      if (asTeam && !(await isOperator(u, user))) throw new BoardError("forbidden", "Only operators can write team cards");
 
-      const id = await raw.transaction(async (q) => {
+      const id = await transaction(async (q) => {
         await storage.lockCreates(q);
-        if ((await storage.openCardsOf(q, u.id)) >= limits.openCardsPerUser) {
+        if (!asTeam && (await storage.openCardsOf(q, u.id)) >= limits.openCardsPerUser) {
           throw new BoardError("limit", "You have many open cards. Please wait until some are resolved.", {
             limit: "openCardsPerUser",
             max: limits.openCardsPerUser,
@@ -398,17 +434,19 @@ export function createBoard(input: BoardConfig): Board {
             max: sc.cardsPerSpacePerDay,
           });
         }
-        const counted = await storage.countAction(q, u.id, "create", "1 day");
-        if (counted.count > limits.cardsPerDay) {
-          throw new BoardError("limit", "You have added a lot of cards today. Please try again tomorrow.", {
-            limit: "cardsPerDay",
-            max: limits.cardsPerDay,
-            retryAfter: counted.retryAfter,
-          });
+        if (!asTeam) {
+          const counted = await storage.countAction(q, u.id, "create", "1 day");
+          if (counted.count > limits.cardsPerDay) {
+            throw new BoardError("limit", "You have added a lot of cards today. Please try again tomorrow.", {
+              limit: "cardsPerDay",
+              max: limits.cardsPerDay,
+              retryAfter: counted.retryAfter,
+            });
+          }
         }
         return storage.insertCard(q, {
-          space: u.space, authorId: u.id, kind, title, body, searchText: searchText(title, body),
-          locale, context, fillMs, shareable,
+          space: u.space, authorId: asTeam ? null : u.id, kind, title, body, searchText: searchText(title, body),
+          locale, context, fillMs, shareable, byTeam: asTeam,
         });
       });
 
@@ -416,9 +454,9 @@ export function createBoard(input: BoardConfig): Board {
       const full = await readCard(viewer, id);
       if (raw.onCardCreated) {
         const hook = raw.onCardCreated;
-        fire("onCardCreated", id, () => hook({ ...full, space: u.space, authorId: u.id }));
+        fire("onCardCreated", id, () => hook({ ...full, space: u.space, authorId: asTeam ? null : u.id }));
       }
-      return { card: plain(full) };
+      return { card: asTeam ? full : plain(full) };
     },
 
     async edit(user, cardId, input) {
@@ -433,19 +471,33 @@ export function createBoard(input: BoardConfig): Board {
       const shareable = input.shareable === undefined ? undefined : booleanOf(input.shareable, false, "shareable");
       const textChange = title !== undefined || body !== undefined;
       const { viewer } = await viewerOf(u, u.space, false);
-      await raw.transaction(async (q) => {
+      let team = false;
+      const events = await transaction(async (q): Promise<CardEvent[]> => {
+        await storage.lockGroup(q, [id], viewer.space);
         const found = await storage.getInSpace(q, viewer, id, true);
-        // Sharing is outside the editable rule: withdrawing consent must always work (FB-0009).
-        const row = textChange ? assertEditable(found, u.id) : assertAuthor(found, u.id);
+        let row: CardRow;
+        if (found?.byTeam) {
+          // FB-0014: operators edit a team card's text at any time; it is always shared.
+          row = await assertTeamCard(found, u, user);
+          if (shareable !== undefined) throw conflict("A team card is always shared");
+          team = true;
+        } else {
+          // Sharing is outside the editable rule: withdrawing consent must always work (FB-0009).
+          row = textChange ? assertEditable(found, u.id) : assertAuthor(found, u.id);
+        }
         if (textChange) {
           await storage.updateText(q, id, {
             title, body, searchText: searchText(title ?? row.card.title, body ?? row.card.body),
           });
         }
-        if (shareable !== undefined) await storage.setShareable(q, id, shareable);
+        if (shareable === undefined) return [];
+        await storage.setShareable(q, id, shareable);
+        // Un-shared: no longer visible to others, so the cards merged into it stand alone (FB-0014).
+        return storage.releaseIfNotShown(q, id, viewer.visibility);
       });
+      notify(events);
       // Through getInSpace: an author may change sharing on a card an operator hid.
-      const row = await storage.getInSpace(sql, viewer, id);
+      const row = await storage.getInSpace(sql, team ? { ...viewer, operator: true } : viewer, id);
       if (!row) throw notFound();
       return { card: row.card };
     },
@@ -455,10 +507,26 @@ export function createBoard(input: BoardConfig): Board {
       const u = userOf(user);
       const id = cardIdOf(cardId);
       const { viewer } = await viewerOf(u, u.space, false);
-      await raw.transaction(async (q) => {
-        assertEditable(await storage.getInSpace(q, viewer, id, true), u.id);
+      const { withdrawRef, events } = await transaction(async (q) => {
+        await storage.lockGroup(q, [id], viewer.space);
+        const found = await storage.getInSpace(q, viewer, id, true);
+        let row: CardRow;
+        if (found?.byTeam) {
+          row = await assertTeamCard(found, u, user);
+          // FB-0014: no request is lost silently.
+          if (await storage.hasMerges(q, id)) throw conflict("Unmerge or move its cards first");
+        } else {
+          row = assertEditable(found, u.id);
+        }
+        const events = await storage.releaseMerged(q, id);
         await storage.deleteCard(q, id);
+        if (row.card.mergedInto) await storage.recount(q, row.card.mergedInto.id);
+        // A filed card is withdrawn from the tracker (FB-0011), as for forgetUser.
+        if (row.trackerRef) await syncer.queueWithdrawals(q, [row.trackerRef]);
+        return { withdrawRef: row.trackerRef, events };
       });
+      notify(events, u.id);
+      if (withdrawRef && raw.tracker?.withdraw) fire("withdraw", undefined, () => syncer.withdrawNow(withdrawRef));
     },
 
     async vote(user, cardId, on) {
@@ -467,7 +535,7 @@ export function createBoard(input: BoardConfig): Board {
       const id = cardIdOf(cardId);
       if (typeof on !== "boolean") invalid("`on` must be true or false", { field: "on" });
       const { viewer } = await viewerOf(u, u.space, false);
-      const card = await raw.transaction(async (q) => {
+      const card = await transaction(async (q) => {
         const counted = await storage.countAction(q, u.id, "vote", "1 minute");
         if (counted.count > limits.votesPerMinute) {
           throw new BoardError("rate", "You are voting very fast. Please wait a moment.", {
@@ -476,9 +544,14 @@ export function createBoard(input: BoardConfig): Board {
             retryAfter: counted.retryAfter,
           });
         }
+        await storage.lockGroup(q, [id], viewer.space);
         const row = await storage.get(q, viewer, id, true);
         if (!row || row.hidden) throw notFound();
         if (row.authorId === u.id) throw new BoardError("forbidden", "You cannot vote on your own card");
+        // FB-0014: vote on the receiving card instead; taking a vote back still works.
+        if (on && row.card.mergedInto) {
+          throw conflict("This request was merged", { mergedInto: row.card.mergedInto.id });
+        }
         if (await storage.setVote(q, id, u.id, on)) {
           if (on) await follow(q, s, id, u.id);
           else await unfollowVoter(q, s, id, u.id);
@@ -577,7 +650,13 @@ export function createBoard(input: BoardConfig): Board {
 
     hide(user, cardId, on = true) {
       const hidden = booleanOf(on, true, "on");
-      return operatorAction(user, cardId, { trackerAllowed: true }, (q, row) => storage.setHidden(q, row.card.id, hidden));
+      return operatorAction(user, cardId, { trackerAllowed: true }, async (q, row, viewer) => {
+        await storage.setHidden(q, row.card.id, hidden);
+        // A hidden card's cards stand alone again; a hidden merged card no longer counts (FB-0014).
+        const events = await storage.releaseIfNotShown(q, row.card.id, viewer.visibility);
+        if (row.card.mergedInto) await storage.recount(q, row.card.mergedInto.id);
+        return events;
+      });
     },
 
     publish(user, cardId, options = {}) {
@@ -585,7 +664,7 @@ export function createBoard(input: BoardConfig): Board {
       const published = booleanOf(options.on, true, "on");
       const title = options.title === undefined ? undefined : titleOf(options.title, limits.titleMax);
       const body = options.body === undefined ? undefined : bodyOf(options.body, limits.bodyMax);
-      return operatorAction(user, cardId, { trackerAllowed: false }, async (q, row) => {
+      return operatorAction(user, cardId, { trackerAllowed: false }, async (q, row, viewer) => {
         if (published && !row.card.shareable) {
           throw new BoardError("conflict", "The author did not share this card");
         }
@@ -595,59 +674,58 @@ export function createBoard(input: BoardConfig): Board {
             title, body, searchText: searchText(title ?? row.card.title, body ?? row.card.body),
           });
         }
+        // Only a card other users see receives merges (FB-0014).
+        return storage.releaseIfNotShown(q, row.card.id, viewer.visibility);
       });
     },
 
-    async setStage(user, cardId, stage) {
-      const events: CardEvent[] = [];
-      const result = await operatorAction(user, cardId, { trackerAllowed: false }, async (q, row, viewer) => {
+    setStage(user, cardId, stage) {
+      return operatorAction(user, cardId, { trackerAllowed: false }, async (q, row, viewer) => {
         if (!STAGES.includes(stage)) invalid(`Choose one of: ${STAGES.join(", ")}`, { field: "stage" });
-        if (row.card.duplicateOf) {
-          throw new BoardError("conflict", "A duplicate shows the stage of its card; unlink it first", { field: "stage" });
+        if (row.card.mergedInto) {
+          throw conflict("A merged card shows the stage of the card it was merged into; unmerge it first", { field: "stage" });
         }
-        for (const id of [row.card.id, ...(await storage.duplicatesOf(q, row.card.id))]) {
-          const event = await recordStageChange(q, s, id, stage);
-          if (event) events.push(event);
-        }
-        await seenByOperator(q, viewer, events);
+        const event = await recordStageChange(q, s, row.card.id, stage);
+        // In a resolved kind a card leaving done is no longer shown to others (FB-0009, FB-0014).
+        const released = await storage.releaseIfNotShown(q, row.card.id, viewer.visibility);
+        return event ? [event, ...released] : released;
       });
-      notify(events, user.id);
-      return result;
     },
 
-    async markDuplicate(user, cardId, of) {
-      const target = of === null ? null : typeof of === "string" && UUID.test(of) ? of.toLowerCase() : undefined;
-      const events: CardEvent[] = [];
-      const result = await operatorAction(
-        user,
-        cardId,
-        { trackerAllowed: false, lockIds: target ? [target] : [] },
-        async (q, row, viewer) => {
-          if (target === undefined) invalid("`of` must be a card id or null", { field: "of" });
-          if (target === null) return storage.setDuplicateOf(q, row.card.id, null);
-          if (target === row.card.id) throw new BoardError("conflict", "A card cannot duplicate itself", { field: "of" });
-          const locked = await storage.lockCards(q, [target]);
-          const other = locked.get(target);
-          if (!other) throw new BoardError("not_found", "Card not found", { field: "of" });
-          if (other.space !== viewer.space) throw new BoardError("conflict", "The card is in another space", { field: "of" });
-          if (other.duplicateOf) throw new BoardError("conflict", "That card is itself a duplicate", { field: "of" });
-          if ((await storage.duplicatesOf(q, row.card.id)).length > 0) {
-            throw new BoardError("conflict", "This card has duplicates of its own", { field: "of" });
-          }
-          await storage.setDuplicateOf(q, row.card.id, target);
-          const event = await recordStageChange(q, s, row.card.id, other.stage);
-          if (event) events.push(event);
-          await seenByOperator(q, viewer, events);
-        },
-      );
-      notify(events, user.id);
-      return result;
+    merge(user, cardId, into) {
+      const target = typeof into === "string" && UUID.test(into) ? into.toLowerCase() : undefined;
+      return operatorAction(user, cardId, { trackerAllowed: true, lockIds: target ? [target] : [] }, async (q, row, viewer) => {
+        if (target === undefined) invalid("`into` must be a card id", { field: "into" });
+        if (target === row.card.id) throw conflict("A card cannot be merged into itself", { field: "into" });
+        // Locked with the card's group; a card of another space is not there (FB-0007).
+        const other = (await storage.lockCards(q, [target], viewer.space)).get(target);
+        if (!other) throw new BoardError("not_found", "Card not found", { field: "into" });
+        if (other.kind !== row.card.kind) throw conflict("Only cards of the same kind can be merged", { field: "into" });
+        // The authors and voters of the merged card must see it (FB-0014): a team card,
+        // or a shared, published card the kind's visibility mode shows to everyone.
+        if (!shownToOthers(other, viewer.visibility)) {
+          throw conflict("Only a card other users can see can receive merges", { field: "into" });
+        }
+        if (other.mergedInto) throw conflict("That card is merged itself", { field: "into" });
+        if (await storage.hasMerges(q, row.card.id)) {
+          throw conflict("Cards are merged into this one; move them first", { field: "into" });
+        }
+        const event = await storage.mergeInto(q, row.card.id, target, "team");
+        return event ? [event] : [];
+      });
+    },
+
+    unmerge(user, cardId) {
+      return operatorAction(user, cardId, { trackerAllowed: true }, async (q, row) => {
+        const event = await storage.unmerge(q, row.card.id, "team");
+        return event ? [event] : [];
+      });
     },
 
     async forgetUser(userId) {
       await ensureReady();
       if (typeof userId !== "string" || userId.length === 0) invalid("Send a user id", { field: "user" });
-      const { withdrawRefs, ...result } = await raw.transaction(async (q) => {
+      const { withdrawRefs, ...result } = await transaction(async (q) => {
         const forgotten = await storage.forgetUser(q, userId);
         await syncer.queueWithdrawals(q, forgotten.withdrawRefs);
         return forgotten;
@@ -690,7 +768,7 @@ export function createBoard(input: BoardConfig): Board {
           throw error;
         }
       });
-      const ids = await raw.transaction(async (q) => {
+      const ids = await transaction(async (q) => {
         const out: string[] = [];
         for (const card of cards) out.push(await storage.insertCard(q, card));
         return out;
@@ -739,7 +817,7 @@ export function createBoard(input: BoardConfig): Board {
     async countRequest(name) {
       await ensureReady();
       const max = limits.operatorKeyRequestsPerMinute;
-      await raw.transaction(async (q) => {
+      await transaction(async (q) => {
         const counted = await storage.countAction(q, `key:${name}`, "operator", "1 minute");
         if (counted.count > max) {
           throw new BoardError("rate", "This operator key is sending too many requests. Please wait a moment.", {

@@ -32,13 +32,13 @@ export interface BoardApi {
         space?: string;
         kind: CardKind;
     }): Promise<ListResult>;
-    markDuplicate(user: BoardUser, cardId: string, of: string | null): Promise<{
-        card: Card;
-    }>;
     markSeen(user: BoardUser, cardIds?: string[], options?: {
         space?: string;
     }): Promise<{
         unread: number;
+    }>;
+    merge(user: BoardUser, cardId: string, into: string): Promise<{
+        card: Card;
     }>;
     migrate(): Promise<{
         from: number;
@@ -71,6 +71,9 @@ export interface BoardApi {
         kind?: CardKind | null;
         limit?: number;
     }): Promise<TriageResult>;
+    unmerge(user: BoardUser, cardId: string): Promise<{
+        card: Card;
+    }>;
     updates(user: BoardUser, options?: {
         space?: string;
         limit?: number;
@@ -119,9 +122,10 @@ export class BoardError extends Error {
 export type BoardErrorCode = "invalid" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "limit" | "rate";
 
 export interface BoardErrorDetail {
-    field?: "kind" | "title" | "body" | "context" | "stage" | "of" | "on" | "space" | "user" | "q" | "row" | "limit" | "cardIds" | "shareable";
+    field?: "kind" | "title" | "body" | "context" | "stage" | "into" | "on" | "space" | "user" | "q" | "row" | "limit" | "cardIds" | "shareable";
     limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute" | "operatorKeyRequestsPerMinute" | "similarPerMinute";
     max?: number;
+    mergedInto?: string;
     retryAfter?: number;
 }
 
@@ -131,18 +135,24 @@ export interface BoardUser {
 }
 
 export interface Card {
+    author: "user" | "team";
     authorName?: string;
     body: string;
     context?: CardContext | null;
     createdAt: string;
-    duplicateOf: string | null;
     editable: boolean;
     filed?: boolean;
     hidden?: boolean;
     id: string;
     kind: CardKind;
     locale: string | null;
+    mergedInto: {
+        id: string;
+        title: string;
+        stage: Stage;
+    } | null;
     mine: boolean;
+    ownStage?: Stage;
     published: boolean;
     shareable?: boolean;
     stage: Stage;
@@ -205,7 +215,7 @@ export interface ChangelogSource {
 export function createBoard(input: BoardConfig): Board;
 
 export interface CreatedCard extends Card {
-    authorId: string;
+    authorId: string | null;
     space: string;
 }
 
@@ -225,6 +235,7 @@ export function formatCardForTracker(card: FormattableCard, options: {
 
 export interface FormattableCard {
     body: string;
+    byTeam?: boolean;
     context: CardContext | null;
     kind: CardKind;
     locale: string | null;
@@ -286,6 +297,7 @@ export interface ListResult {
 }
 
 export interface NewCard {
+    asTeam?: boolean;
     body?: string;
     context?: CardContext;
     fillMs?: number;
@@ -312,6 +324,7 @@ export interface OperatorRequest {
 
 export interface OutgoingCard {
     body: string;
+    byTeam: boolean;
     context: CardContext | null;
     fillMs: number | null;
     key: string;
@@ -367,6 +380,8 @@ export interface SyncResult {
 
 export type Tab = CardKind | "changelog";
 
+export const TEAM_NOTICE = "> Written by the team on the feedback board.";
+
 export interface Tracker {
     changelog?(): Promise<ChangelogEntry[]>;
     pushWeights?(snapshots: WeightSnapshot[]): Promise<void>;
@@ -405,8 +420,13 @@ export interface Update {
     cardId: string;
     from: Stage;
     kind: CardKind;
+    mergedInto?: {
+        id: string;
+        title: string;
+    };
     title: string;
     to: Stage;
+    type: "stage" | "merged" | "unmerged";
 }
 
 export interface UpdatedCard extends Update {

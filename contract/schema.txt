@@ -2,13 +2,15 @@ column card_events.at timestamp with time zone not null default now()
 column card_events.card_id uuid not null
 column card_events.from_stage text not null
 column card_events.id bigint not null
+column card_events.merged_into uuid
 column card_events.to_stage text not null
+column card_events.type text not null default 'stage'::text
 column cards.attachments jsonb not null default '[]'::jsonb
 column cards.author_id text
 column cards.body text not null default ''::text
+column cards.by_team boolean not null default false
 column cards.context jsonb
 column cards.created_at timestamp with time zone not null default now()
-column cards.duplicate_of uuid
 column cards.filing_since timestamp with time zone
 column cards.fill_ms integer
 column cards.hidden_at timestamp with time zone
@@ -16,6 +18,8 @@ column cards.id uuid not null default gen_random_uuid()
 column cards.imported boolean not null default false
 column cards.kind text not null
 column cards.locale text
+column cards.merged_by text
+column cards.merged_into uuid
 column cards.next_file_at timestamp with time zone
 column cards.published_at timestamp with time zone
 column cards.search_text text not null default ''::text
@@ -61,8 +65,10 @@ column withdrawals.last_error text
 column withdrawals.ref text not null
 constraint card_events.card_events_card_id_fkey FOREIGN KEY (card_id) REFERENCES <schema>.cards(id) ON DELETE CASCADE
 constraint card_events.card_events_pkey PRIMARY KEY (id)
-constraint cards.cards_duplicate_of_fkey FOREIGN KEY (duplicate_of) REFERENCES <schema>.cards(id) ON DELETE SET NULL
+constraint card_events.card_events_type_check CHECK ((type = ANY (ARRAY['stage'::text, 'merged'::text, 'unmerged'::text])))
 constraint cards.cards_kind_check CHECK ((kind = ANY (ARRAY['feature'::text, 'bug'::text])))
+constraint cards.cards_merged_by_check CHECK ((merged_by = ANY (ARRAY['team'::text, 'tracker'::text])))
+constraint cards.cards_merged_into_fkey FOREIGN KEY (merged_into) REFERENCES <schema>.cards(id) ON DELETE SET NULL
 constraint cards.cards_pkey PRIMARY KEY (id)
 constraint cards.cards_stage_check CHECK ((stage = ANY (ARRAY['received'::text, 'reviewing'::text, 'planned'::text, 'in_progress'::text, 'done'::text, 'closed'::text])))
 constraint follows.follows_card_id_fkey FOREIGN KEY (card_id) REFERENCES <schema>.cards(id) ON DELETE CASCADE
@@ -80,8 +86,8 @@ index card_events.card_events_at_idx CREATE INDEX card_events_at_idx ON <schema>
 index card_events.card_events_card_idx CREATE INDEX card_events_card_idx ON <schema>.card_events USING btree (card_id, at DESC)
 index card_events.card_events_pkey CREATE UNIQUE INDEX card_events_pkey ON <schema>.card_events USING btree (id)
 index cards.cards_author_idx CREATE INDEX cards_author_idx ON <schema>.cards USING btree (author_id, created_at)
-index cards.cards_duplicate_idx CREATE INDEX cards_duplicate_idx ON <schema>.cards USING btree (duplicate_of) WHERE (duplicate_of IS NOT NULL)
 index cards.cards_list_idx CREATE INDEX cards_list_idx ON <schema>.cards USING btree (space, kind, vote_count DESC, created_at DESC)
+index cards.cards_merged_idx CREATE INDEX cards_merged_idx ON <schema>.cards USING btree (merged_into) WHERE (merged_into IS NOT NULL)
 index cards.cards_pkey CREATE UNIQUE INDEX cards_pkey ON <schema>.cards USING btree (id)
 index cards.cards_ref_idx CREATE INDEX cards_ref_idx ON <schema>.cards USING btree (tracker_ref) WHERE (tracker_ref IS NOT NULL)
 index cards.cards_space_day_idx CREATE INDEX cards_space_day_idx ON <schema>.cards USING btree (space, created_at)

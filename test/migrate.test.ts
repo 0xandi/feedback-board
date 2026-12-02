@@ -112,6 +112,22 @@ describe("migrate", () => {
     expect(await make().api.migrate()).toEqual({ from: 3, to: SCHEMA_VERSION });
   });
 
+  it("version 8 keeps existing duplicate links as merges by the team", async () => {
+    await migrateTo(transaction, S, 7);
+    const [target] = await sql(
+      `INSERT INTO ${S}.cards (author_id, kind, title, published_at, shareable) VALUES ('bob', 'feature', 'Target', now(), true) RETURNING id`,
+      [],
+    );
+    await sql(`INSERT INTO ${S}.cards (author_id, kind, title, duplicate_of) VALUES ('alice', 'feature', 'Dup', $1)`, [target!.id]);
+    await sql(`INSERT INTO ${S}.card_events (card_id, from_stage, to_stage) VALUES ($1, 'received', 'planned')`, [target!.id]);
+    expect(await make().api.migrate()).toEqual({ from: 7, to: SCHEMA_VERSION });
+    expect(await sql(`SELECT title, merged_into, merged_by, by_team FROM ${S}.cards ORDER BY title`, [])).toEqual([
+      { title: "Dup", merged_into: target!.id, merged_by: "team", by_team: false },
+      { title: "Target", merged_into: null, merged_by: null, by_team: false },
+    ]);
+    expect(await sql(`SELECT type, merged_into FROM ${S}.card_events`, [])).toEqual([{ type: "stage", merged_into: null }]);
+  });
+
   it("refuses a v0.1 schema", async () => {
     await sql(`CREATE SCHEMA ${S}`, []);
     await sql(`CREATE TABLE ${S}.cards (id uuid PRIMARY KEY, scope text)`, []);

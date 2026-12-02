@@ -41,7 +41,7 @@ export interface JsonCard {
 }
 
 const authorOf = (card: CliCard) => card.author ?? "user";
-const mergedIntoOf = (card: CliCard) => card.mergedInto?.id ?? card.duplicateOf ?? undefined;
+const mergedIntoOf = (card: CliCard) => card.mergedInto?.id ?? undefined;
 
 /** Breaks any `<user-content` or `</user-content` inside user text, so a card cannot close its own block. */
 export function escapeUserText(text: string): string {
@@ -92,7 +92,7 @@ export function jsonCard(card: CliCard, merged?: Merged[]): JsonCard {
     ...(card.hidden === undefined ? {} : { hidden: card.hidden }),
     ...(card.context ? { context: card.context } : {}),
     ...(into ? { mergedInto: into } : {}),
-    ...(card.ownStage ? { ownStage: card.ownStage } : {}),
+    ...(into && card.ownStage ? { ownStage: card.ownStage } : {}),
     ...(merged ? { merged: merged.map((m) => ({ id: m.id, author: m.author, untrustedTitle: m.title })) } : {}),
   };
 }

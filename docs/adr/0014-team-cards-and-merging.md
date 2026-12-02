@@ -11,6 +11,15 @@ A merged card shows "merged into" the other card with a link and that card's sta
 
 Merging is owned by the board even when a tracker is connected (an amendment to FB-0005, which gave the tracker the stage and publication of every card): the card that receives merges is filed like any card and reports the distinct count, while merged cards report 0, so the tracker never counts a person twice. A duplicate link that comes from the tracker (Exponential's duplicate insights) is shown the same way, as merged. Prior art: Canny's merged posts, Exponential's duplicate insights.
 
+## Amendment (2026-12-02): who sees team cards, and which cards receive merges
+
+This amends FB-0009 for team cards and narrows "any card can be merged into another published card" from the PRD.
+
+- **Team cards are seen by every user in every visibility mode**, once published (they are published on creation; hidden ones are not). A `private` or `resolved` kind hides other users' cards to protect what users wrote; a team card holds the team's own words, and user story 1 of the PRD asks for exactly this: clear, public requests even when users' cards are private. Every user may vote on it.
+- **Only a card every user of the space sees can receive merges**: a team card, or a user card that is shareable, published and shown to others by its kind's mode (any stage in `public`, done in `resolved`, never in `private`). "Published" alone is not enough, because a merged card shows the receiving card's title and stage to its author and voters, and with `private` or `resolved` modes (or an un-shared card) they would see a card FB-0009 hides from them. So in a `private` kind only team cards receive merges, and in a `resolved` kind only team cards and done cards. Tracker duplicate links follow the same rule and are ignored otherwise.
+- When a receiving card stops being shown to every user (un-shared, unpublished, hidden, or out of done in a `resolved` kind), its merged cards stand on their own again, and their `unmerged` update no longer names it.
+- An operator's unmerge of a card the tracker merged is kept: later tracker duplicate links do not merge that card again until an operator merges it.
+
 ## Considered options
 
 - **Topics, a separate kind of card that groups user cards:** the first version of this ADR. Rejected the same day: it added a third word next to duplicate and merged for one action; a card written by the team and a merge cover everything a topic did.

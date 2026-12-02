@@ -71,6 +71,11 @@ export interface NewCard {
   fillMs?: number;
   /** "Share on the public board". Default `shareDefault[kind]` (false unless the host changed it). */
   shareable?: boolean;
+  /**
+   * Operators only (FB-0014): a card written by the team. It has no user author,
+   * is shareable and published at once, and skips the per-user limits.
+   */
+  asTeam?: boolean;
 }
 
 /**
@@ -93,14 +98,27 @@ export interface Card {
   stage: Stage;
   stageChangedAt: string;
   published: boolean;
-  duplicateOf: string | null;
-  /** Number of voters. */
+  /**
+   * The published card this one was merged into (FB-0014), or null. A merged
+   * card shows that card's `stage` and `stageChangedAt`; its own stage goes to
+   * operators as `ownStage`.
+   */
+  mergedInto: { id: string; title: string; stage: Stage } | null;
+  /** Who wrote the card: a user, or the team (an operator). */
+  author: "user" | "team";
+  /**
+   * Number of voters. On a card with merges: the distinct people among its own
+   * voters, the voters of the cards merged into it and their authors.
+   */
   voters: number;
   /** Sum of vote factors; equals `voters` in V1. */
   weight: number;
   votedByMe: boolean;
   mine: boolean;
-  /** Own card, received, unpublished, not hidden and not filed with the tracker. */
+  /**
+   * Own card, received, unpublished, not hidden and not filed with the tracker;
+   * for operators also every card written by the team (title and body).
+   */
   editable: boolean;
   /** Author and operators only: the author allowed other users to see the card once published. */
   shareable?: boolean;
@@ -108,6 +126,8 @@ export interface Card {
   authorName?: string;
   createdAt: string;
   updatedAt: string;
+  /** Operators only: the card's own stage (differs from `stage` while merged). */
+  ownStage?: Stage;
   /** Operators only. */
   context?: CardContext | null;
   /** Operators only. */
@@ -119,7 +139,8 @@ export interface Card {
 /** What `onCardCreated` receives. */
 export interface CreatedCard extends Card {
   space: string;
-  authorId: string;
+  /** Null for a card written by the team. */
+  authorId: string | null;
 }
 
 export interface ListInfo {
@@ -185,13 +206,18 @@ export interface OutgoingCard {
   fillMs: number | null;
   /** The author's choice at filing time. Later changes are enforced by the board only. */
   shareable: boolean;
+  /** Written by the team, not by a user (FB-0014): the body gets the team notice. */
+  byTeam: boolean;
 }
 
 export interface TrackerStatus {
   stage: Stage;
   /** The card's own publication. */
   published: boolean;
-  /** Ref of the canonical record, when the tracker knows it. */
+  /**
+   * Ref of the canonical record, when the tracker knows it. The board shows the
+   * card as merged into that card, unless an operator merged it elsewhere.
+   */
   duplicateOf?: string;
   /** Published text, when the team rewrote it in the tracker. */
   title?: string;
@@ -254,15 +280,23 @@ export interface SyncResult {
   error?: string;
 }
 
-/** A stage change on a followed card that the follower has not seen yet. */
+/**
+ * A change on a followed card that the follower has not seen yet: a stage
+ * change (also one of the card it was merged into), or the card being merged
+ * or unmerged (FB-0014). `from` and `to` are the stages the card showed
+ * before and after.
+ */
 export interface Update {
+  type: "stage" | "merged" | "unmerged";
   cardId: string;
   kind: CardKind;
   /** The card's current title. */
   title: string;
   from: Stage;
   to: Stage;
-  /** When the stage changed, ISO 8601. */
+  /** Merge events: the card it was merged into (or out of), while the follower can see it. */
+  mergedInto?: { id: string; title: string };
+  /** When it happened, ISO 8601. */
   at: string;
 }
 
@@ -359,7 +393,8 @@ export interface BoardConfig {
   /** Runs after a card is created (after commit). Never fails the request. */
   onCardCreated?: (card: CreatedCard) => void | Promise<void>;
   /**
-   * Runs once per stage change into `updateStages`, after commit and off the
+   * Runs once per stage change into `updateStages` and once per merge or
+   * unmerge, after commit and off the
    * sync path, with the ids of the followers who can see the card. At most
    * once: a crash between commit and call loses the call. Never fails or
    * delays sync; failures go to `onError`.

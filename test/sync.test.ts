@@ -4,6 +4,7 @@ import {
   TrackerBusyError,
   TrackerRejectedError,
   type OutgoingCard,
+  type Sql,
   type Tracker,
   type TrackerStatus,
   type WeightSnapshot,
@@ -289,7 +290,7 @@ describe("filing", () => {
     expect(await sync(b)).toMatchObject({ filed: 0 });
     await pastEditWindow();
     expect(await sync(b)).toMatchObject({ filed: 1 });
-    expect(tracker.submitted).toEqual([{ key: card.id, kind: "bug", title: "Crash", body: "Boom", context: { url: "/x" }, locale: "de", fillMs: 4000, shareable: true }]);
+    expect(tracker.submitted).toEqual([{ key: card.id, kind: "bug", title: "Crash", body: "Boom", context: { url: "/x" }, locale: "de", fillMs: 4000, shareable: true, byTeam: false }]);
     const mine = (await b.api.list(alice, { kind: "bug" })).cards.find((c) => c.id === card.id);
     expect(mine).toMatchObject({ editable: false });
     expect((await b.api.list(op, { kind: "bug" })).cards.find((c) => c.id === card.id)).toMatchObject({ filed: true });
@@ -654,27 +655,227 @@ describe("reading back", () => {
   });
 });
 
-describe("duplicates", () => {
-  it("links a duplicate to the canonical card in the same space and shows the tracker's stage", async () => {
+describe("tracker mode merging (FB-0014)", () => {
+  const cardOf = async (b: Awaited<ReturnType<typeof board>>, id: string) =>
+    (await b.api.list(op, { kind: "feature" })).cards.find((c) => c.id === id);
+
+  it("shows a tracker duplicate link as merged with the canonical's stage, and a missing link unmerges", async () => {
     const { b, tracker } = await setup();
     const canonical = await filedCard(b, "Dark mode");
     const dup = await filedCard(b, "Night theme", bob);
+    tracker.states.set(canonical.ref, { stage: "planned", published: true });
     tracker.states.set(dup.ref, { stage: "planned", published: false, duplicateOf: canonical.ref });
+    // Published in the same run as the link: duplicate links apply last in a read batch, so one run links it.
     await sync(b);
-    const card = (await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === dup.card.id);
-    expect(card).toMatchObject({ duplicateOf: canonical.card.id, stage: "planned", published: false });
+    const merged = (await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === dup.card.id);
+    expect(merged).toMatchObject({ mergedInto: { id: canonical.card.id, title: "Dark mode", stage: "planned" }, stage: "planned", published: false });
+    expect((await sql(`SELECT merged_by FROM ${S}.cards WHERE id = $1`, [dup.card.id]))[0]?.merged_by).toBe("tracker");
+    expect((await b.api.list(alice, { kind: "feature" })).cards.find((c) => c.id === canonical.card.id)?.voters).toBe(1);
     tracker.states.set(dup.ref, { stage: "planned", published: false });
     expect(await sync(b)).toMatchObject({ changed: 1 });
-    expect((await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === dup.card.id)?.duplicateOf).toBeNull();
+    expect((await cardOf(b, dup.card.id))?.mergedInto).toBeNull();
+    expect((await cardOf(b, canonical.card.id))?.voters).toBe(0);
   });
 
-  it("never links a canonical in another space", async () => {
+  it("never links a canonical in another space, of another kind or not published", async () => {
     const { b, tracker } = await setup();
     const other = await filedCard(b, "Dark mode", { id: "zed", space: "acme" });
+    const hidden = await filedCard(b, "Unpublished one");
     const dup = await filedCard(b, "Night theme", bob);
-    tracker.states.set(dup.ref, { stage: "planned", published: false, duplicateOf: other.ref });
+    tracker.states.set(other.ref, { stage: "received", published: true });
     await sync(b);
-    expect((await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === dup.card.id)?.duplicateOf).toBeNull();
+    for (const target of [other.ref, hidden.ref]) {
+      tracker.states.set(dup.ref, { stage: "planned", published: false, duplicateOf: target });
+      await sync(b);
+      expect((await cardOf(b, dup.card.id))?.mergedInto).toBeNull();
+    }
+    const { card: bug } = await b.api.create(alice, { kind: "bug", title: "A bug" });
+    await pastEditWindow();
+    await sync(b);
+    const bugRef = await refOf(bug.id);
+    tracker.states.set(bugRef, { stage: "received", published: true });
+    tracker.states.set(dup.ref, { stage: "planned", published: false, duplicateOf: bugRef });
+    await sync(b);
+    await sync(b);
+    expect((await cardOf(b, dup.card.id))?.mergedInto).toBeNull();
+  });
+
+  it("lets operators merge and unmerge; the next sync pushes the distinct count and 0 for the merged card", async () => {
+    const { b, tracker } = await setup();
+    const target = await filedCard(b, "Dark mode");
+    const dup = await filedCard(b, "Night theme", bob);
+    await publish(b, tracker, target.ref);
+    await publish(b, tracker, dup.ref);
+    await b.api.vote(carol, target.card.id, true);
+    await b.api.vote(carol, dup.card.id, true);
+    await sync(b);
+    tracker.pushed.length = 0;
+
+    expect((await b.api.merge(op, dup.card.id, target.card.id)).card.mergedInto?.id).toBe(target.card.id);
+    await sync(b);
+    const pushed = new Map(tracker.pushed.flat().map((x) => [x.ref, [x.voters, x.weight]]));
+    expect(pushed).toEqual(new Map([[target.ref, [2, 2]], [dup.ref, [0, 0]]])); // carol once, bob as author
+
+    tracker.pushed.length = 0;
+    await b.api.unmerge(op, dup.card.id);
+    await sync(b);
+    const after = new Map(tracker.pushed.flat().map((x) => [x.ref, [x.voters, x.weight]]));
+    expect(after).toEqual(new Map([[target.ref, [1, 1]], [dup.ref, [1, 1]]]));
+  });
+
+  it("keeps an operator's merge whatever the tracker links", async () => {
+    const { b, tracker } = await setup();
+    const one = await filedCard(b, "Dark mode");
+    const two = await filedCard(b, "Dark theme");
+    const dup = await filedCard(b, "Night theme", bob);
+    await publish(b, tracker, one.ref);
+    await publish(b, tracker, two.ref);
+    await b.api.merge(op, dup.card.id, two.card.id);
+    tracker.states.set(dup.ref, { stage: "received", published: false, duplicateOf: one.ref });
+    await sync(b);
+    expect((await cardOf(b, dup.card.id))?.mergedInto?.id).toBe(two.card.id);
+    tracker.states.set(dup.ref, { stage: "received", published: false });
+    await sync(b);
+    expect((await cardOf(b, dup.card.id))?.mergedInto?.id).toBe(two.card.id);
+  });
+
+  it("keeps an operator's unmerge of a tracker merge: the next syncs do not merge it again", async () => {
+    const { b, tracker } = await setup();
+    const canonical = await filedCard(b, "Dark mode");
+    const dup = await filedCard(b, "Night theme", bob);
+    tracker.states.set(canonical.ref, { stage: "planned", published: true });
+    tracker.states.set(dup.ref, { stage: "planned", published: false, duplicateOf: canonical.ref });
+    await sync(b);
+    await sync(b);
+    expect((await cardOf(b, dup.card.id))?.mergedInto?.id).toBe(canonical.card.id);
+
+    await b.api.unmerge(op, dup.card.id);
+    await sync(b);
+    await sync(b);
+    expect((await cardOf(b, dup.card.id))?.mergedInto).toBeNull();
+    expect((await cardOf(b, canonical.card.id))?.voters).toBe(0);
+    const types = await sql(`SELECT type FROM ${S}.card_events WHERE card_id = $1 AND type <> 'stage' ORDER BY id`, [dup.card.id]);
+    expect(types.map((r) => r.type)).toEqual(["merged", "unmerged"]);
+
+    // An operator's merge undoes the override: the card is the team's to place again.
+    await b.api.merge(op, dup.card.id, canonical.card.id);
+    await b.api.unmerge(op, dup.card.id);
+    await sync(b);
+    expect((await cardOf(b, dup.card.id))?.mergedInto).toBeNull();
+  });
+
+  it("releases the merged cards when the tracker unpublishes the receiving card", async () => {
+    const { b, tracker } = await setup();
+    const target = await filedCard(b, "Dark mode");
+    const dup = await filedCard(b, "Night theme", bob);
+    await publish(b, tracker, target.ref);
+    await b.api.merge(op, dup.card.id, target.card.id);
+    tracker.states.set(target.ref, { stage: "received", published: false });
+    await sync(b);
+    expect((await cardOf(b, dup.card.id))?.mergedInto).toBeNull();
+    const types = await sql(`SELECT type FROM ${S}.card_events WHERE card_id = $1 ORDER BY id`, [dup.card.id]);
+    expect(types.map((r) => r.type)).toEqual(["merged", "unmerged"]);
+  });
+});
+
+describe("tracker mode merging and visibility modes (FB-0009, FB-0014)", () => {
+  const featureOf = async (b: Awaited<ReturnType<typeof board>>, user: typeof alice, id: string) =>
+    (await b.api.list(user, { kind: "feature" })).cards.find((c) => c.id === id);
+
+  it("never links to a card the merged card's people cannot see, and releases merges when a resolved card leaves done", async () => {
+    const { b, tracker } = await setup({ visibility: { feature: "resolved" } });
+    const canonical = await filedCard(b, "Dark mode");
+    const dup = await filedCard(b, "Night theme", bob);
+    tracker.states.set(canonical.ref, { stage: "planned", published: true });
+    tracker.states.set(dup.ref, { stage: "received", published: false, duplicateOf: canonical.ref });
+    await sync(b);
+    await sync(b);
+    // Published but not done: bob cannot see alice's card, so it is no link.
+    expect(await featureOf(b, bob, canonical.card.id)).toBeUndefined();
+    expect((await featureOf(b, bob, dup.card.id))?.mergedInto).toBeNull();
+
+    tracker.states.set(canonical.ref, { stage: "done", published: true });
+    await sync(b);
+    await sync(b);
+    expect((await featureOf(b, bob, dup.card.id))?.mergedInto).toMatchObject({ id: canonical.card.id, stage: "done" });
+
+    // Back out of done in the tracker: hidden from bob again, so his card stands alone.
+    tracker.states.set(canonical.ref, { stage: "in_progress", published: true });
+    tracker.states.delete(dup.ref);
+    await sync(b);
+    expect((await featureOf(b, bob, dup.card.id))?.mergedInto).toBeNull();
+    const types = await sql(`SELECT type FROM ${S}.card_events WHERE card_id = $1 ORDER BY id`, [dup.card.id]);
+    expect(types.map((r) => r.type)).toEqual(["merged", "unmerged"]);
+  });
+
+  it("locks the card and the linked card in the one lock order before checking the link", async () => {
+    const statements: string[] = [];
+    const { b, tracker } = await setup({
+      transaction: (fn: (q: Sql) => Promise<unknown>) =>
+        transaction((q) => fn((text, params) => (statements.push(text), q(text, params)))),
+    });
+    const canonical = await filedCard(b, "Dark mode");
+    const dup = await filedCard(b, "Night theme", bob);
+    await publish(b, tracker, canonical.ref);
+    tracker.states.set(dup.ref, { stage: "received", published: false, duplicateOf: canonical.ref });
+    statements.length = 0;
+    await sync(b);
+    expect((await featureOf(b, op, dup.card.id))?.mergedInto?.id).toBe(canonical.card.id);
+    const group = statements.findIndex((x) => x.includes("OR merged_into = ANY($1::uuid[])"));
+    const check = statements.findIndex((x) => /FROM \S+\.cards WHERE id = ANY\(\$1::uuid\[\]\) AND space = \$2 ORDER BY id FOR UPDATE/.test(x));
+    const firstLock = statements.findIndex((x) => /FOR UPDATE|UPDATE \S+\.cards\b/.test(x));
+    expect(group).toBeGreaterThanOrEqual(0);
+    expect(firstLock).toBe(group);
+    expect(check).toBeGreaterThan(group);
+  });
+
+  it("pushes segments that count the receiving card's distinct people, like its voters", async () => {
+    const { b, tracker } = await setup();
+    const target = await filedCard(b, "Dark mode");
+    const dup = await filedCard(b, "Night theme", bob);
+    await publish(b, tracker, target.ref);
+    await publish(b, tracker, dup.ref);
+    await b.api.vote(carol, target.card.id, true);
+    await b.api.vote(carol, dup.card.id, true); // carol on both: once
+    await b.api.vote({ id: "dave" }, dup.card.id, true);
+    await sql(`UPDATE ${S}.votes SET segment = CASE WHEN user_id = 'carol' THEN 'pro' ELSE 'free' END`, []);
+    await b.api.merge(op, dup.card.id, target.card.id);
+    tracker.pushed.length = 0;
+    await sync(b);
+    const snapshot = tracker.pushed.flat().find((x) => x.ref === target.ref);
+    expect(snapshot).toMatchObject({ voters: 3, segments: { pro: 1, free: 1 } }); // carol, dave, bob (author, no segment)
+    expect(tracker.pushed.flat().find((x) => x.ref === dup.ref)).toEqual(expect.not.objectContaining({ segments: expect.anything() }));
+  });
+});
+
+describe("tracker mode team cards (FB-0014)", () => {
+  it("files a team card with the team notice; it stays published with its own text, and its stage syncs", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(op, { kind: "feature", title: "Export to CSV", body: "Download your data", asTeam: true });
+    await pastEditWindow();
+    await sync(b);
+    expect(tracker.submitted).toEqual([expect.objectContaining({ key: card.id, byTeam: true, shareable: true })]);
+    const ref = await refOf(card.id);
+    tracker.states.set(ref, { stage: "planned", published: false, title: "Tracker title", body: "Tracker body" });
+    await sync(b);
+    expect((await b.api.list(bob, { kind: "feature" })).cards).toEqual([
+      expect.objectContaining({ id: card.id, title: "Export to CSV", body: "Download your data", stage: "planned", published: true, author: "team" }),
+    ]);
+  });
+
+  it("deletes a team card without merges and withdraws it from the tracker", async () => {
+    const { b, tracker } = await setup();
+    const { card } = await b.api.create(op, { kind: "feature", title: "Team card", asTeam: true });
+    await pastEditWindow();
+    await sync(b);
+    const ref = await refOf(card.id);
+    const user = await filedCard(b, "User card", bob);
+    await b.api.merge(op, user.card.id, card.id);
+    await expect(b.api.remove(op, card.id)).rejects.toMatchObject({ code: "conflict" });
+    await b.api.unmerge(op, user.card.id);
+    await b.api.remove(op, card.id);
+    await vi.waitFor(() => expect(tracker.withdrawn).toEqual([ref]));
+    expect(await sql(`SELECT count(*)::int AS n FROM ${S}.cards WHERE id = $1`, [card.id])).toEqual([{ n: 0 }]);
   });
 });
 

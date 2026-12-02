@@ -52,7 +52,7 @@ export function operatorView(host: OperatorHost, first: Card): OperatorView {
   const dupLabel = h("span");
   const filterLabel = h("span");
   const dupFilter = h("input", { part: "input", input: () => dupOptions() });
-  const dupSel = h("select", { part: "input", change: () => host.act("duplicate", () => host.client().operator.markDuplicate(cid, dupSel.value || null)) });
+  const dupSel = h("select", { part: "input", change: () => host.act("duplicate", () => (dupSel.value ? host.client().operator.merge(cid, dupSel.value) : host.client().operator.unmerge(cid))) });
   const dupRow = h("div", {}, h("label", {}, filterLabel, dupFilter), h("label", {}, dupLabel, dupSel));
   const ctxHead = h("p", { class: "note" });
   const ctx = h("dl");
@@ -74,10 +74,10 @@ export function operatorView(host: OperatorHost, first: Card): OperatorView {
       h("option", { value: "" }, m(u.operator.duplicateNone)),
       ...host
         .snapshot()
-        .lists[kind].cards.filter((x) => x.id !== cid && (x.id === card.duplicateOf || x.title.toLowerCase().includes(q)))
+        .lists[kind].cards.filter((x) => x.id !== cid && (x.id === card.mergedInto?.id || x.title.toLowerCase().includes(q)))
         .map((x) => h("option", { value: x.id }, x.title)),
     );
-    dupSel.value = card.duplicateOf ?? "";
+    dupSel.value = card.mergedInto?.id ?? "";
   }
 
   return {

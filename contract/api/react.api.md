@@ -33,7 +33,8 @@ export interface BoardClient {
             body?: string;
         }): Promise<Result<Card>>;
         setStage(cardId: string, stage: Stage): Promise<Result<Card>>;
-        markDuplicate(cardId: string, of: string | null): Promise<Result<Card>>;
+        merge(cardId: string, into: string): Promise<Result<Card>>;
+        unmerge(cardId: string): Promise<Result<Card>>;
     };
     reload(kind: CardKind): Promise<void>;
     remove(cardId: string): Promise<Result<void>>;

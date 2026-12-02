@@ -8,12 +8,13 @@ It is a library, not a service. It runs inside your app, on your Postgres databa
 
 - Users add cards (feature request or bug report) and always see their own, at every stage.
 - The author decides whether a card may ever be shown to others: "Share on the public board" (`shareable`), unticked by default for both kinds. The author can change it at any time, also after publishing; un-sharing hides the card from others at once. Votes already cast stay.
-- Other users see a card only when it is **shareable** and **published** (by the tracker, or by an operator when there is no tracker), and only as the kind's visibility mode allows: `public` (all published cards), `resolved` (only once done) or `private` (only your own).
+- Other users see a card only when it is **shareable** and **published** (by the tracker, or by an operator when there is no tracker), and only as the kind's visibility mode allows: `public` (all published cards), `resolved` (only once done) or `private` (only your own). Published team cards are seen by every user in every mode, so everyone can vote on them.
 - One vote per user per card, revocable, never on your own card. Each card keeps its voter count and weight.
 - Spaces keep customers apart: a user only ever sees, votes on or acts on cards of their own space.
 - Typing a new card can show similar existing cards to vote on instead (plain text matching, no AI).
 - Authors can edit or delete their card until it is published, moved or filed with the tracker; while sync is sending it to the tracker, edit and delete answer `conflict` ("This card is being sent to the team").
-- Operators can hide cards; without a tracker they also publish (optionally rewritten), set the stage and mark duplicates.
+- Operators can hide cards, write team cards (author "the team", published at once, text editable at any time) and merge a card into another card of the same kind that every user sees (a team card, or a shared, published card the kind's mode shows to all), with or without a tracker; without a tracker they also publish (optionally rewritten) and set the stage.
+- A merged card shows "merged into" the other card and its stage; its author and voters follow that card and count once each toward its votes (FB-0014).
 - Caps on cards and votes hold under parallel requests.
 - `forgetUser` and `exportUser` for account deletion and access requests.
 
@@ -221,10 +222,10 @@ Give the board a database role limited to its schema where you can.
 | Method | Path | Who | Body | Success |
 |---|---|---|---|---|
 | GET | `/cards?kind=feature` | user | | 200 `{ cards, info }` |
-| POST | `/cards` | user | `{ kind, title, body?, context?, locale?, fillMs?, shareable? }` | 201 `{ card }` |
-| PATCH | `/cards/:id` | author; `title`/`body` while editable, `shareable` at any time | `{ title?, body?, shareable? }` | 200 `{ card }` |
-| DELETE | `/cards/:id` | author, while editable | | 204 |
-| POST | `/cards/:id/vote` | user, not on own card | `{ on }` | 200 `{ card }` |
+| POST | `/cards` | user; `asTeam: true` operator only | `{ kind, title, body?, context?, locale?, fillMs?, shareable?, asTeam? }` | 201 `{ card }` |
+| PATCH | `/cards/:id` | author; `title`/`body` while editable, `shareable` at any time; operators `title`/`body` of team cards at any time | `{ title?, body?, shareable? }` | 200 `{ card }` |
+| DELETE | `/cards/:id` | author, while editable; operator, a team card nothing is merged into | | 204 |
+| POST | `/cards/:id/vote` | user, not on own card; `on: true` on a merged card is 409 with `detail.mergedInto` | `{ on }` | 200 `{ card }` |
 | GET | `/similar?kind=&q=` | user | | 200 `{ cards }` |
 | GET | `/updates?limit=` | user | | 200 `{ unread, updates }` |
 | POST | `/updates/seen` | user | `{ cardIds? }` or empty | 200 `{ unread }` |
@@ -232,7 +233,8 @@ Give the board a database role limited to its schema where you can.
 | POST | `/cards/:id/hide` | operator | `{ on? }` | 200 `{ card }` |
 | POST | `/cards/:id/publish` | operator, no tracker; 409 when the author did not share the card | `{ on?, title?, body? }` | 200 `{ card }` |
 | POST | `/cards/:id/stage` | operator, no tracker | `{ stage }` | 200 `{ card }` |
-| POST | `/cards/:id/duplicate` | operator, no tracker | `{ of: id \| null }` | 200 `{ card }` |
+| POST | `/cards/:id/merge` | operator; into a card of the same space and kind that other users see (team card, or shared and published where the kind's mode shows it), not merged itself; moves a merged card | `{ into: id }` | 200 `{ card }` |
+| POST | `/cards/:id/unmerge` | operator | | 200 `{ card }` |
 | GET | `/triage?kind=&limit=` | operator | | 200 `{ cards }`: user cards not hidden, merged or published, stage received, oldest first (`limit` 1 to 100, default 20) |
 | GET | `/cards/:id` | operator | | 200 `{ card, merged }`: the card with context, and the cards merged into it |
 | POST | `/sync` | cron, `Authorization: Bearer <syncSecret>` | | 200 |
@@ -247,7 +249,7 @@ Errors: `{ error: { code, message, detail? } }`. `message` is English and safe t
 | `unauthorized` | 401 | no user, or an operator key that is unknown, malformed or expired |
 | `forbidden` | 403 | not an operator, the tracker owns the action, or not your card |
 | `not_found` | 404 | unknown route or card not visible in your space |
-| `conflict` | 409 | the card can no longer be changed; bad duplicate link |
+| `conflict` | 409 | the card can no longer be changed; a merge the rules do not allow; a vote on a merged card (`detail.mergedInto`) |
 | `limit` | 422 | a card cap (`detail.limit`, `detail.retryAfter`) |
 | `rate` | 429 | too many votes, similar-card searches or operator key requests (`detail.limit`, `detail.retryAfter`, `Retry-After` header) |
 
@@ -269,7 +271,7 @@ import { parseOperatorKeys } from "feedback-board";
 createBoard({ ..., operatorKeys: parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS) });
 ```
 
-A request with `Authorization: Bearer fbk_...` then acts as operator `key:<name>` in the space of the `X-Feedback-Board-Space` header (default `default`), without `getUser` or `isOperator`. Without configured keys such a request gets 401. Read-only keys reach GET routes only (403 otherwise); no key reaches `DELETE /cards/:id` or `/sync`, and keys neither vote nor create user cards with `POST /cards` (so an agent cannot raise the voter counts `top` ranks by), and `forgetUser`, `exportUser` and `importCards` have no route. Each key may send `limits.operatorKeyRequestsPerMinute` requests (default 120, then 429), and `onOperatorRequest({ key, method, path, cardId?, status })` logs every `Bearer fbk_` request, with `key: null` when the token matches no configured key (so guessed or revoked keys show up too). Remove a key from the list to revoke it; several keys may be valid at once for rotation.
+A request with `Authorization: Bearer fbk_...` then acts as operator `key:<name>` in the space of the `X-Feedback-Board-Space` header (default `default`), without `getUser` or `isOperator`. Without configured keys such a request gets 401. Read-only keys reach GET routes only (403 otherwise); no key reaches `DELETE /cards/:id` or `/sync`, and keys neither vote nor create user cards (`POST /cards` with a key needs `asTeam: true`, a team card), so an agent cannot raise the voter counts `top` ranks by, and `forgetUser`, `exportUser` and `importCards` have no route. Each key may send `limits.operatorKeyRequestsPerMinute` requests (default 120, then 429), and `onOperatorRequest({ key, method, path, cardId?, status })` logs every `Bearer fbk_` request, with `key: null` when the token matches no configured key (so guessed or revoked keys show up too). Remove a key from the list to revoke it; several keys may be valid at once for rotation.
 
 ```sh
 export FEEDBACK_BOARD_URL=https://app.example.com/api/feedback   # or --url; https except localhost
@@ -287,9 +289,9 @@ User text is untrusted: the CLI prints it inside `<user-content id="...">` block
 
 ### Updates
 
-Authors follow their cards, voters follow from their vote until they withdraw it. Every stage change is recorded; a change into one of `updateStages` is an update for each follower who followed before it and can see the card (hidden cards, other spaces and cards their visibility mode hides never appear). The board sends nothing itself: show the updates however you like, and use `onUpdate` to forward them.
+Authors follow their cards, voters follow from their vote until they withdraw it. Every stage change is recorded; a change into one of `updateStages` is an update for each follower who followed before it and can see the card (hidden cards, other spaces and cards their visibility mode hides never appear). Followers of a merged card also get the stage changes of the card it was merged into, until it is unmerged (once, on the receiving card, for someone who follows both); a merge and an unmerge are updates for the merged card's own followers (`type: "merged"` or `"unmerged"`, with `mergedInto: { id, title }` while the follower can see the receiving card; an unmerge because that card was hidden, unpublished or un-shared leaves it out). The board sends nothing itself: show the updates however you like, and use `onUpdate` to forward them.
 
-- `GET /updates` (`api.updates(user, { limit? })`): `{ unread, updates: [{ cardId, kind, title, from, to, at }] }`, newest first, one entry per card (its latest unseen change). `limit` is 0 to 50, default 50. `unread` counts cards and can exceed the list. For a badge, ask with `?limit=0`: one query, no list. It also starts a lazy sync like `GET /cards`.
+- `GET /updates` (`api.updates(user, { limit? })`): `{ unread, updates: [{ type, cardId, kind, title, from, to, mergedInto?, at }] }`, newest first, one entry per card (its latest unseen change). `limit` is 0 to 50, default 50. `unread` counts cards and can exceed the list. For a badge, ask with `?limit=0`: one query, no list. It also starts a lazy sync like `GET /cards`.
 - `POST /updates/seen` (`api.markSeen(user, cardIds?)`): marks those cards seen (at most 100 ids; unknown ones are ignored), or all of them without `cardIds`. Returns the new `{ unread }`.
 - An operator's own stage change is not an update for that operator.
 - Card events older than 180 days are never updates; sync deletes them (with or without a tracker).
@@ -421,7 +423,7 @@ English is built in (the store carries kinds, stages and errors; the element add
 | `operatorKeys` | none | Hashed keys for the CLI: `parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS)` or `[{ name, sha256, expires, readOnly? }]`; `expires` at most one year ahead |
 | `onOperatorRequest` | none | `({ key, method, path, cardId?, status }) => void` after every `Bearer fbk_` request; `key` is null for an unknown key |
 | `onCardCreated` | none | `(card) => void`, after commit; gets `space`, `authorId` and `context` |
-| `onUpdate` | none | `(card, followers) => void`, once per update-worthy stage change, after commit and never awaited by sync; `card` is the update plus `eventId` and `space`, `followers` are user ids. At most once: the feed is the reliable channel |
+| `onUpdate` | none | `(card, followers) => void`, once per update-worthy stage change and per merge or unmerge, after commit and never awaited by sync; `card` is the update plus `eventId` and `space`, `followers` are user ids. At most once: the feed is the reliable channel |
 | `onError` | `console.error` | `(error, { where, cardId? })` for hook, sync and changelog source failures |
 | `settings` | none | `(space) => { visibility?, kinds?, tabs?, showAuthors?, updateStages?, limits?: { cardsPerSpacePerDay? } }` |
 
@@ -429,7 +431,7 @@ English is built in (the store carries kinds, stages and errors; the element add
 
 ## Stages
 
-Six stages: `received`, `reviewing`, `planned`, `in_progress`, `done`, `closed`. A duplicate shows the stage of the card it defers to.
+Six stages: `received`, `reviewing`, `planned`, `in_progress`, `done`, `closed`. A merged card shows the stage of the card it was merged into; its own stage comes back when it is unmerged (operators see it as `ownStage`).
 
 ## Trackers
 
@@ -455,7 +457,7 @@ createBoard({
 
 **Sync** files new cards, reads stage and publication back and pushes changed weight snapshots. It starts by itself after a board read when the last sync is older than 60 seconds (through `waitUntil`; without it the sync runs detached), and from `POST /sync` with `Authorization: Bearer <syncSecret>` for boards nobody opens. One sync runs at a time across all instances (advisory lock plus a 5-minute lease); a sync within 60 seconds of the last returns `{ ran: false, reason: "recent" }`. `api.sync({ force: true })` skips the gap, for tests and scripts. Failures go to `onError` and `sync_state.last_error`, never into a user's request.
 
-Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed (see "Filing failures"). Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change (Exponential stores the voter count per insight; weight stays in the board for now). A duplicate in Exponential shows on the board with the canonical's stage and stays unpublished unless it was published itself; it is merged into the canonical's card only when Exponential names the canonical (`canonicalRef` on the status row; Exponential does not send it today, see ADR-0005). Published text replaces the card text without the user-input notice, the trailer and the "[Bug] " prefix, so a published insight whose text the team did not rewrite shows exactly what the author wrote. Refs never leave the server.
+Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed (see "Filing failures"). Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change (Exponential stores the voter count per insight; weight stays in the board for now). A card with merges sends the distinct count of the people behind it; a merged card sends 0, so the tracker never counts a person twice. A tracker duplicate link (GitHub's "closed as duplicate") shows the card as merged into the other card, unless an operator merged it elsewhere or unmerged it (an operator's unmerge stays until an operator merges the card again); a link to a card other users do not see is ignored, and a receiving card that stops being shown (unpublished, or out of done in a `resolved` kind) releases its merged cards. Segments count the same distinct people as `voters`. Team cards are filed like any card, with "Written by the team on the feedback board." in place of the user-input notice, and keep their board publication and text whatever the tracker says. A duplicate in Exponential shows on the board with the canonical's stage and stays unpublished unless it was published itself; it is merged into the canonical's card only when Exponential names the canonical (`canonicalRef` on the status row; Exponential does not send it today, see ADR-0005). Published text replaces the card text without the user-input notice, the trailer and the "[Bug] " prefix, so a published insight whose text the team did not rewrite shows exactly what the author wrote. Refs never leave the server.
 
 **Filing failures.** An adapter throws `TrackerRejectedError` when the tracker clearly did not file the card: a 4xx answer or `ok: false` (bad input, form not found, token refused), or a server that could not be reached at all (connection refused, DNS failure, no route, connect timeout). Sync files such a card again after 1, 5, 30, 120 and 720 minutes, so it recovers from an outage on its own; after the sixth failure it stops and keeps the last error in `cards.sync_error`. Any other error (a timeout, a 5xx, an unreadable answer, Exponential's "no insightRef returned") may come after the tracker created the card, and the intake has no dedupe, so sync never retries it: the card keeps `sync_error = 'outcome unknown'` and `onError` gets one report with `where: "sync.file"` and the card id. The same happens when a sync run dies while filing a card (for example a serverless function killed during the tracker call): the next run after the 5-minute filing lease stops that card as 'outcome unknown' instead of sending it again. For such a card, check the tracker first (Exponential: the form's insights; GitHub: search for the `feedback-board:card:<id>` marker); if it is not there, call `api.refile(cardId)`. Find stopped cards with `SELECT id, sync_error FROM feedback_board.cards WHERE tracker_ref IS NULL AND sync_error IS NOT NULL`. If Exponential answers "no insightRef returned", switch on "Let the submitter follow the insight's status" (exposeStatus) on the form first: every insight was created, so do not refile those cards.
 
