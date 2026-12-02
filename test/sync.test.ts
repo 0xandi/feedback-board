@@ -665,8 +665,7 @@ describe("tracker mode merging (FB-0014)", () => {
     const dup = await filedCard(b, "Night theme", bob);
     tracker.states.set(canonical.ref, { stage: "planned", published: true });
     tracker.states.set(dup.ref, { stage: "planned", published: false, duplicateOf: canonical.ref });
-    await sync(b);
-    // The canonical was published in the same run after the duplicate was read: linked on the next read.
+    // Published in the same run as the link: duplicate links apply last in a read batch, so one run links it.
     await sync(b);
     const merged = (await b.api.list(bob, { kind: "feature" })).cards.find((c) => c.id === dup.card.id);
     expect(merged).toMatchObject({ mergedInto: { id: canonical.card.id, title: "Dark mode", stage: "planned" }, stage: "planned", published: false });

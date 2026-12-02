@@ -341,8 +341,10 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
         throw scrubbed(error, refs);
       }
       result.read += batch.length;
-      // Omitted refs count as read too, so they rotate to the back.
-      for (const row of batch) {
+      // Omitted refs count as read too, so they rotate to the back. Duplicate links
+      // go last, so a receiving card published in the same batch is already shown.
+      const linksLast = [...batch.filter((r) => !statuses.get(r.ref)?.duplicateOf), ...batch.filter((r) => statuses.get(r.ref)?.duplicateOf)];
+      for (const row of linksLast) {
         const status = statuses.get(row.ref);
         if (!status) continue;
         if (!visibility.has(row.space)) visibility.set(row.space, (await configFor(config, row.space)).visibility);
