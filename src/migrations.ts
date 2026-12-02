@@ -146,7 +146,13 @@ export const MIGRATIONS: readonly Migration[] = [
     name: "filing backoff",
     // next_file_at: after the tracker rejected a card, sync files it again
     // no earlier than this (backoff). NULL means due now.
-    up: (s) => [`ALTER TABLE ${s}.cards ADD COLUMN next_file_at timestamptz`],
+    // Cards that gave up under the old rules (5 attempts, any error counted)
+    // may have been filed by a timeout or 5xx: they stop as 'outcome unknown'
+    // instead of being sent once more under the new limit of 6.
+    up: (s) => [
+      `ALTER TABLE ${s}.cards ADD COLUMN next_file_at timestamptz`,
+      `UPDATE ${s}.cards SET sync_error = 'outcome unknown' WHERE tracker_ref IS NULL AND sync_attempts >= 5`,
+    ],
   },
 ];
 

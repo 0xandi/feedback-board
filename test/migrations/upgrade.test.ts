@@ -81,4 +81,16 @@ describe("upgrade", () => {
       ],
     });
   });
+
+  it("from version 4 stops cards that gave up under the old rules instead of filing them once more", async () => {
+    await migrateTo(transaction, S, 4);
+    await seed(4);
+    await sql(`UPDATE ${S}.cards SET sync_attempts = 5, sync_error = 'exponential: HTTP 502' WHERE id = '00000000-0000-4000-8000-000000000002'`, []);
+    await sql(`UPDATE ${S}.cards SET sync_attempts = 2, sync_error = 'exponential: Field too long' WHERE id = '00000000-0000-4000-8000-000000000001'`, []);
+    await make().api.migrate();
+    expect(await sql(`SELECT id, sync_attempts, sync_error FROM ${S}.cards ORDER BY id`, [])).toEqual([
+      { id: "00000000-0000-4000-8000-000000000001", sync_attempts: 2, sync_error: "exponential: Field too long" },
+      { id: "00000000-0000-4000-8000-000000000002", sync_attempts: 5, sync_error: "outcome unknown" },
+    ]);
+  });
 });
