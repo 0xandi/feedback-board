@@ -454,6 +454,6 @@ export interface ImportCard {
   body?: string;
   locale?: string;
   context?: CardContext;
-  /** ISO date; default now. */
+  /** ISO 8601 date and time with `Z` or an offset, e.g. `2023-01-01T00:00:00Z`; default now. */
   createdAt?: string;
 }

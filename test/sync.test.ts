@@ -844,3 +844,28 @@ describe("triggers", () => {
     expect(onError).toHaveBeenCalledWith(expect.any(Error), { where: "sync" });
   });
 });
+
+describe("imported cards", () => {
+  const old = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ authorId: "alice", kind: "feature" as const, title: `Old card ${i}`, createdAt: `2023-01-0${(i % 9) + 1}T00:00:00Z` }));
+
+  it("are not filed by default; refile() files one of them", async () => {
+    const { b, tracker } = await setup();
+    const { ids } = await b.api.importCards(old(10));
+    for (let i = 0; i < 3; i++) expect(await sync(b)).toMatchObject({ filed: 0 });
+    expect(tracker.submitCalls).toBe(0);
+
+    await b.api.refile(ids[3]!);
+    expect(await sync(b)).toMatchObject({ filed: 1 });
+    expect(tracker.submitted.map((c) => c.key)).toEqual([ids[3]]);
+    expect(await sync(b)).toMatchObject({ filed: 0 });
+  });
+
+  it("are filed as created cards with { file: true }", async () => {
+    const { b, tracker } = await setup();
+    const { ids } = await b.api.importCards(old(6), { file: true });
+    expect(await sync(b)).toMatchObject({ filed: 4 });
+    expect(await sync(b)).toMatchObject({ filed: 2 });
+    expect(tracker.submitted.map((c) => c.key).sort()).toEqual([...ids].sort());
+  });
+});

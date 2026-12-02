@@ -74,8 +74,11 @@ export interface BoardApi {
   forgetUser(userId: string): Promise<ForgetResult>;
   /** FB-0011: the user's cards, votes and follows. All spaces. */
   exportUser(userId: string): Promise<UserExport>;
-  /** Server only: inserts unpublished cards with their author follow, skipping limits. */
-  importCards(rows: ImportCard[]): Promise<{ ids: string[] }>;
+  /**
+   * Server only: inserts unpublished cards with their author follow, skipping limits.
+   * Sync does not file them unless `file: true`; `refile(id)` files one later.
+   */
+  importCards(rows: ImportCard[], options?: { file?: boolean }): Promise<{ ids: string[] }>;
   /**
    * Server only: files a card again that sync stopped, clearing its attempts,
    * error and backoff. For a card stopped with "outcome unknown", check the
@@ -114,6 +117,10 @@ const ID_PREFIX = /^[0-9a-f-]{8,35}$/i;
 const CONTEXT_KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
 const LOCALE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
 const MIN_TITLE = 3;
+
+/** ISO 8601 date and time with `Z` or an offset, e.g. `2023-01-01T00:00:00Z`; a bare date is not enough. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
+const isIsoTime = (v: unknown): v is string => typeof v === "string" && ISO_TIME.test(v) && Number.isFinite(Date.parse(v));
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -650,23 +657,27 @@ export function createBoard(input: BoardConfig): Board {
       return { userId, exportedAt: new Date().toISOString(), ...data };
     },
 
-    async importCards(rows) {
+    async importCards(rows, options) {
       await ensureReady();
       if (!Array.isArray(rows)) invalid("Send an array of cards", { field: "row" });
+      if (options !== undefined && (!isObject(options) || (options.file !== undefined && typeof options.file !== "boolean"))) {
+        invalid("Send { file? }");
+      }
+      const file = options?.file === true;
       const cards = rows.map((row, i) => {
         try {
           if (!isObject(row)) invalid("Each row must be an object", { field: "row" });
           if (typeof row.authorId !== "string" || row.authorId.length === 0) invalid("Each row needs an authorId", { field: "user" });
           const createdAt = row.createdAt === undefined ? null : row.createdAt;
-          if (createdAt !== null && (typeof createdAt !== "string" || !Number.isFinite(Date.parse(createdAt)))) {
-            invalid("createdAt must be an ISO date", { field: "row" });
+          if (createdAt !== null && !isIsoTime(createdAt)) {
+            invalid("createdAt must be an ISO 8601 date and time with Z or an offset", { field: "row" });
           }
           const title = titleOf(row.title, limits.titleMax);
           const body = bodyOf(row.body, limits.bodyMax);
           return {
             space: spaceOf(row.space), authorId: row.authorId, kind: kindOf(row.kind), title, body,
             searchText: searchText(title, body), locale: localeOf(row.locale), context: contextOf(row.context),
-            fillMs: null, shareable: false, createdAt,
+            fillMs: null, shareable: false, createdAt, file,
           };
         } catch (error) {
           if (error instanceof BoardError) throw new BoardError(error.code, `Row ${i}: ${error.message}`, error.detail);
