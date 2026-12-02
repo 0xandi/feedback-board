@@ -30,7 +30,9 @@ const PORT = 3417;
 const CLIENTS = { pg: ["pg", "@types/pg"], postgres: ["postgres"], prisma: ["@prisma/client", "@prisma/adapter-pg", "prisma"] };
 
 const app = join(import.meta.dirname, "..", "test", "init-app");
-const dir = mkdtempSync(join(tmpdir(), "fb-init-app-"));
+// RUNNER_TEMP: a self-hosted runner's /tmp may be a small tmpfs, too small for
+// node_modules and .next; the runner's temp folder is on its work disk.
+const dir = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), "fb-init-app-"));
 const env = { ...process.env, NEXT_TELEMETRY_DISABLED: "1", CHECKPOINT_DISABLE: "1" };
 const run = (cmd, args, extra = {}) => {
   console.log(`$ ${cmd} ${args.join(" ")}`);
