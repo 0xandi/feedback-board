@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { alice, bob, board, op, published, sql, S } from "./helpers.js";
+import { alice, bob, board, carol, op, published, sql, S } from "./helpers.js";
 
 const events = async () =>
   (await sql(`SELECT card_id, from_stage, to_stage FROM ${S}.card_events WHERE type = 'stage' ORDER BY id`, [])).map((r) => [
@@ -86,6 +86,42 @@ describe("operator rights per space", () => {
     await expect(b.api.publish(bob, card.id, { title: "" })).rejects.toMatchObject({ code: "forbidden" });
     await expect(b.api.hide(op, card.id, { on: "x" } as never)).rejects.toMatchObject({ code: "invalid", detail: { field: "on" } });
     await expect(b.api.publish(op, card.id, { title: "" })).rejects.toMatchObject({ code: "invalid", detail: { field: "title" } });
+  });
+
+  it("an operator's bad body is invalid even for a malformed or unknown card id", async () => {
+    const b = await board();
+    const unknown = "00000000-0000-4000-8000-000000000000";
+    for (const id of ["not-a-uuid", unknown]) {
+      await expect(b.api.hide(op, id, "x" as never)).rejects.toMatchObject({ code: "invalid", detail: { field: "on" } });
+      await expect(b.api.publish(op, id, { title: "" })).rejects.toMatchObject({ code: "invalid", detail: { field: "title" } });
+    }
+    await expect(b.api.hide(op, unknown, true)).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("triage with a bad space is forbidden for a non-operator and invalid for an operator", async () => {
+    const b = await board();
+    await expect(b.api.triage(bob, { space: 42 as never })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(b.api.triage(op, { space: 42 as never })).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("new cards stay in an operator's list behind 500 old done cards with votes", async () => {
+    const b = await board();
+    const old = await published(b, alice, "Old");
+    await b.api.vote(bob, old.id, true);
+    await b.api.setStage(op, old.id, "done");
+    await sql(
+      `INSERT INTO ${S}.cards (space, author_id, kind, title, body, search_text, stage, stage_changed_at, published_at,
+         shareable, vote_count, weight, created_at, updated_at)
+       SELECT space, author_id, kind, title || ' ' || g, body, search_text, stage, stage_changed_at, published_at,
+         shareable, vote_count, weight, created_at, updated_at
+       FROM ${S}.cards, generate_series(1, 500) g WHERE id = $1`,
+      [old.id],
+    );
+    await sql(`UPDATE ${S}.cards SET stage_changed_at = now() - interval '100 days', created_at = now() - interval '200 days'`, []);
+    const { card: fresh } = await b.api.create(carol, { kind: "feature", title: "Needs review" });
+    const ids = (await b.api.list(op, { kind: "feature" })).cards.map((c) => c.id);
+    expect(ids).toHaveLength(500);
+    expect(ids[0]).toBe(fresh.id);
   });
 });
 
