@@ -67,7 +67,7 @@ constraint cards.cards_stage_check CHECK ((stage = ANY (ARRAY['received'::text, 
 constraint follows.follows_card_id_fkey FOREIGN KEY (card_id) REFERENCES <schema>.cards(id) ON DELETE CASCADE
 constraint follows.follows_pkey PRIMARY KEY (user_id, card_id)
 constraint migrations.migrations_pkey PRIMARY KEY (version)
-constraint rate_limits.rate_limits_action_check CHECK ((action = ANY (ARRAY['create'::text, 'vote'::text, 'operator'::text])))
+constraint rate_limits.rate_limits_action_check CHECK ((action = ANY (ARRAY['create'::text, 'vote'::text, 'operator'::text, 'similar'::text])))
 constraint rate_limits.rate_limits_pkey PRIMARY KEY (user_id, action)
 constraint sync_state.sync_state_id_check CHECK ((id = 1))
 constraint sync_state.sync_state_pkey PRIMARY KEY (id)

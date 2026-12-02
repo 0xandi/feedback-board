@@ -147,13 +147,43 @@ function sameSecret(given: string, expected: string): boolean {
   return diff === 0;
 }
 
+/**
+ * The body as text, never holding more than MAX_BODY bytes of it: a declared
+ * length over the cap is refused before reading, and a chunked body (no
+ * `content-length`) is counted while read and cancelled past the cap.
+ */
+async function readText(request: Request): Promise<string> {
+  const tooLarge = () => new BoardError("invalid", "The request body is too large");
+  const declared = request.headers.get("content-length");
+  if (declared !== null && !/^\s*\d+\s*$/.test(declared)) throw new BoardError("invalid", "The content-length header is not a number");
+  if (declared !== null && Number(declared) > MAX_BODY) throw tooLarge();
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
 async function readBody(request: Request): Promise<Body> {
   const type = request.headers.get("content-type") ?? "";
   if (!/^application\/json\b/i.test(type)) throw new BoardError("invalid", "Send JSON with content-type: application/json");
-  const length = Number(request.headers.get("content-length") ?? 0);
-  if (length > MAX_BODY) throw new BoardError("invalid", "The request body is too large");
-  const text = await request.text();
-  if (new TextEncoder().encode(text).length > MAX_BODY) throw new BoardError("invalid", "The request body is too large");
+  const text = await readText(request);
   if (text.trim() === "") return {}; // still JSON content-type, so a cross-site form cannot send it
   let body: unknown;
   try {

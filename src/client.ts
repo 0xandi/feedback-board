@@ -197,6 +197,8 @@ const KINDS: CardKind[] = ["feature", "bug"];
 const CODES: ClientErrorCode[] = ["invalid", "unauthorized", "forbidden", "not_found", "conflict", "limit", "rate"];
 const HINT_CACHE = 20;
 const HINT_TTL = 60_000;
+/** Least time between two similar searches: at most 60 a minute, the server's default `similarPerMinute`. */
+const HINT_GAP = 1_000;
 
 /** Which operator actions the server allows this user. */
 export function operatorActions(info: ListInfo | null): OperatorAction[] {
@@ -221,6 +223,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
   const votes = new Map<string, VoteState>();
   const listSeq = { feature: 0, bug: 0 };
   const listRuns: Partial<Record<CardKind, Promise<void>>> = {};
+  let lastHintAt = -Infinity; // when the last similar search started, any kind
   const hintRun: Record<CardKind, { seq: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController }> = {
     feature: { seq: 0 },
     bug: { seq: 0 },
@@ -507,6 +510,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
       if (hit && Date.now() - hit.at < HINT_TTL) return setHints(kind, { text: t, phase: "ready", cards: hit.cards });
       setHints(kind, { text: t, phase: "waiting", cards: snap.hints[kind].cards });
       run.timer = setTimeout(async () => {
+        lastHintAt = Date.now();
         const abort = (run.abort = new AbortController());
         setHints(kind, { ...snap.hints[kind], phase: "loading" });
         const r = await call<{ cards: Card[] }>("GET", `/similar?kind=${kind}&q=${encodeURIComponent(t)}`, undefined, abort.signal);
@@ -517,7 +521,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
           if (hintCache.size > HINT_CACHE) hintCache.delete(hintCache.keys().next().value!);
         }
         setHints(kind, { text: t, phase: r.ok ? "ready" : "error", cards: r.ok ? r.value.cards : [] });
-      }, debounce);
+      }, Math.max(debounce, lastHintAt + HINT_GAP - Date.now()));
     },
     clearHints(kind) {
       const run = hintRun[kind];

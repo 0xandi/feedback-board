@@ -154,6 +154,16 @@ export const MIGRATIONS: readonly Migration[] = [
       `UPDATE ${s}.cards SET sync_error = 'outcome unknown' WHERE tracker_ref IS NULL AND sync_attempts >= 5`,
     ],
   },
+  {
+    version: 6,
+    name: "similar search rate limit",
+    // rate_limits.action 'similar': similar-card searches per user per minute
+    // (limits.similarPerMinute).
+    up: (s) => [
+      `ALTER TABLE ${s}.rate_limits DROP CONSTRAINT rate_limits_action_check`,
+      `ALTER TABLE ${s}.rate_limits ADD CONSTRAINT rate_limits_action_check CHECK (action IN ('create','vote','operator','similar'))`,
+    ],
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
@@ -197,6 +207,26 @@ async function currentVersion(q: Sql, s: string): Promise<number> {
   return Number(row?.v ?? 0);
 }
 
+/** How long one migration statement waits for a table lock. */
+const LOCK_TIMEOUT = "5s";
+
+/** One migration statement; a lock timeout becomes an error naming the table. */
+async function run(q: Sql, s: string, m: Migration, statement: string): Promise<void> {
+  try {
+    await q(statement, []);
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code !== "55P03") throw error; // lock_not_available
+    const table = new RegExp(`\\b${s}\\.([a-z_][a-z0-9_]*)`).exec(statement)?.[1];
+    throw new Error(
+      `feedback-board: migration ${m.version} (${m.name}) waited more than ${LOCK_TIMEOUT} for a lock on ` +
+        `${table ? `table ${s}.${table}` : `a table in schema ${s}`}; another transaction holds it. ` +
+        `Run migrate() again when that transaction has ended.`,
+      { cause: error },
+    );
+  }
+}
+
 /**
  * Applies migrations up to `target`, one transaction per migration under the
  * migrate advisory lock, so parallel runners apply each migration once.
@@ -213,6 +243,10 @@ export async function migrateTo(
     const step = await transaction(async (q) => {
       // Returns a value: pg_advisory_xact_lock is void, which Prisma cannot read.
       await q(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext($1), 0)`, [s]);
+      // After the advisory lock, so a runner waiting for another runner is not
+      // cut short; DDL waiting behind a host query fails instead of queueing
+      // every later query on that table.
+      await q(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`, []);
       const version = await currentVersion(q, s);
       if (version === 0) {
         const [legacy] = await q(`SELECT to_regclass($1) IS NOT NULL AS ok`, [`${s}.cards`]);
@@ -224,8 +258,8 @@ export async function migrateTo(
       }
       const next = MIGRATIONS.find((m) => m.version > version);
       if (!next || version >= target) return { version, applied: false };
-      for (const statement of prelude(s)) await q(statement, []);
-      for (const statement of next.up(s)) await q(statement, []);
+      for (const statement of prelude(s)) await run(q, s, next, statement);
+      for (const statement of next.up(s)) await run(q, s, next, statement);
       await q(`INSERT INTO ${s}.migrations (version, name) VALUES ($1, $2)`, [next.version, next.name]);
       return { version: next.version, applied: true, before: version };
     });

@@ -145,10 +145,50 @@ function tagEnd(s: string, from: number): number {
   return -1;
 }
 
+/** XML whitespace: space, tab, CR, LF. */
+const isSpace = (c: string | undefined) => c === " " || c === "\t" || c === "\n" || c === "\r";
+
+/**
+ * `name="value"` and `name='value'` pairs of a tag's text, in one pass (a
+ * regex with backtracking took minutes on a hostile 1 MB tag). Bare
+ * attributes and unquoted values are skipped (the scan resumes at an unquoted
+ * value, like the old regex did); a later duplicate wins.
+ */
 function parseAttrs(s: string): Record<string, string> {
   const attrs: Record<string, string> = {};
-  for (const m of s.matchAll(/([^\s=/]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-    attrs[m[1]!.toLowerCase()] = decodeXml(m[2] ?? m[3] ?? "");
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i]!;
+    if (isSpace(c) || c === "/" || c === "=") {
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      // Stray quoted text: skip it whole, so nothing inside reads as an attribute.
+      const close = s.indexOf(c, i + 1);
+      if (close === -1) break;
+      i = close + 1;
+      continue;
+    }
+    const nameStart = i;
+    while (i < s.length && !isSpace(s[i]) && s[i] !== "=" && s[i] !== "/" && s[i] !== '"' && s[i] !== "'") i++;
+    const name = s.slice(nameStart, i);
+    let j = i;
+    while (isSpace(s[j])) j++;
+    if (s[j] !== "=") continue; // a bare attribute: the scan resumes after its name
+    j++;
+    while (isSpace(s[j])) j++;
+    const quote = s[j];
+    if (quote === '"' || quote === "'") {
+      const close = s.indexOf(quote, j + 1);
+      if (close === -1) break;
+      attrs[name.toLowerCase()] = decodeXml(s.slice(j + 1, close));
+      i = close + 1;
+    } else {
+      // An unquoted value is ignored. The scan resumes at it, not after it, so
+      // in `x= href="a"` the token after the spaces still reads as an attribute.
+      i = j;
+    }
   }
   return attrs;
 }
@@ -180,8 +220,10 @@ function parseXml(xml: string): El {
     }
     if (xml.startsWith("<!", lt)) {
       // DOCTYPE and friends, with an internal subset in [...]: skipped, never expanded.
-      const bracket = xml.indexOf("[", lt);
+      // The "[" is looked for only inside the declaration, so many small ones stay linear.
       const gt = xml.indexOf(">", lt);
+      const inside = gt === -1 ? -1 : xml.slice(lt, gt).indexOf("[");
+      const bracket = gt === -1 ? xml.indexOf("[", lt) : inside === -1 ? -1 : lt + inside;
       if (bracket !== -1 && (gt === -1 || bracket < gt)) {
         const close = xml.indexOf("]", bracket);
         const end = close === -1 ? -1 : xml.indexOf(">", close);

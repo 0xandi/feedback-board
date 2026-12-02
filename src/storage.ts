@@ -272,7 +272,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
      * and the seconds until the window ends. The caller throws when over the
      * cap, which rolls the increment back.
      */
-    async countAction(q: Sql, userId: string, action: "create" | "vote" | "operator", window: "1 day" | "1 minute") {
+    async countAction(q: Sql, userId: string, action: "create" | "vote" | "operator" | "similar", window: "1 day" | "1 minute") {
       const [row] = await q(
         `INSERT INTO ${s}.rate_limits AS r (user_id, action, window_start, count)
          VALUES ($1, $2, now(), 1)

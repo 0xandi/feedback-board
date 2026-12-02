@@ -149,6 +149,8 @@ export interface Limits {
   cardsPerSpacePerDay: number;
   /** Vote toggles (on and off) per user. Default 30. */
   votesPerMinute: number;
+  /** Similar-card searches (`GET /similar`) per user. Default 60; a backstop, as clients debounce. */
+  similarPerMinute: number;
   /** Default 120 (minimum 3). */
   titleMax: number;
   /** Default 4000. */

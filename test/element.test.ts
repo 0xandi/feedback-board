@@ -223,6 +223,47 @@ describe("failures", () => {
     await vi.waitFor(() => expect(f.calls.filter((c) => c.url === "/fb/cards?kind=bug").length).toBe(2));
   });
 
+  it("stays under the similar search limit (60 a minute) during a minute of steady typing, and a 429 on hints stays silent", async () => {
+    const { f, el } = await fakeBoard([card({ title: "One" })]);
+    button(el.shadowRoot!, "Request a feature")!.click();
+    const title = $<HTMLInputElement>(el, "input[required]")!;
+    const searches = () => f.calls.filter((c) => c.url.startsWith("/fb/similar"));
+    vi.useFakeTimers();
+    try {
+      // Worst cases for a typist: short words (2 letters) at 120 ms per key, with
+      // a pause after every word just over the default 300 ms debounce or well
+      // past it. Each runs for a full minute; every pause could send a search.
+      let text = "";
+      for (const pause of [310, 350, 500, 800]) {
+        const before = searches().length;
+        for (let elapsed = 0, w = 0; elapsed < 60_000; w++) {
+          for (const ch of `${["go", "to", "an", "ux", "pd", "ok"][w % 6]} `) {
+            text += ch;
+            type(title, text.slice(-100));
+            await vi.advanceTimersByTimeAsync(120);
+            elapsed += 120;
+          }
+          await vi.advanceTimersByTimeAsync(pause);
+          elapsed += pause;
+          for (const call of searches()) if (!call.done) call.reply(200, { cards: [] });
+        }
+        const sent = searches().length - before;
+        expect(sent, `pause ${pause} ms`).toBeGreaterThan(30);
+        expect(sent, `pause ${pause} ms`).toBeLessThanOrEqual(60);
+      }
+
+      type(title, "one more idea");
+      await vi.advanceTimersByTimeAsync(1_000);
+      searches().find((c) => !c.done)!.reply(429, { error: { code: "rate", detail: { limit: "similarPerMinute", retryAfter: 5 } } });
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(visible($(el, "[part=hints]"))).toBe(false));
+    expect($(el, "[role=alert]")!.textContent).toBe("");
+    expect(title.value).toBe("one more idea");
+  });
+
   it("marks the field of an invalid answer", async () => {
     const { f, el } = await fakeBoard([]);
     el.compose("feature");

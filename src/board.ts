@@ -485,6 +485,17 @@ export function createBoard(input: BoardConfig): Board {
       const prefixes = queryPrefixes(text);
       if (prefixes.length === 0) return { cards: [] };
       const { viewer } = await viewerOf(u, space, false);
+      // Counted only when a search would run; the throw rolls the count back.
+      await raw.transaction(async (q) => {
+        const counted = await storage.countAction(q, u.id, "similar", "1 minute");
+        if (counted.count > limits.similarPerMinute) {
+          throw new BoardError("rate", "You are searching very fast. Please wait a moment.", {
+            limit: "similarPerMinute",
+            max: limits.similarPerMinute,
+            retryAfter: counted.retryAfter,
+          });
+        }
+      });
       const rows = await storage.similar(viewer, kind, likePatterns(prefixes));
       return { cards: rank(rows.map((r) => r.card), prefixes) };
     },

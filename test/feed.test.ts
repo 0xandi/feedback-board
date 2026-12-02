@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { normaliseEntries } from "../src/changelog.js";
+import { parseFeed } from "../src/feed.js";
 import { fromRss, type RssOptions } from "../src/index.js";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -141,6 +142,45 @@ Second   para.</summary></entry>
       rss(item("<description>&b;&b;</description>")).replace(/^<\?xml version="1.0"\?>/, "");
     const [entry] = await read(bomb);
     expect(entry!.summary).toBe("&b;&b;");
+  });
+
+  it("parses a feed with one 1 MB tag or a million tiny declarations in under 100 ms", () => {
+    const mb = 1_000_000;
+    const hostile = {
+      "a name without =": `<rss ${"a".repeat(mb)}>`,
+      "words without =": `<rss ${"a ".repeat(mb / 2)}>`,
+      "unquoted values": `<rss ${"a=".repeat(mb / 2)}>`,
+      "spaces around =": `<rss a${" ".repeat(mb)}= b="c">`,
+      "a long quoted value": `<rss a="${"x".repeat(mb)}">`,
+      "an unclosed quote": `<rss a="${"x ".repeat(mb / 2)}`,
+      "declarations": `<rss>${"<!x>".repeat(mb / 4)}</rss>`,
+    };
+    for (const [shape, xml] of Object.entries(hostile)) {
+      let best = Infinity;
+      for (let run = 0; run < 3; run++) {
+        const started = performance.now();
+        try {
+          parseFeed(xml);
+        } catch {
+          // Rejecting is fine; only the time counts.
+        }
+        best = Math.min(best, performance.now() - started);
+      }
+      expect(best, shape).toBeLessThan(100);
+    }
+  });
+
+  it("reads attributes with spaces around =, single quotes, and next to unquoted or bare ones", async () => {
+    const atom = `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>a</id><title>T</title><published>2026-01-02T00:00:00Z</published>
+      <link checked foo=bar rel = 'alternate' HREF="https://x.test/a?b=1&amp;c=2" /></entry></feed>`;
+    const [a] = await read(atom);
+    expect(a).toMatchObject({ id: "a", url: "https://x.test/a?b=1&c=2" });
+    for (const link of [`<link x= href="https://x.test/a"/>`, `<link x=y href="https://x.test/a"/>`, `<link x=href="https://x.test/a"/>`]) {
+      const [e] = await read(`<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>a</id><title>T</title><published>2026-01-02T00:00:00Z</published>${link}</entry></feed>`);
+      expect(e, link).toMatchObject({ url: "https://x.test/a" });
+    }
+    const [guid] = await read(rss(`<item><guid isPermaLink="false">https://x.test/g</guid><title>Entry</title><pubDate>2026-10-02</pubDate></item>`));
+    expect(guid).not.toHaveProperty("url");
   });
 
   it("survives deep nesting", async () => {
