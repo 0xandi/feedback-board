@@ -23,9 +23,14 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# While the repository variable CI_RUNNER is set (CI runs on a self-hosted
+# runner because GitHub-hosted minutes are not available), release jobs are
+# skipped: they stay on GitHub-hosted runners so no npm credential ever reaches
+# a self-hosted machine. Unset CI_RUNNER to run them again.
 jobs:
   version:
     name: version packages
+    if: vars.CI_RUNNER == ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
