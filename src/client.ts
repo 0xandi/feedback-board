@@ -9,6 +9,7 @@
  */
 import en from "./locales/en-base.js";
 import { createIntl, format, mergeMessages, type DeepPartial, type MessageIntl, type Messages, type Msg } from "./messages.js";
+import { captureErrors, recentErrors } from "./errors-capture.js";
 import type { BoardErrorDetail } from "./errors.js";
 import type {
   Card,
@@ -133,6 +134,12 @@ export interface BoardClientOptions {
   context?: CardContext | (() => CardContext) | false;
   /** Your app's version or build, sent as `appVersion` with every card. */
   appVersion?: string;
+  /**
+   * Bug reports carry up to three uncaught errors and unhandled rejections of
+   * the last 10 minutes (`error1`..`error3`: message, file and line). Default
+   * true in a browser; `false` (or `context: false`) sends none.
+   */
+  captureErrors?: boolean;
   /** Default 300. */
   hintDebounceMs?: number;
   /** Default 3. */
@@ -492,6 +499,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
   }
   setLocale(options.locale ?? "en", options.messages);
   if (options.initial) hydrate(options.initial);
+  if (options.captureErrors !== false && options.context !== false) captureErrors();
 
   /** Automatic values, then the host's, then the card's own (later wins). */
   function contextFor(kind: CardKind, input?: CardContext): CardContext | undefined {
@@ -504,6 +512,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
       auto.browser = navigator.userAgent;
       auto.viewport = `${window.innerWidth}x${window.innerHeight}`;
       auto.language = navigator.language;
+      if (options.captureErrors !== false) Object.assign(auto, recentErrors());
     }
     return { ...auto, ...host, ...input };
   }
