@@ -9,6 +9,7 @@
 //    which runs only in Node; the library itself stays runtime-neutral.
 // Usage: node scripts/check-deps.mjs [packageDir]   (default: cwd, needs a build)
 import { readFileSync, readdirSync } from "node:fs";
+import { buildSync } from "esbuild";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -38,16 +39,23 @@ export function checkManifest(pkg) {
   return problems;
 }
 
-/** Module specifiers a built ES module imports or re-exports. */
+/**
+ * Module specifiers a built ES module imports or re-exports, from esbuild's
+ * parser: code inside strings and comments does not count, so the CLI can
+ * hold the source files `init` writes into a host project.
+ */
 export function specifiers(code) {
-  const found = new Set();
-  const patterns = [
-    /\bimport\s*(?:[\w*{}\s,$]+?\s*from\s*)?["']([^"']+)["']/g,
-    /\bexport\s*[\w*{}\s,$]*?\s*from\s*["']([^"']+)["']/g,
-    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-  ];
-  for (const re of patterns) for (const m of code.matchAll(re)) found.add(m[1]);
-  return [...found];
+  const result = buildSync({
+    stdin: { contents: code, loader: "js" },
+    bundle: true,
+    write: false,
+    metafile: true,
+    external: ["*"],
+    format: "esm",
+    platform: "neutral",
+    logLevel: "silent",
+  });
+  return [...new Set(Object.values(result.metafile.inputs).flatMap((input) => input.imports.map((i) => i.original ?? i.path)))];
 }
 
 const isRelative = (s) => s.startsWith("./") || s.startsWith("../");
