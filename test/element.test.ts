@@ -230,28 +230,30 @@ describe("failures", () => {
     const searches = () => f.calls.filter((c) => c.url.startsWith("/fb/similar"));
     vi.useFakeTimers();
     try {
-      // 170 ms per key (about 60 words a minute, above an average typist) and a
-      // 350 ms pause after every word, just over the default 300 ms debounce,
-      // for a full minute: every pause sends a search.
-      const words = "add an export of all invoices as csv and pdf for the accountant every month".split(" ");
+      // Worst cases for a typist: short words (2 letters) at 120 ms per key, with
+      // a pause after every word just over the default 300 ms debounce or well
+      // past it. Each runs for a full minute; every pause could send a search.
       let text = "";
-      let elapsed = 0;
-      for (let w = 0; elapsed < 60_000; w++) {
-        for (const ch of `${words[w % words.length]} `) {
-          text += ch;
-          type(title, text.slice(-100));
-          await vi.advanceTimersByTimeAsync(170);
-          elapsed += 170;
+      for (const pause of [310, 350, 500, 800]) {
+        const before = searches().length;
+        for (let elapsed = 0, w = 0; elapsed < 60_000; w++) {
+          for (const ch of `${["go", "to", "an", "ux", "pd", "ok"][w % 6]} `) {
+            text += ch;
+            type(title, text.slice(-100));
+            await vi.advanceTimersByTimeAsync(120);
+            elapsed += 120;
+          }
+          await vi.advanceTimersByTimeAsync(pause);
+          elapsed += pause;
+          for (const call of searches()) if (!call.done) call.reply(200, { cards: [] });
         }
-        await vi.advanceTimersByTimeAsync(350);
-        elapsed += 350;
-        for (const call of searches()) if (!call.done) call.reply(200, { cards: [] });
+        const sent = searches().length - before;
+        expect(sent, `pause ${pause} ms`).toBeGreaterThan(30);
+        expect(sent, `pause ${pause} ms`).toBeLessThanOrEqual(60);
       }
-      expect(searches().length).toBeGreaterThan(0);
-      expect(searches().length).toBeLessThanOrEqual(60);
 
       type(title, "one more idea");
-      await vi.advanceTimersByTimeAsync(300);
+      await vi.advanceTimersByTimeAsync(1_000);
       searches().find((c) => !c.done)!.reply(429, { error: { code: "rate", detail: { limit: "similarPerMinute", retryAfter: 5 } } });
       await vi.advanceTimersByTimeAsync(0);
     } finally {

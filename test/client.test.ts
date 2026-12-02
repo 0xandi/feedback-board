@@ -337,7 +337,11 @@ describe("client store: duplicate hints", () => {
 
     client.setHintText("feature", "dark mode");
     expect(calls[0]!.signal!.aborted).toBe(true);
-    await vi.advanceTimersByTimeAsync(300);
+    // At most one search a second (the server allows 60 a minute): the next
+    // one waits until 1 s after the previous one started, not just the debounce.
+    await vi.advanceTimersByTimeAsync(999);
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(calls).toHaveLength(2);
     const fresh = card({ title: "Dark mode" });
     calls[1]!.reply(200, { cards: [fresh] });

@@ -362,7 +362,7 @@ English is built in (the store carries kinds, stages and errors; the element add
 | `limits.openCardsPerUser` | 20 | Cards not done, closed or hidden, across spaces |
 | `limits.cardsPerSpacePerDay` | 500 | Per space |
 | `limits.votesPerMinute` | 30 | Vote toggles per user |
-| `limits.similarPerMinute` | 60 | Similar-card searches (`GET /similar`) per user; a backstop, as the client debounces |
+| `limits.similarPerMinute` | 60 | Similar-card searches (`GET /similar`) per user; a backstop, as the client store debounces and starts at most one search a second |
 | `limits.titleMax` / `bodyMax` | 120 / 4000 | Characters |
 | `limits.operatorKeyRequestsPerMinute` | 120 | Requests per operator key |
 | `operatorKeys` | none | Hashed keys for the CLI: `parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS)` or `[{ name, sha256, expires, readOnly? }]`; `expires` at most one year ahead |
