@@ -80,16 +80,20 @@ describe("importCards", () => {
   it("accepts createdAt only as ISO 8601 date and time with Z or an offset", async () => {
     const b = await board();
     const row = (createdAt: unknown) => ({ authorId: "alice", kind: "feature" as const, title: "Old", createdAt: createdAt as string });
-    for (const bad of ["2023-01-01", "2023-01-01T00:00:00", "Jan 1 2023", "2023-01-01 00:00:00Z", "2023-13-01T00:00:00Z", 1672531200000]) {
+    for (const bad of ["2023-01-01", "2023-01-01T00:00:00", "Jan 1 2023", "2023-01-01 00:00:00Z", "2023-13-01T00:00:00Z", "2023-02-30T00:00:00Z", "2023-04-31T00:00:00Z", "2023-02-29T00:00:00Z", "2023-01-00T00:00:00Z", 1672531200000]) {
       await expect(b.api.importCards([row(bad)])).rejects.toMatchObject({ code: "invalid" });
     }
-    for (const good of ["2023-01-01T00:00:00Z", "2023-01-01T00:00Z", "2023-01-01T01:00:00.123+01:00", "2022-12-31T19:00:00-05:00"]) {
+    for (const good of ["2023-01-01T00:00:00Z", "2023-01-01T00:00Z", "2023-01-01T01:00:00.123+01:00", "2022-12-31T19:00:00-05:00", "2024-02-29T00:00:00Z"]) {
       await expect(b.api.importCards([row(good)])).resolves.toMatchObject({ ids: [expect.any(String)] });
     }
     const dates = await sql(`SELECT created_at FROM ${S}.cards ORDER BY created_at, id`, []);
     expect(dates.map((r) => new Date(r.created_at as string).toISOString())).toEqual([
-      "2023-01-01T00:00:00.000Z", "2023-01-01T00:00:00.000Z", "2023-01-01T00:00:00.000Z", "2023-01-01T00:00:00.123Z",
+      "2023-01-01T00:00:00.000Z", "2023-01-01T00:00:00.000Z", "2023-01-01T00:00:00.000Z", "2023-01-01T00:00:00.123Z", "2024-02-29T00:00:00.000Z",
     ]);
+    await expect(b.api.importCards([row("2023-01-01T00:00:00Z"), row("2023-02-30T00:00:00Z")])).rejects.toMatchObject({
+      code: "invalid",
+      message: expect.stringMatching(/^Row 1: createdAt/),
+    });
     await expect(b.api.importCards([row("2023-01-01T00:00:00Z")], { file: "yes" } as never)).rejects.toMatchObject({ code: "invalid" });
   });
 
@@ -97,6 +101,17 @@ describe("importCards", () => {
     const b = await board({ limits: { openCardsPerUser: 10 } });
     await b.api.importCards(Array.from({ length: 10 }, (_, i) => ({ authorId: "alice", kind: "bug" as const, title: `Old ${i}` })));
     await expect(b.api.create(alice, { kind: "feature", title: "New one" })).resolves.toMatchObject({ card: { title: "New one" } });
+  });
+
+  it("does not count imported cards toward openCardsPerUser after they are filed or refiled", async () => {
+    const b = await board({ limits: { openCardsPerUser: 2 } });
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ authorId: "alice", kind: "bug" as const, title: `Old ${i}` }));
+    await b.api.importCards(rows(2), { file: true });
+    const { ids } = await b.api.importCards(rows(2));
+    for (const id of ids) await b.api.refile(id);
+    await b.api.create(alice, { kind: "feature", title: "New one" });
+    await b.api.create(alice, { kind: "feature", title: "New two" });
+    await expect(b.api.create(alice, { kind: "feature", title: "New three" })).rejects.toMatchObject({ code: "limit" });
   });
 });
 

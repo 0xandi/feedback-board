@@ -77,6 +77,7 @@ export interface BoardApi {
   /**
    * Server only: inserts unpublished cards with their author follow, skipping limits.
    * Sync does not file them unless `file: true`; `refile(id)` files one later.
+   * Imported cards never count toward `openCardsPerUser`.
    */
   importCards(rows: ImportCard[], options?: { file?: boolean }): Promise<{ ids: string[] }>;
   /**
@@ -120,7 +121,12 @@ const MIN_TITLE = 3;
 
 /** ISO 8601 date and time with `Z` or an offset, e.g. `2023-01-01T00:00:00Z`; a bare date is not enough. */
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
-const isIsoTime = (v: unknown): v is string => typeof v === "string" && ISO_TIME.test(v) && Number.isFinite(Date.parse(v));
+/** Also rejects days a month does not have (`2023-02-30`), which `Date.parse` rolls over and Postgres refuses. */
+const isIsoTime = (v: unknown): v is string => {
+  if (typeof v !== "string" || !ISO_TIME.test(v) || !Number.isFinite(Date.parse(v))) return false;
+  const [y, m, d] = v.slice(0, 10).split("-").map(Number) as [number, number, number];
+  return d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
+};
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -677,7 +683,7 @@ export function createBoard(input: BoardConfig): Board {
           return {
             space: spaceOf(row.space), authorId: row.authorId, kind: kindOf(row.kind), title, body,
             searchText: searchText(title, body), locale: localeOf(row.locale), context: contextOf(row.context),
-            fillMs: null, shareable: false, createdAt, file,
+            fillMs: null, shareable: false, createdAt, file, imported: true,
           };
         } catch (error) {
           if (error instanceof BoardError) throw new BoardError(error.code, `Row ${i}: ${error.message}`, error.detail);
