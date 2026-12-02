@@ -1,10 +1,15 @@
+/**
+ * English is the only shipped catalogue (FB-0015). The es, fr, pt and it drafts in
+ * examples/locales/ are not part of the package; they are checked here (and typed by
+ * `npm run typecheck`) so they keep every key while the English catalogue changes.
+ */
 import { describe, expect, it } from "vitest";
 
+import es from "../examples/locales/es.js";
+import fr from "../examples/locales/fr.js";
+import it_ from "../examples/locales/it.js";
+import pt from "../examples/locales/pt.js";
 import en from "../src/locales/en.js";
-import es from "../src/locales/es.js";
-import fr from "../src/locales/fr.js";
-import it_ from "../src/locales/it.js";
-import pt from "../src/locales/pt.js";
 import { createIntl, format, mergeMessages, type FullMessages } from "../src/messages.js";
 
 const LOCALES: Record<string, FullMessages> = { en, es, fr, pt, it: it_ };
@@ -58,7 +63,7 @@ describe("message catalogue", () => {
     expect(en.stages.bug.done).toBe("Fixed");
   });
 
-  it("has the ui texts of the web component in every locale, plural by Intl", () => {
+  it("has the ui texts of the web component in English and the examples, plural by Intl", () => {
     const intl = createIntl("pt");
     expect(format(pt.ui.vote.count, { n: 1 }, intl)).toBe("1 voto");
     expect(format(pt.ui.vote.count, { n: 12345 }, intl)).toBe("12.345 votos");

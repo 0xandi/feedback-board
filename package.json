@@ -35,22 +35,6 @@
     "./locales/en": {
       "types": "./dist/locales/en.d.ts",
       "import": "./dist/locales/en.js"
-    },
-    "./locales/es": {
-      "types": "./dist/locales/es.d.ts",
-      "import": "./dist/locales/es.js"
-    },
-    "./locales/fr": {
-      "types": "./dist/locales/fr.d.ts",
-      "import": "./dist/locales/fr.js"
-    },
-    "./locales/pt": {
-      "types": "./dist/locales/pt.d.ts",
-      "import": "./dist/locales/pt.js"
-    },
-    "./locales/it": {
-      "types": "./dist/locales/it.d.ts",
-      "import": "./dist/locales/it.js"
     }
   },
   "files": [
@@ -61,7 +45,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p examples/tsconfig.json",
     "test": "vitest run",
     "check": "npm run typecheck && npm test",
     "check:deps": "node scripts/check-deps.mjs",
