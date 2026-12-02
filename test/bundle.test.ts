@@ -2,14 +2,27 @@
  * What `feedback-board/client`, `/element`, `/react` and the locales ship: each
  * stays under its budget and pulls in no server module; `/react` keeps "use client".
  */
-import { readFileSync } from "node:fs";
-import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 // @ts-expect-error plain .mjs pipeline script without types
 import { BUDGETS, measure } from "../scripts/check-size.mjs";
 
 const SERVER_MODULES = ["index", "board", "handler", "storage", "migrations", "sync", "config", "updates", "changelog", "feed", "search", "format", "trackers/"];
+
+// The project's own compiler and tsconfig, emitting into a temp folder: the
+// checks below read exactly what `npm run build` ships. (TypeScript 7 has no
+// transpileModule in its JS API.)
+let emitted = "";
+beforeAll(() => {
+  emitted = mkdtempSync(join(tmpdir(), "fb-bundle-"));
+  execFileSync(join("node_modules", ".bin", "tsc"), ["-p", "tsconfig.json", "--outDir", emitted, "--declaration", "false"], { stdio: "pipe" });
+}, 120_000);
+afterAll(() => rmSync(emitted, { recursive: true, force: true }));
+const built = (file: string) => readFileSync(join(emitted, file), "utf8");
 
 describe("bundle", () => {
   it("bundles /client under 5 KB min+gzip with English and no server module", async () => {
@@ -45,9 +58,9 @@ describe("bundle", () => {
     expect(gzip).toBeLessThanOrEqual(BUDGETS["dist/element-operator.js"]);
     expect(BUDGETS["dist/element-operator.js"]).toBe(2 * 1024);
     // The built entry loads it only through import(), never with a static import.
-    const built = ts.transpileModule(readFileSync("src/element.ts", "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
-    expect(built).toContain('import("./element-operator.js")');
-    expect(built).not.toMatch(/^import[^(]*element-operator/m);
+    const element = built("element.js");
+    expect(element).toContain('import("./element-operator.js")');
+    expect(element).not.toMatch(/^import[^(]*element-operator/m);
   });
 
   it.each(["en", "es", "fr", "pt", "it"])("bundles the %s locale module under 3 KB", async (code) => {
@@ -56,8 +69,6 @@ describe("bundle", () => {
   });
 
   it('keeps the "use client" directive at the top of the built /react file', () => {
-    const source = readFileSync("src/react.ts", "utf8");
-    const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } });
-    expect(outputText.startsWith('"use client";')).toBe(true);
+    expect(built("react.js").startsWith('"use client";')).toBe(true);
   });
 });
