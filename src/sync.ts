@@ -7,9 +7,9 @@
  * its own TrackerBusyError or error and never undoes another phase's writes.
  * Refs never leave the server: not in results, `sync_error` or `last_error`.
  */
-import type { ResolvedConfig } from "./config.js";
+import { configFor, type ResolvedConfig } from "./config.js";
 import { searchText } from "./search.js";
-import { FILING_LEASE, type Storage } from "./storage.js";
+import { FILING_LEASE, shownToOthers, type Storage } from "./storage.js";
 import { createNotifier, pruneEvents, recordStageChange, type CardEvent } from "./updates.js";
 import {
   STAGES,
@@ -21,6 +21,7 @@ import {
   type SyncResult,
   type Tracker,
   type TrackerStatus,
+  type VisibilityMode,
   type WeightSnapshot,
 } from "./types.js";
 
@@ -325,6 +326,7 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
   const readRow = (r: Record<string, unknown>): ReadRow => ({ id: String(r.id), ref: String(r.tracker_ref), space: String(r.space) });
 
   async function readAll(t: Tracker, rows: ReadRow[], result: SyncResult, events: CardEvent[]) {
+    const visibility = new Map<string, Record<CardKind, VisibilityMode>>();
     for (let i = 0; i < rows.length; i += REFS_PER_CALL) {
       const batch = rows.slice(i, i + REFS_PER_CALL);
       const refs = batch.map((r) => r.ref);
@@ -342,7 +344,9 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
       // Omitted refs count as read too, so they rotate to the back.
       for (const row of batch) {
         const status = statuses.get(row.ref);
-        if (status && (await apply(row, status, startedAt, events))) result.changed++;
+        if (!status) continue;
+        if (!visibility.has(row.space)) visibility.set(row.space, (await configFor(config, row.space)).visibility);
+        if (await apply(row, status, startedAt, events, visibility.get(row.space)!)) result.changed++;
       }
       await sql(
         `UPDATE ${s}.cards SET status_read_at = greatest(status_read_at, $2::timestamptz) WHERE id = ANY($1::uuid[])`,
@@ -362,16 +366,26 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
    * an operator merged it; a missing link undoes only the tracker's own merge.
    * A card that stops being published releases the cards merged into it.
    */
-  async function apply(row: ReadRow, status: TrackerStatus, startedAt: string, events: CardEvent[]): Promise<boolean> {
-    const found: CardEvent[] = [];
-    const changed = await transaction(async (q) => {
+  async function apply(
+    row: ReadRow,
+    status: TrackerStatus,
+    startedAt: string,
+    events: CardEvent[],
+    visibility: Record<CardKind, VisibilityMode>,
+  ): Promise<boolean> {
+    const { changed, found } = await transaction(async (q) => {
+      const found: CardEvent[] = [];
+      // The card a duplicate link names, locked with the card and their merges in
+      // the one lock order (storage.lockGroup); checked only once locked.
+      const linked = await cardOfRef(q, row, status.duplicateOf);
+      await storage.lockGroup(q, linked ? [row.id, linked] : [row.id], row.space);
       const [card] = await q(
         `SELECT kind, stage, published_at IS NOT NULL AS published, merged_into, merged_by, by_team, title, body,
            (status_read_at > $2::timestamptz OR stage_changed_at > $2::timestamptz) AS stale
          FROM ${s}.cards WHERE id = $1::uuid FOR UPDATE`,
         [row.id, startedAt],
       );
-      if (!card || card.stale) return false;
+      if (!card || card.stale) return { changed: false, found };
       let changed = false;
       const byTeam = Boolean(card.by_team);
 
@@ -389,12 +403,13 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
           `UPDATE ${s}.cards SET published_at = CASE WHEN $2::boolean THEN now() END, updated_at = now() WHERE id = $1::uuid`,
           [row.id, published],
         );
-        if (!published) found.push(...(await storage.releaseMerged(q, row.id)));
         changed = true;
       }
+      // Unpublished, or out of done in a resolved kind: its merged cards stand alone (FB-0014).
+      if (changed) found.push(...(await storage.releaseIfNotShown(q, row.id, visibility)));
 
       if (card.merged_by !== "team") {
-        const target = await trackerTarget(q, row, String(card.kind), status.duplicateOf);
+        const target = linked && (await mayMergeInto(q, row, String(card.kind), linked, visibility)) ? linked : null;
         const current = card.merged_into == null ? null : String(card.merged_into);
         if (target !== current) {
           const event = target ? await storage.mergeInto(q, row.id, target, "tracker") : await storage.unmerge(q, row.id);
@@ -418,29 +433,38 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
           changed = true;
         }
       }
-      return changed;
+      return { changed, found };
     });
     events.push(...found);
     return changed;
   }
 
-  /**
-   * The card a tracker duplicate link may merge `row` into: the card with that
-   * ref in the same space (FB-0007) and of the same kind, published, shared,
-   * not hidden and not merged itself, while nothing is merged into `row` (no
-   * chains). Anything else is no link.
-   */
-  async function trackerTarget(q: Sql, row: ReadRow, kind: string, ref: unknown): Promise<string | null> {
+  /** The other card of the space with tracker ref `ref`, if any (FB-0007). */
+  async function cardOfRef(q: Sql, row: ReadRow, ref: unknown): Promise<string | null> {
     if (typeof ref !== "string" || ref.length === 0) return null;
     const [found] = await q(
-      `SELECT id FROM ${s}.cards t
-       WHERE tracker_ref = $1 AND space = $2 AND id <> $3::uuid AND kind = $4
-         AND published_at IS NOT NULL AND shareable AND hidden_at IS NULL AND merged_into IS NULL
-         AND NOT EXISTS (SELECT 1 FROM ${s}.cards c WHERE c.merged_into = $3::uuid)
-       ORDER BY created_at LIMIT 1`,
-      [ref, row.space, row.id, kind],
+      `SELECT id FROM ${s}.cards WHERE tracker_ref = $1 AND space = $2 AND id <> $3::uuid ORDER BY created_at LIMIT 1`,
+      [ref, row.space, row.id],
     );
     return found ? String(found.id) : null;
+  }
+
+  /**
+   * Whether a tracker duplicate link may merge `row` into the locked card
+   * `target`: same kind, shown to other users (storage.shownToOthers), not
+   * merged itself, while nothing is merged into `row` (no chains). Anything
+   * else is no link.
+   */
+  async function mayMergeInto(
+    q: Sql,
+    row: ReadRow,
+    kind: string,
+    target: string,
+    visibility: Record<CardKind, VisibilityMode>,
+  ): Promise<boolean> {
+    const other = (await storage.lockCards(q, [target], row.space)).get(target);
+    if (!other || other.kind !== kind || other.mergedInto || !shownToOthers(other, visibility)) return false;
+    return !(await storage.hasMerges(q, row.id));
   }
 
   async function pushWeights(t: Tracker, result: SyncResult) {
@@ -448,13 +472,19 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
     for (let call = 0; call < WEIGHT_CALLS_PER_RUN; call++) {
       // changed_us is the exact change time in microseconds, so weight_pushed_at gets
       // the value that was read: a vote during the push is pushed next run.
-      // A merged card reports 0: its people count once on the card it was merged into (FB-0014).
+      // A merged card reports 0: its people count once on the card it was merged into (FB-0014),
+      // and the segments count the same distinct voters (one segment per person) as `voters`.
       const rows = await sql(
         `SELECT c.id, c.tracker_ref, c.vote_count, c.weight, c.weight_changed_at, c.merged_into IS NOT NULL AS merged,
            (extract(epoch FROM c.weight_changed_at) * 1000000)::bigint::text AS changed_us,
            (SELECT json_object_agg(g.segment, g.n) FROM (
-              SELECT segment, count(*)::int AS n FROM ${s}.votes
-              WHERE card_id = c.id AND segment IS NOT NULL GROUP BY segment) g) AS segments
+              SELECT y.segment, count(*)::int AS n FROM (
+                SELECT x.person, max(x.segment) AS segment FROM (
+                  SELECT user_id AS person, segment FROM ${s}.votes WHERE card_id = c.id
+                  UNION ALL SELECT v.user_id, v.segment FROM ${s}.votes v JOIN ${s}.cards mc ON mc.id = v.card_id
+                    WHERE mc.merged_into = c.id AND mc.hidden_at IS NULL) x
+                WHERE x.person IS DISTINCT FROM c.author_id GROUP BY x.person) y
+              WHERE y.segment IS NOT NULL GROUP BY y.segment) g) AS segments
          FROM ${s}.cards c
          WHERE c.tracker_ref IS NOT NULL AND c.weight_changed_at IS NOT NULL
            AND (c.weight_pushed_at IS NULL OR c.weight_changed_at > c.weight_pushed_at)

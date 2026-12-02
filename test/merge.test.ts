@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { BoardUser, Card, CreatedCard } from "../src/index.js";
-import { alice, bob, board, carol, op, published, request, sql, S } from "./helpers.js";
+import { BoardError, type BoardUser, type Card, type CreatedCard, type Transaction } from "../src/index.js";
+import { retryDeadlocks } from "../src/storage.js";
+import { alice, bob, board, carol, make, op, published, request, sql, S, transaction } from "./helpers.js";
 
 type B = Awaited<ReturnType<typeof board>>;
 
@@ -368,5 +369,166 @@ describe("updates through merges", () => {
       [target.id, "planned", ["bob", "alice", "carol"]],
       [target.id, "done", ["bob"]],
     ]);
+  });
+});
+
+describe("visibility modes (FB-0009, FB-0014)", () => {
+  it("in a private kind a team card is seen and voted on by every user and is the only card that receives merges", async () => {
+    const b = await board({ visibility: { bug: "private" } });
+    const { card: team } = await b.api.create(op, { kind: "bug", title: "Login fails on Safari", asTeam: true });
+    const bobs = await published(b, bob, "Bob secret bug title", "bug");
+    const { card: alices } = await b.api.create(alice, { kind: "bug", title: "Alice bug" });
+
+    expect((await find(b, carol, team.id, "bug"))).toMatchObject({ author: "team" });
+    expect((await b.api.vote(carol, team.id, true)).card.voters).toBe(1);
+    expect((await b.api.similar(carol, { kind: "bug", text: "safari" })).cards.map((c) => c.id)).toEqual([team.id]);
+
+    // alice cannot see bob's card, so it cannot receive her card.
+    expect(await find(b, alice, bobs.id, "bug")).toBeUndefined();
+    await expect(b.api.merge(op, alices.id, bobs.id)).rejects.toMatchObject({
+      code: "conflict",
+      message: "Only a card other users can see can receive merges",
+      detail: { field: "into" },
+    });
+    const { card } = await b.api.merge(op, alices.id, team.id);
+    expect(card.mergedInto).toMatchObject({ id: team.id, title: "Login fails on Safari" });
+    expect((await find(b, alice, alices.id, "bug"))?.mergedInto?.id).toBe(team.id);
+    expect((await b.api.updates(alice)).updates).toMatchObject([{ type: "merged", mergedInto: { id: team.id } }]);
+  });
+
+  it("in a resolved kind only a done card receives merges, and leaving done releases them", async () => {
+    const b = await board({ visibility: { feature: "resolved" } });
+    const target = await published(b, bob, "Target");
+    const { card: a } = await b.api.create(alice, { kind: "feature", title: "Card A" });
+    await expect(b.api.merge(op, a.id, target.id)).rejects.toMatchObject({ code: "conflict", detail: { field: "into" } });
+
+    await b.api.setStage(op, target.id, "done");
+    await b.api.merge(op, a.id, target.id);
+    expect((await find(b, alice, a.id))?.mergedInto?.id).toBe(target.id);
+    await b.api.markSeen(alice);
+
+    await b.api.setStage(op, target.id, "planned");
+    expect((await find(b, alice, a.id))?.mergedInto).toBeNull();
+    expect(await find(b, alice, target.id)).toBeUndefined();
+    expect((await b.api.updates(alice)).updates).toMatchObject([{ type: "unmerged", cardId: a.id }]);
+  });
+});
+
+describe("one lock order (no deadlocks on Postgres)", () => {
+  /** Statements per transaction, to check which card locks come first. */
+  function recorded() {
+    const txs: string[][] = [];
+    const b = make({
+      transaction: (fn) =>
+        transaction((q) => {
+          const log: string[] = [];
+          txs.push(log);
+          return fn((text, params) => {
+            log.push(text);
+            return q(text, params);
+          });
+        }),
+    });
+    return { b, txs };
+  }
+  const isGroupLock = (t: string) => t.includes("OR merged_into = ANY($1::uuid[])");
+  const locksCards = (t: string) =>
+    /FOR UPDATE/.test(t) || /UPDATE \S+\.cards\b/.test(t) || /DELETE FROM \S+\.(cards|votes)\b/.test(t) || /INSERT INTO \S+\.votes\b/.test(t);
+
+  it("every transaction that changes a card or its votes locks the card group first", async () => {
+    const { b, txs } = recorded();
+    await b.api.migrate();
+    const target = await published(b, bob, "Target");
+    const other = await published(b, carol, "Other target");
+    const a = await published(b, alice, "Card A");
+    txs.length = 0;
+
+    await b.api.vote(dave, a.id, true);
+    await b.api.merge(op, a.id, target.id);
+    await b.api.vote(dave, a.id, false);
+    await b.api.vote(dave, target.id, true);
+    await b.api.merge(op, a.id, other.id); // a move
+    await b.api.hide(op, a.id);
+    await b.api.hide(op, a.id, false);
+    await b.api.unmerge(op, a.id);
+    await b.api.merge(op, a.id, target.id);
+    await b.api.setStage(op, target.id, "planned");
+    await b.api.edit(bob, target.id, { shareable: false });
+    await b.api.edit(bob, target.id, { shareable: true });
+    await b.api.merge(op, a.id, target.id);
+    await b.api.publish(op, target.id, { on: false });
+    await b.api.merge(op, a.id, other.id);
+    await b.api.forgetUser("dave");
+    await b.api.remove(op, a.id).catch(() => undefined);
+
+    const changing = txs.filter((log) => log.some(locksCards));
+    expect(changing.length).toBeGreaterThan(15);
+    for (const log of changing) {
+      const first = log.findIndex(locksCards);
+      expect(log.findIndex(isGroupLock), log[first]).toBe(first);
+    }
+  });
+
+  it("runs a deadlock victim again, at most three times, and nothing else", async () => {
+    const deadlock = Object.assign(new Error("deadlock detected"), { code: "40P01" });
+    const prisma = Object.assign(new Error("Raw query failed"), { meta: { code: "40P01" } });
+    let calls = 0;
+    const failing = (errors: unknown[]) => (async (fn) => {
+      calls++;
+      const error = errors.shift();
+      if (error) throw error;
+      return fn(async () => []);
+    }) as Transaction;
+
+    expect(await retryDeadlocks(failing([deadlock, prisma]))(async () => "ok")).toBe("ok");
+    expect(calls).toBe(3);
+    calls = 0;
+    await expect(retryDeadlocks(failing([deadlock, deadlock, deadlock]))(async () => "ok")).rejects.toBe(deadlock);
+    expect(calls).toBe(3);
+    calls = 0;
+    const other = new BoardError("conflict", "No");
+    await expect(retryDeadlocks(failing([other]))(async () => "ok")).rejects.toBe(other);
+    expect(calls).toBe(1);
+  });
+
+  it("concurrent votes, merges, unmerges and hides on a merged pair all succeed", async () => {
+    const b = await board({ limits: { votesPerMinute: 1000 } });
+    const target = await published(b, bob, "Target");
+    const a = await published(b, alice, "Card A");
+    for (const id of ["v1", "v2", "v3"]) await b.api.vote({ id }, a.id, true);
+    await b.api.merge(op, a.id, target.id);
+    for (let round = 0; round < 8; round++) {
+      const results = await Promise.allSettled([
+        b.api.unmerge(op, a.id).then(() => b.api.merge(op, a.id, target.id)),
+        b.api.vote({ id: "v1" }, a.id, round % 2 === 1),
+        b.api.vote({ id: "v2" }, target.id, true),
+        b.api.hide(op, a.id).then(() => b.api.hide(op, a.id, false)),
+        b.api.hide(op, target.id, round % 2 === 0).then(() => b.api.hide(op, target.id, false)),
+        b.api.vote({ id: "v3" }, a.id, false),
+      ]);
+      // A vote on a card that is merged or hidden at that moment is refused by design
+      // (a BoardError); a database error such as a deadlock (40P01) is not.
+      const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected" && !(r.reason instanceof BoardError));
+      expect(failed.map((r) => String(r.reason))).toEqual([]);
+      await b.api.merge(op, a.id, target.id);
+    }
+  });
+});
+
+describe("tracker merges and segments under merges", () => {
+  it("a stage change of the receiving card is one update for someone who follows both cards", async () => {
+    const b = await board();
+    const target = await published(b, bob, "Target");
+    const a = await published(b, alice, "Card A");
+    await b.api.vote(carol, a.id, true);
+    await b.api.vote(carol, target.id, true);
+    await b.api.merge(op, a.id, target.id);
+    await b.api.markSeen(carol);
+    await b.api.setStage(op, target.id, "planned");
+    expect(await b.api.updates(carol)).toEqual({
+      unread: 1,
+      updates: [expect.objectContaining({ type: "stage", cardId: target.id, to: "planned" })],
+    });
+    expect((await b.api.updates(alice)).updates).toMatchObject([{ type: "stage", cardId: a.id, to: "planned" }]);
   });
 });

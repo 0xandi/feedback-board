@@ -120,12 +120,17 @@ export async function followsOf(q: Sql, s: string, userId: string) {
 /**
  * The update condition on event `e` for follow `f` of card `c`: the card's own
  * merge events, and stage events in `stages` of the card it shows the stage
- * of (the receiving card while merged, else itself).
+ * of (the receiving card while merged, else itself). A follower of both a
+ * merged card and the receiving card gets that stage change once, on the
+ * receiving card.
  */
-function unseenSql(p: Params, stages: readonly Stage[]): string {
+function unseenSql(p: Params, s: string, stages: readonly Stage[]): string {
   return `e.at > f.seen_at AND e.at > now() - interval '${RETENTION}'
     AND ((e.card_id = c.id AND e.type <> 'stage')
-      OR (e.type = 'stage' AND e.card_id = coalesce(c.merged_into, c.id) AND e.to_stage = ANY(${p.add(stages)}::text[])))`;
+      OR (e.type = 'stage' AND e.to_stage = ANY(${p.add(stages)}::text[]) AND (
+        (c.merged_into IS NULL AND e.card_id = c.id)
+        OR (e.card_id = c.merged_into
+          AND NOT EXISTS (SELECT 1 FROM ${s}.follows f2 WHERE f2.user_id = f.user_id AND f2.card_id = c.merged_into)))))`;
 }
 
 /**
@@ -142,7 +147,7 @@ export async function readUpdates(q: Sql, s: string, v: Viewer, stages: readonly
       `SELECT count(*)::int AS n FROM ${s}.follows f JOIN ${s}.cards c ON c.id = f.card_id
        WHERE f.user_id = ${user} AND ${visible}
          AND EXISTS (SELECT 1 FROM ${s}.card_events e
-                     WHERE (e.card_id = c.id OR e.card_id = c.merged_into) AND ${unseenSql(p, stages)})`,
+                     WHERE (e.card_id = c.id OR e.card_id = c.merged_into) AND ${unseenSql(p, s, stages)})`,
       p.values,
     );
     return { unread: Number(row?.n ?? 0), updates: [] };
@@ -153,7 +158,7 @@ export async function readUpdates(q: Sql, s: string, v: Viewer, stages: readonly
          e.merged_into, e.at
        FROM ${s}.follows f JOIN ${s}.cards c ON c.id = f.card_id
          JOIN ${s}.card_events e ON e.card_id = c.id OR e.card_id = c.merged_into
-       WHERE f.user_id = ${user} AND ${visible} AND ${unseenSql(p, stages)}
+       WHERE f.user_id = ${user} AND ${visible} AND ${unseenSql(p, s, stages)}
        ORDER BY c.id, e.at DESC, e.id DESC)
      SELECT u.*, m.title AS merged_title, count(*) OVER ()::int AS unread
      FROM u LEFT JOIN ${s}.cards m ON m.id = u.merged_into

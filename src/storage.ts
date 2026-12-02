@@ -67,6 +67,31 @@ const lockedOf = (r: Record<string, unknown>): LockedCard => ({
   hidden: Boolean(r.hidden),
 });
 
+/** A Postgres deadlock (40P01) as node-postgres, postgres.js and PGlite report it, or inside Prisma's raw query error. */
+function isDeadlock(error: unknown): boolean {
+  const e = error as { code?: unknown; meta?: { code?: unknown }; message?: unknown } | null | undefined;
+  return e?.code === "40P01" || e?.meta?.code === "40P01" || (typeof e?.message === "string" && e.message.includes("deadlock detected"));
+}
+
+/**
+ * Runs a transaction again (at most `attempts` times in all) when Postgres
+ * aborted it as a deadlock victim. storage.lockGroup makes deadlocks rare, but
+ * a merge committed between a group's first look and its lock can still order
+ * two transactions against each other. Callers keep side effects (events,
+ * hooks) out of the transaction function, so a second run is safe.
+ */
+export function retryDeadlocks(transaction: Transaction, attempts = 3): Transaction {
+  return async (fn) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await transaction(fn);
+      } catch (error) {
+        if (attempt >= attempts || !isDeadlock(error)) throw error;
+      }
+    }
+  };
+}
+
 export const RECENT_DAYS = 90;
 /** How long a filing marker holds; an older one belongs to a run that died. */
 export const FILING_LEASE = "5 minutes";
@@ -92,16 +117,36 @@ const json = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
  * others never see hidden cards, always see their own, and see other users'
  * cards only when the author shared them, the team published them and the
  * kind's mode allows it (FB-0007, FB-0009). The tracker cannot override sharing.
- * `userSql` replaces the viewer's id with a column (one predicate per follower).
+ * A published team card is seen by every user whatever the mode: everyone may
+ * vote on it (FB-0014). `userSql` replaces the viewer's id with a column (one
+ * predicate per follower).
  */
 export function visibleSql(p: Params, v: Viewer, userSql?: string): string {
-  const kinds = (mode: VisibilityMode) =>
-    (Object.keys(v.visibility) as CardKind[]).filter((k) => v.visibility[k] === mode);
   return `(c.space = ${p.add(v.space)} AND (${p.add(v.operator)}::boolean OR (c.hidden_at IS NULL AND (
-      c.author_id = ${userSql ?? p.add(v.userId)}
-      OR (c.shareable AND c.published_at IS NOT NULL AND (
-            c.kind = ANY(${p.add(kinds("public"))}::text[])
-         OR (c.kind = ANY(${p.add(kinds("resolved"))}::text[]) AND c.stage = 'done')))))))`;
+      c.author_id = ${userSql ?? p.add(v.userId)} OR ${shownToOthersSql(p, v.visibility)}))))`;
+}
+
+const kindsIn = (visibility: Record<CardKind, VisibilityMode>, mode: VisibilityMode) =>
+  (Object.keys(visibility) as CardKind[]).filter((k) => visibility[k] === mode);
+
+/** Whether other users of the space see card `c` (not hidden is checked by the caller). */
+function shownToOthersSql(p: Params, visibility: Record<CardKind, VisibilityMode>): string {
+  return `(c.published_at IS NOT NULL AND (c.by_team OR (c.shareable AND (
+      c.kind = ANY(${p.add(kindsIn(visibility, "public"))}::text[])
+      OR (c.kind = ANY(${p.add(kindsIn(visibility, "resolved"))}::text[]) AND c.stage = 'done')))))`;
+}
+
+/**
+ * Whether other users of the space see a locked card: the same rule as
+ * visibleSql. Only such a card may receive merges, because the authors and
+ * voters of the merged cards see it (FB-0014); one that stops being shown
+ * releases its merged cards.
+ */
+export function shownToOthers(card: LockedCard, visibility: Record<CardKind, VisibilityMode>): boolean {
+  if (card.hidden || !card.published) return false;
+  if (card.byTeam) return true;
+  const mode = visibility[card.kind];
+  return card.shareable && (mode === "public" || (mode === "resolved" && card.stage === "done"));
 }
 
 /** Other users' done or closed cards older than 90 days drop out of lists. */
@@ -269,6 +314,45 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     );
     await recount(q, old, true);
     return recordMergeEvent(q, s, cardId, "unmerged", old, from, (await shownStage(q, cardId))!);
+  }
+
+  /**
+   * The one lock order for cards (no deadlocks, FB-0014): every transaction
+   * that changes a card, its votes or its merges first locks, in id order, the
+   * given cards, the cards they are merged into and the cards merged into
+   * them, because a vote, merge, unmerge, hide or delete recounts or releases
+   * those. Once the given cards are locked their merges cannot change, so a
+   * second look catches what changed before the lock. `space` null: any space.
+   */
+  async function lockGroup(q: Sql, ids: string[], space: string | null): Promise<void> {
+    let held = new Set<string>();
+    for (let round = 0; round < 3; round++) {
+      const rows = await q(
+        `SELECT id FROM ${s}.cards
+         WHERE ($2::text IS NULL OR space = $2)
+           AND (id = ANY($1::uuid[]) OR merged_into = ANY($1::uuid[])
+             OR id IN (SELECT merged_into FROM ${s}.cards WHERE id = ANY($1::uuid[])))
+         ORDER BY id FOR UPDATE`,
+        [ids, space],
+      );
+      const group = new Set(rows.map((r) => String(r.id)));
+      if ([...group].every((id) => held.has(id))) return;
+      held = new Set([...held, ...group]);
+    }
+  }
+
+  /**
+   * FB-0014: every card merged into `targetId` stands on its own again (the
+   * card stopped being visible to other users). One unmerged event each.
+   */
+  async function releaseMerged(q: Sql, targetId: string): Promise<CardEvent[]> {
+    const rows = await q(`SELECT id FROM ${s}.cards WHERE merged_into = $1::uuid ORDER BY id FOR UPDATE`, [targetId]);
+    const events: CardEvent[] = [];
+    for (const r of rows) {
+      const event = await unmerge(q, String(r.id));
+      if (event) events.push(event);
+    }
+    return events;
   }
 
   return {
@@ -521,18 +605,24 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     mergeInto,
     unmerge,
 
+    releaseMerged,
+
+    lockGroup,
+
     /**
-     * FB-0014: every card merged into `targetId` stands on its own again (the
-     * card stopped being visible to other users). One unmerged event each.
+     * Releases the cards merged into `id` when other users no longer see it
+     * (unshared, unpublished, hidden, or moved out of done in a resolved kind).
+     * The caller holds the group lock. One unmerged event each.
      */
-    async releaseMerged(q: Sql, targetId: string): Promise<CardEvent[]> {
-      const rows = await q(`SELECT id FROM ${s}.cards WHERE merged_into = $1::uuid ORDER BY id FOR UPDATE`, [targetId]);
-      const events: CardEvent[] = [];
-      for (const r of rows) {
-        const event = await unmerge(q, String(r.id));
-        if (event) events.push(event);
-      }
-      return events;
+    async releaseIfNotShown(q: Sql, id: string, visibility: Record<CardKind, VisibilityMode>): Promise<CardEvent[]> {
+      const [row] = await q(
+        `SELECT id, kind, stage, merged_into, merged_by, by_team, shareable,
+           published_at IS NOT NULL AS published, hidden_at IS NOT NULL AS hidden
+         FROM ${s}.cards WHERE id = $1::uuid`,
+        [id],
+      );
+      if (!row || shownToOthers(lockedOf(row), visibility)) return [];
+      return releaseMerged(q, id);
     },
 
     /**
@@ -541,6 +631,12 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
      * cards lose their author. Returns the refs of deleted filed cards.
      */
     async forgetUser(q: Sql, userId: string): Promise<ForgetResult & { withdrawRefs: string[] }> {
+      // The cards whose votes, author or count change, locked first like any other change.
+      const touched = await q(
+        `SELECT card_id AS id FROM ${s}.votes WHERE user_id = $1 UNION SELECT id FROM ${s}.cards WHERE author_id = $1`,
+        [userId],
+      );
+      await lockGroup(q, touched.map((r) => String(r.id)), null);
       // Cards with merges whose distinct count includes this user (as a voter or a merged card's author).
       const targets = await q(
         `SELECT DISTINCT x.t FROM (
