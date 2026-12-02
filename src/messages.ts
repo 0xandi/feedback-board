@@ -84,7 +84,8 @@ export interface UiMessages {
     private: Msg;
     unpublished: Msg;
     hidden: Msg;
-    duplicate: Msg<{ title?: string }>;
+    /** On a card written by the team, where authors are shown. */
+    byTeam: Msg;
     updated: Msg<{ stage: string }>;
     by: Msg<{ name: string }>;
     details: Msg;
@@ -93,7 +94,15 @@ export interface UiMessages {
     deleteConfirm: Msg;
     deleteKeep: Msg;
   };
-  updates: { banner: Count; markAll: Msg };
+  updates: {
+    banner: Count;
+    markAll: Msg;
+    /** Update tags: the card was merged into `title`, or no longer is (no title when the viewer cannot see that card). */
+    merged: Msg<{ title?: string }>;
+    unmerged: Msg<{ title?: string }>;
+  };
+  /** A merged card (FB-0014): the card it was merged into and that card's stage name. */
+  merged: { into: Msg<{ title: string; stage: string }> };
   operator: {
     heading: Msg;
     hide: Msg;
@@ -101,9 +110,11 @@ export interface UiMessages {
     publish: Msg;
     unpublish: Msg;
     stage: Msg;
-    duplicate: Msg;
-    duplicateFilter: Msg;
-    duplicateNone: Msg;
+    /** "Merge into": the picker over similar cards. */
+    merge: Msg;
+    mergeFilter: Msg;
+    /** The picker's empty choice; choosing it unmerges a merged card. */
+    mergeNone: Msg;
     context: Msg;
   };
   changelog: { empty: Msg; readMore: Msg; sections: { features: Msg; improvements: Msg; fixes: Msg } };

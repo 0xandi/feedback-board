@@ -49,7 +49,7 @@ const ui: UiMessages = {
     private: "Only you and the team can see this",
     unpublished: "Not published",
     hidden: "Hidden",
-    duplicate: ({ title }) => (title ? `Duplicate of ${title}` : "Duplicate"),
+    byTeam: "by the team",
     updated: ({ stage }) => `Moved to ${stage}`,
     by: ({ name }) => `by ${name}`,
     details: "Details",
@@ -61,7 +61,10 @@ const ui: UiMessages = {
   updates: {
     banner: count("# card you follow has changed", "# cards you follow have changed"),
     markAll: "Mark all as seen",
+    merged: ({ title }) => (title ? `Now merged into ${title}` : "Merged into another card"),
+    unmerged: ({ title }) => (title ? `No longer merged into ${title}` : "No longer merged"),
   },
+  merged: { into: ({ title, stage }) => `Merged into ${title} (${stage})` },
   operator: {
     heading: "Team actions",
     hide: "Hide",
@@ -69,9 +72,9 @@ const ui: UiMessages = {
     publish: "Publish",
     unpublish: "Unpublish",
     stage: "Stage",
-    duplicate: "Duplicate of",
-    duplicateFilter: "Find a card",
-    duplicateNone: "Not a duplicate",
+    merge: "Merge into",
+    mergeFilter: "Find a card",
+    mergeNone: "Not merged",
     context: "Context (team only)",
   },
   changelog: {

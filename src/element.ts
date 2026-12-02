@@ -11,7 +11,7 @@
  * `textContent`; no HTML is parsed anywhere. Safe to import where `HTMLElement`
  * does not exist (Node, server rendering): it registers only in a browser.
  */
-import { createBoardClient, operatorActions, type BoardClient, type BoardSnapshot, type ClientError, type OperatorAction, type Result } from "./client.js";
+import { createBoardClient, operatorActions, voteTarget, type BoardClient, type BoardSnapshot, type ClientError, type OperatorAction, type Result } from "./client.js";
 import type { OperatorView } from "./element-operator.js";
 import enUi from "./locales/en-ui.js";
 import { format, mergeMessages, type DeepPartial, type Messages, type Msg, type UiMessages } from "./messages.js";
@@ -269,7 +269,10 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     while (ul.children.length > cards.length) ul.lastElementChild!.remove();
   }
 
-  /** The vote control: a toggle on others' cards, the count as text on own cards. */
+  /**
+   * The vote control: a toggle on others' cards, the count as text on own cards.
+   * On a merged card it shows and acts on the card it was merged into.
+   */
   function voteControl(card: Card) {
     if (card.mine) {
       const count = h("span", { part: "vote-count" });
@@ -280,7 +283,8 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     const b = btn("", () => vote(card.id), label, " ", count);
     return {
       el: b,
-      update(x: Card) {
+      update(card: Card) {
+        const x = c!.getCard(voteTarget(card)) ?? card;
         set(b, "part", x.votedByMe ? "vote vote-pressed" : "vote");
         set(b, "aria-pressed", String(x.votedByMe));
         text(label, m(u.vote[x.kind]));
@@ -289,11 +293,12 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     };
   }
 
-  function vote(cardId: string) {
-    const card = c!.getCard(cardId);
+  function vote(id: string) {
+    const card = c!.getCard(id);
     if (!card) return;
+    const cardId = voteTarget(card);
     clear();
-    void c!.vote(cardId, !card.votedByMe).then((r) =>
+    void c!.vote(id, !(c!.getCard(cardId) ?? card).votedByMe).then((r) =>
       r.ok ? emit("vote-changed", { cardId, votedByMe: r.value.votedByMe, voters: r.value.voters }) : fail("vote", r.error),
     );
   }
@@ -319,12 +324,19 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
     const title = h("h4", { part: "card-title", id: `${id}c${cid}` });
     const body = h("p", { part: "card-body" });
     const tags = h("div", { class: "tags" });
+    // "Merged into X (stage)": moves focus to X's card.
+    const merged = btn("", () => {
+      const to = card.mergedInto && views.get(card.mergedInto.id)?.art;
+      if (!to) return void c!.reload(kind);
+      to.closest("details")?.setAttribute("open", "");
+      to.focus();
+    });
     const date = h("time");
     const author = h("span");
     const v = voteControl(first);
     const more = h("div", { class: "more", id: `${id}m${cid}`, hidden: true });
     const detailsBtn = h("button", { type: "button", part: "button", click: toggle, "aria-expanded": "false", "aria-controls": more.id });
-    const art = h("article", { tabindex: "-1", "aria-labelledby": title.id }, title, body, tags, h("div", { class: "meta" }, date, author, detailsBtn, v.el), more);
+    const art = h("article", { tabindex: "-1", "aria-labelledby": title.id }, title, body, tags, merged, h("div", { class: "meta" }, date, author, detailsBtn, v.el), more);
     const li = h("li", {}, art);
     let card = first;
     let tagKey = "";
@@ -404,7 +416,7 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
         const upd = updated().get(cid);
         const priv = x.mine && (!x.published || !x.shareable);
         const opAllowed = operatorActions(s.info);
-        set(art, "part", `card${x.mine ? " card-mine" : ""}${upd ? " card-updated" : ""}${priv ? " card-private" : ""}`);
+        set(art, "part", `card${x.mine ? " card-mine" : ""}${upd ? " card-updated" : ""}${priv ? " card-private" : ""}${x.mergedInto ? " card-merged" : ""}`);
         set(art, "aria-busy", s.lists[kind].busy[cid] ? "true" : null);
         text(title, x.title);
         text(body, x.body);
@@ -417,15 +429,19 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
           x.stage === "reviewing" && c!.stageName(kind, "reviewing"),
           s.info?.operator && !x.published && m(u.card.unpublished),
           x.hidden && m(u.card.hidden),
-          x.mergedInto && m(u.card.duplicate, { title: x.mergedInto.title }),
-          upd && m(u.card.updated, { stage: c!.stageName(kind, upd.to) }),
+          upd &&
+            (upd.type === "stage"
+              ? m(u.card.updated, { stage: c!.stageName(kind, upd.to) })
+              : m(u.updates[upd.type], { title: upd.mergedInto?.title })),
         ].filter((t): t is string => !!t);
         if (tagTexts.join("\n") !== tagKey) {
           tagKey = tagTexts.join("\n");
           tags.replaceChildren(...tagTexts.map((t) => h("span", { part: "tag" }, t)));
         }
         text(date, c!.intl.relative(x.createdAt));
-        text(author, x.authorName ? m(u.card.by, { name: x.authorName }) : "");
+        merged.hidden = !x.mergedInto;
+        if (x.mergedInto) text(merged, m(u.merged.into, { title: x.mergedInto.title, stage: c!.stageName(kind, x.mergedInto.stage) }));
+        text(author, x.author === "team" ? m(u.card.byTeam) : x.authorName ? m(u.card.by, { name: x.authorName }) : "");
         v.update(x);
         text(detailsBtn, m(u.card.details));
 

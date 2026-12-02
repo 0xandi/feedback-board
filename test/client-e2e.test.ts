@@ -95,6 +95,35 @@ describe("client store against board.handler", () => {
     expect(await clientFor(b, bob).client.operator.hide(card.id)).toMatchObject({ ok: false, error: { code: "forbidden" } });
   });
 
+  it("writes a team card, merges into it and sends votes on the merged card to it", async () => {
+    const b = await board();
+    const operator = clientFor(b, op).client;
+    await operator.load("feature");
+    const team = await operator.operator.createTeamCard({ kind: "feature", title: "Dark mode" });
+    expect(team).toMatchObject({ ok: true, value: { author: "team", published: true, title: "Dark mode" } });
+    const night = await published(b, alice, "Night theme");
+    await b.api.vote(bob, night.id, true);
+    await operator.reload("feature");
+    const into = team.ok ? team.value.id : "";
+    expect(await operator.operator.mergeTargets(night.id, "dark")).toMatchObject({ ok: true, value: [{ id: into }] });
+    expect(await operator.operator.merge(night.id, into)).toMatchObject({ ok: true, value: { mergedInto: { id: into, title: "Dark mode" } } });
+
+    // bob voted on the merged card, alice wrote it; carol votes through the merged card.
+    const { client, requests } = clientFor(b, carol);
+    await client.load("feature");
+    expect(client.getCard(night.id)).toMatchObject({ mergedInto: { id: into }, stage: "received" });
+    expect(client.getCard(into)).toMatchObject({ voters: 2, author: "team" });
+    expect(await client.vote(night.id, true)).toEqual({ ok: true, value: { voters: 3, weight: 3, votedByMe: true } });
+    expect(requests.at(-1)).toBe(`POST /api/feedback/cards/${into}/vote`);
+    // bob removes his vote on the merged card: the receiving card counts him no more.
+    const bobs = clientFor(b, bob).client;
+    await bobs.load("feature");
+    expect(await bobs.vote(night.id, false)).toMatchObject({ ok: true, value: { votedByMe: false } });
+    await client.reload("feature");
+    expect(client.getCard(into)).toMatchObject({ voters: 2, votedByMe: true });
+    expect(await operator.operator.unmerge(night.id)).toMatchObject({ ok: true, value: { mergedInto: null } });
+  });
+
   it("loads updates and markSeen clears them", async () => {
     const b = await board();
     const card = await published(b, alice, "Follow me");

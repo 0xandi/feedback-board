@@ -17,7 +17,7 @@ import { fromJson, type Tracker } from "../src/index.js";
 import pt from "../src/locales/pt.js";
 import type { Card } from "../src/types.js";
 import { card, deferredFetch, info } from "./client-fakes.js";
-import { alice, bob, board, op, published, type make } from "./helpers.js";
+import { alice, bob, board, carol, op, published, type make } from "./helpers.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -509,9 +509,10 @@ describe("operator mode", () => {
     expect(shown(article(el, "Plain")!)).not.toContain("Team actions");
   });
 
-  it("offers Hide and Publish with a tracker, but no stage or duplicate (FB-0009)", async () => {
+  it("offers Hide, Publish and Merge into with a tracker, but no stage (FB-0009)", async () => {
     const b = await board({ tracker });
     const { card } = await b.api.create(alice, { kind: "feature", title: "Spam", context: { page: "/p" } });
+    const { card: team } = await b.api.create(op, { kind: "feature", title: "Spam filter", asTeam: true });
     const el = mountEl(clientFor(b, op));
     await vi.waitFor(() => expect(article(el, "Spam")).not.toBeNull());
     const log = events(el, "operator-action");
@@ -519,21 +520,25 @@ describe("operator mode", () => {
     button(art(), "Details")!.click();
     // The operator tools load with import() on the first operator snapshot.
     await vi.waitFor(() => expect(button(art(), "Hide")).not.toBeNull());
-    expect(visible(art().querySelector("select"))).toBe(false);
+    // The details were opened before the operator tools loaded: the merge picker still searches.
+    const selects = () => Array.from(art().querySelectorAll("select")).filter(visible);
+    expect(selects()).toHaveLength(1);
+    await vi.waitFor(() => expect(Array.from(selects()[0]!.options).map((o) => o.value)).toEqual(["", team.id]));
+    expect(shown(art())).toContain("Merge into");
 
     button(art(), "Publish")!.click();
     await vi.waitFor(() => expect(log.map((e) => e.detail.action)).toEqual(["publish"]));
     expect(log[0]!.detail).toMatchObject({ cardId: card.id, card: { published: true } });
     await vi.waitFor(() => expect(button(art(), "Unpublish")).not.toBeNull());
-    expect((await b.api.list(bob, { kind: "feature" })).cards.map((c) => c.id)).toEqual([card.id]);
+    expect((await b.api.list(bob, { kind: "feature" })).cards.map((c) => c.id).sort()).toEqual([card.id, team.id].sort());
 
     button(art(), "Unpublish")!.click();
     await vi.waitFor(() => expect(log.length).toBe(2));
     expect(log[1]!.detail).toMatchObject({ action: "publish", card: { published: false } });
-    expect((await b.api.list(bob, { kind: "feature" })).cards).toEqual([]);
+    expect((await b.api.list(bob, { kind: "feature" })).cards.map((c) => c.id)).toEqual([team.id]);
   });
 
-  it("publishes, sets the stage, marks duplicates and hides without a tracker, with context for the team", async () => {
+  it("publishes, sets the stage, merges, unmerges and hides without a tracker, with context for the team", async () => {
     const b = await board();
     const target = await published(b, bob, "Canonical");
     const { card: x } = await b.api.create(alice, { kind: "feature", title: "Copy", context: { page: "/settings" } });
@@ -557,20 +562,83 @@ describe("operator mode", () => {
     await vi.waitFor(() => expect(log.length).toBe(2));
     expect(log[1]!.detail).toMatchObject({ action: "stage", card: { stage: "planned" } });
 
+    // "Merge into" searches similar cards (here for the filter text), not the list.
     const filter = art().querySelector<HTMLInputElement>("input:not([type])")!;
     type(filter, "canon");
-    expect(Array.from(dup!.options).map((o) => o.textContent)).toEqual(["Not a duplicate", "Canonical"]);
+    await vi.waitFor(() => expect(Array.from(dup!.options).map((o) => o.textContent)).toEqual(["Not merged", "Canonical"]));
     dup!.value = target.id;
     dup!.dispatchEvent(new Event("change"));
     await vi.waitFor(() => expect(log.length).toBe(3));
-    expect(log[2]!.detail).toMatchObject({ action: "duplicate", card: { mergedInto: { id: target.id, title: "Canonical" } } });
-    await vi.waitFor(() => expect(art().textContent).toContain("Duplicate of Canonical"));
+    expect(log[2]!.detail).toMatchObject({ action: "merge", card: { mergedInto: { id: target.id, title: "Canonical" } } });
+    await vi.waitFor(() => expect(art().textContent).toContain("Merged into Canonical (Received)"));
+    // A merged card shows the stage of the card it was merged into: no stage select.
+    expect(visible(stage!)).toBe(false);
+    expect(dup!.value).toBe(target.id);
+
+    dup!.value = "";
+    dup!.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(log.length).toBe(4));
+    expect(log[3]!.detail).toMatchObject({ action: "merge", card: { mergedInto: null } });
+    await vi.waitFor(() => expect(shown(art())).not.toContain("Merged into"));
+    expect(visible(stage!)).toBe(true);
 
     button(art(), "Hide")!.click();
-    await vi.waitFor(() => expect(log.length).toBe(4));
-    expect(log[3]!.detail).toMatchObject({ action: "hide", card: { hidden: true } });
+    await vi.waitFor(() => expect(log.length).toBe(5));
+    expect(log[4]!.detail).toMatchObject({ action: "hide", card: { hidden: true } });
     await vi.waitFor(() => expect(button(art(), "Show again")).not.toBeNull());
     expect(art().textContent).toContain("Hidden");
+  });
+});
+
+describe("merged and team cards", () => {
+  it("shows a merged card in its target's column with a link to it, and votes on the target", async () => {
+    const b = await board();
+    const { card: target } = await b.api.create(op, { kind: "feature", title: "Dark mode", asTeam: true });
+    await b.api.setStage(op, target.id, "planned");
+    const night = await published(b, alice, "Night theme");
+    await b.api.vote(bob, target.id, true);
+    await b.api.merge(op, night.id, target.id);
+    const el = mountEl(clientFor(b, carol));
+    await vi.waitFor(() => expect(article(el, "Night theme")).not.toBeNull());
+    const log = events(el, "vote-changed");
+    const art = article(el, "Night theme")!;
+    expect(art.getAttribute("part")).toBe("card card-merged");
+    expect(columns(el).find((c) => c.label === "Planned")!.titles).toEqual(["Dark mode", "Night theme"]);
+    const link = button(art, "Merged into Dark mode (Planned)")!;
+    expect(link).not.toBeNull();
+    // The receiving card counts bob and alice (the merged card's author).
+    const voteOf = (a: HTMLElement) => a.querySelector<HTMLButtonElement>("[part~=vote]")!;
+    expect(voteOf(art).textContent).toContain("2");
+    expect(voteOf(article(el, "Dark mode")!).textContent).toContain("2");
+    expect(article(el, "Dark mode")!.querySelector(".meta")!.textContent).toContain("by the team");
+    expect(shown(art)).not.toContain("by the team");
+
+    voteOf(art).click();
+    // Optimistic on both: the merged card shows the receiving card's vote.
+    await vi.waitFor(() => expect(voteOf(art).getAttribute("aria-pressed")).toBe("true"));
+    expect(voteOf(article(el, "Dark mode")!).getAttribute("aria-pressed")).toBe("true");
+    await vi.waitFor(() => expect(log).toEqual([{ type: "vote-changed", detail: { cardId: target.id, votedByMe: true, voters: 3 } }]));
+    expect((await b.api.list(carol, { kind: "feature" })).cards.find((c) => c.id === target.id)).toMatchObject({ voters: 3, votedByMe: true });
+
+    link.click();
+    expect(el.shadowRoot!.activeElement).toBe(article(el, "Dark mode"));
+  });
+
+  it("tags a merge and an unmerge for the merged card's followers", async () => {
+    const b = await board();
+    const target = await published(b, bob, "Dark mode");
+    const night = await published(b, alice, "Night theme");
+    await b.api.merge(op, night.id, target.id);
+    const el = mountEl(clientFor(b, alice));
+    await vi.waitFor(() => expect(article(el, "Night theme")?.getAttribute("part")).toContain("card-updated"));
+    expect(Array.from(article(el, "Night theme")!.querySelectorAll("[part=tag]")).map((t) => t.textContent)).toContain("Now merged into Dark mode");
+
+    await b.api.unmerge(op, night.id);
+    el.reload();
+    await vi.waitFor(() =>
+      expect(Array.from(article(el, "Night theme")!.querySelectorAll("[part=tag]")).map((t) => t.textContent)).toContain("No longer merged into Dark mode"),
+    );
+    expect(article(el, "Night theme")!.getAttribute("part")).not.toContain("card-merged");
   });
 });
 
@@ -602,6 +670,8 @@ describe("contract", () => {
     const one = await published(b, alice, "Followed");
     await published(b, bob, "Export to CSV");
     await b.api.create(alice, { kind: "feature", title: "Mine and private" });
+    const { card: team } = await b.api.create(op, { kind: "feature", title: "Team card", asTeam: true });
+    await b.api.merge(op, (await published(b, carol, "Merged one")).id, team.id);
     await b.api.setStage(op, one.id, "planned");
     const el = mountEl(clientFor(b, alice));
     await vi.waitFor(() => expect(article(el, "Followed")?.getAttribute("part")).toContain("card-updated"));
@@ -625,7 +695,7 @@ describe("contract", () => {
     expect([...themeTokens].filter((t) => !used.has(t) || !css.includes(t) && !source.includes(`var(${t}`))).toEqual([]);
     expect([...used].filter((t) => !themeTokens.includes(t)).sort()).toEqual([]);
     expect(themeTokens).toHaveLength(15);
-    expect(themeParts).toHaveLength(29);
+    expect(themeParts).toHaveLength(30);
   });
 
   it("picks up properties set before the element is defined and exposes its events on the tag map", () => {

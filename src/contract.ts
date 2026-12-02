@@ -54,6 +54,7 @@ export const themeParts: string[] = [
   "card-mine",
   "card-updated",
   "card-private",
+  "card-merged",
   "card-title",
   "card-body",
   "tag",
