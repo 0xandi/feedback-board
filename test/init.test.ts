@@ -338,3 +338,11 @@ describe("feedback-board migrate", () => {
     expect(err).toContain("ECONNREFUSED");
   });
 });
+
+it("the README quickstart shows the page init prints", () => {
+  const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+  const block = /## Quickstart[\s\S]*?\n( *)```tsx\n([\s\S]*?)\n\1```/.exec(readme);
+  expect(block).not.toBeNull();
+  const indent = new RegExp(`^${block![1]}`, "gm");
+  expect(`${block![2]!.replace(indent, "")}\n`).toBe(pageFile());
+});
