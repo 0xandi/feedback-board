@@ -281,11 +281,14 @@ npx feedback-board top --kind feature  # most wanted
 npx feedback-board show 3f2a1b4c       # full id or a unique prefix of 8+ characters (any card of the space)
 npx feedback-board similar "dark mode"
 npx feedback-board publish 3f2a1b4c --title "Dark mode"   # also unpublish, hide, unhide, stage <id> <stage>
+npx feedback-board card create --kind feature --title "Dark mode" --body "..."   # a team card, published at once
+npx feedback-board card edit 9d8e7f6a --title "Dark theme"                     # a team card's text
+npx feedback-board merge 3f2a1b4c --into 9d8e7f6a   # the card follows 9d8e7f6a; unmerge 3f2a1b4c undoes it
 ```
 
 `GET /cards/:id` takes the same prefixes for operators (404 for none, 409 for several). `--expires 90d` rounds up to the next 00:00 UTC, so a key works at least that many full days. Global options such as `--json` may come before or after the command.
 
-User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key), 3 not found, conflict or not allowed (a valid key that cannot do this, such as a read-only key writing or a stage the tracker decides), 4 rate limited, 5 network or server.
+User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Team cards (`author: "team"`) are the team's own text: printed as is, and with `--json` in `title` and `body` (also in a card's `merged` list). Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key), 3 not found, conflict or not allowed (a valid key that cannot do this, such as a read-only key writing or a stage the tracker decides), 4 rate limited, 5 network or server.
 
 ### Updates
 
