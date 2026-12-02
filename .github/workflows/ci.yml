@@ -153,6 +153,49 @@ jobs:
         env:
           TARBALL: ${{ steps.pack.outputs.tarball }}
 
+  init:
+    name: init in a fresh Next.js app (pg, postgres.js, Prisma 7) on Postgres 17
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            test/init-app/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: pack
+        id: pack
+        run: |
+          mkdir -p pack
+          npm pack --pack-destination pack
+          echo "tarball=$(ls pack/*.tgz)" >> "$GITHUB_OUTPUT"
+      # Per client: init from the tarball, tsc, next build with no database reachable,
+      # then the app served against its own database and used over HTTP.
+      - name: init, typecheck, build without a database, serve
+        run: node scripts/init-apps.mjs "$TARBALL"
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+
   size:
     name: size
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}

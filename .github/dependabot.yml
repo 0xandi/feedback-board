@@ -59,3 +59,20 @@ updates:
     groups:
       prisma6:
         patterns: ["*"]
+
+  # The Next.js app `feedback-board init` is tested in (test/init-app, never
+  # shipped). Majors come as their own PR, Prisma's as one, as above.
+  - package-ecosystem: npm
+    directory: /test/init-app
+    schedule:
+      interval: weekly
+    versioning-strategy: increase
+    cooldown:
+      default-days: 7
+    groups:
+      prisma-major:
+        patterns: ["prisma", "@prisma/*"]
+        update-types: ["major"]
+      init-app:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
