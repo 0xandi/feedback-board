@@ -149,6 +149,36 @@ describe("handler with operator keys", () => {
     expect(triage.cards.map((c: { title: string }) => c.title)).toEqual(["Dark mode"]);
   });
 
+  it("a key writes and edits team cards, merges and unmerges; a read-only key does none of it (FB-0014)", async () => {
+    const { key, entry } = await newKey("agent");
+    const reader = await newKey("reader", { readOnly: true });
+    const b = await board({ operatorKeys: [entry, reader.entry] });
+    const { card: dup } = await b.api.create(alice, { kind: "feature", title: "Night theme" });
+
+    const created = await request(b, "POST", "/cards", { ...bearer(key), body: { kind: "feature", title: "Dark mode", asTeam: true } });
+    expect(created.status).toBe(201);
+    const team = (await created.json()).card;
+    expect(team).toMatchObject({ author: "team", published: true });
+    const edited = await request(b, "PATCH", `/cards/${team.id}`, { ...bearer(key), body: { title: "Dark mode everywhere" } });
+    expect(edited.status).toBe(200);
+
+    const merged = await request(b, "POST", `/cards/${dup.id}/merge`, { ...bearer(key), body: { into: team.id } });
+    expect(merged.status).toBe(200);
+    expect((await merged.json()).card.mergedInto).toMatchObject({ id: team.id, title: "Dark mode everywhere" });
+    for (const [path, body] of [
+      [`/cards/${dup.id}/unmerge`, {}],
+      [`/cards/${dup.id}/merge`, { into: team.id }],
+      ["/cards", { kind: "feature", title: "From a reader", asTeam: true }],
+    ] as const) {
+      const res = await request(b, "POST", path, { ...bearer(reader.key), body });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ error: { code: "forbidden", message: "This operator key is read-only" } });
+    }
+    const unmerged = await request(b, "POST", `/cards/${dup.id}/unmerge`, { ...bearer(key), body: {} });
+    expect(unmerged.status).toBe(200);
+    expect((await unmerged.json()).card.mergedInto).toBeNull();
+  });
+
   it("logs the card an id prefix named", async () => {
     const { key, entry } = await newKey("agent");
     const seen: OperatorRequest[] = [];

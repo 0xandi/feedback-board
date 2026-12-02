@@ -322,8 +322,8 @@ export function createBoard(input: BoardConfig): Board {
   }
 
   /** Team cards are changed by operators only: invisible is not_found, visible is forbidden. */
-  async function assertTeamCard(row: CardRow & { visible: boolean }, user: BoardUser): Promise<CardRow> {
-    if (!(await isOperator(user))) {
+  async function assertTeamCard(row: CardRow & { visible: boolean }, u: BoardUser, original: BoardUser): Promise<CardRow> {
+    if (!(await isOperator(u, original))) {
       if (row.visible) throw new BoardError("forbidden", "Only operators can change a team card");
       throw notFound();
     }
@@ -418,7 +418,7 @@ export function createBoard(input: BoardConfig): Board {
       const shareable = booleanOf(input.shareable, config.shareDefault[kind], "shareable");
       if (input.asTeam !== undefined && typeof input.asTeam !== "boolean") invalid("`asTeam` must be true or false");
       const asTeam = input.asTeam === true;
-      if (asTeam && !(await isOperator(u))) throw new BoardError("forbidden", "Only operators can write team cards");
+      if (asTeam && !(await isOperator(u, user))) throw new BoardError("forbidden", "Only operators can write team cards");
 
       const id = await transaction(async (q) => {
         await storage.lockCreates(q);
@@ -478,7 +478,7 @@ export function createBoard(input: BoardConfig): Board {
         let row: CardRow;
         if (found?.byTeam) {
           // FB-0014: operators edit a team card's text at any time; it is always shared.
-          row = await assertTeamCard(found, u);
+          row = await assertTeamCard(found, u, user);
           if (shareable !== undefined) throw conflict("A team card is always shared");
           team = true;
         } else {
@@ -512,7 +512,7 @@ export function createBoard(input: BoardConfig): Board {
         const found = await storage.getInSpace(q, viewer, id, true);
         let row: CardRow;
         if (found?.byTeam) {
-          row = await assertTeamCard(found, u);
+          row = await assertTeamCard(found, u, user);
           // FB-0014: no request is lost silently.
           if (await storage.hasMerges(q, id)) throw conflict("Unmerge or move its cards first");
         } else {
