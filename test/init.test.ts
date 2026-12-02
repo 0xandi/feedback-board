@@ -1,0 +1,416 @@
+/**
+ * `feedback-board init` and `migrate` on fixture project trees (test/fixtures/init),
+ * copied to a temporary folder per test. The generated Next.js projects are
+ * built and served against Postgres in CI (scripts/init-apps.mjs).
+ */
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { GET_USER_STUB, migratesBoard, pageFile } from "../src/cli/init.js";
+import { main } from "../src/cli/main.js";
+import { schemaSql, SCHEMA_VERSION } from "../src/index.js";
+import { make, S, sql } from "./helpers.js";
+
+const NOW = new Date("2026-12-02T10:11:12Z");
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function project(fixture: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "fb-init-"));
+  dirs.push(dir);
+  cpSync(join(import.meta.dirname, "fixtures", "init", fixture), dir, { recursive: true });
+  return dir;
+}
+
+async function run(cwd: string, argv: string[], env: Record<string, string | undefined> = {}) {
+  let out = "";
+  let err = "";
+  const code = await main(argv, {
+    env,
+    cwd,
+    now: () => NOW,
+    fetch: (() => Promise.reject(new Error("no network"))) as never,
+    stdout: { write: (t: string) => (out += t) },
+    stderr: { write: (t: string) => (err += t) },
+  });
+  return { code, out, err, json: () => JSON.parse(out) };
+}
+
+const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");
+const ROUTE = "app/api/feedback/[...path]/route.ts";
+
+describe("init for Next.js + Prisma", () => {
+  it("Prisma 7: config with the adapter and the generated client, route, migration from schemaSql(), env placeholders", async () => {
+    const dir = project("next-prisma7");
+    const { code, out } = await run(dir, ["init"]);
+    expect(code).toBe(0);
+
+    const config = read(dir, "lib/feedback-board.ts");
+    expect(config).toContain('import { PrismaPg } from "@prisma/adapter-pg";');
+    expect(config).toContain('import { PrismaClient } from "../generated/prisma/client";');
+    expect(config).toContain("new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) })");
+    expect(config).toContain("operatorKeys: parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS)");
+    expect(config).toContain("syncSecret: process.env.FEEDBACK_BOARD_SYNC_SECRET || undefined");
+    expect(config).toContain(GET_USER_STUB);
+    // Recipes for the common auth libraries, as comments.
+    for (const name of ["Auth.js", "Clerk", "Better Auth"]) expect(config).toContain(name);
+    expect(config).not.toMatch(/migrate\(/);
+
+    const route = read(dir, ROUTE);
+    expect(route).toContain('import { board } from "../../../../lib/feedback-board";');
+    for (const method of ["GET", "POST", "PATCH", "DELETE"]) expect(route).toContain(`export const ${method} = board.handler;`);
+
+    const migration = read(dir, "prisma/migrations/20261202101112_feedback_board/migration.sql");
+    for (const statement of schemaSql()) expect(migration).toContain(statement);
+    expect(migration).toContain(`schemaSql("feedback_board", ${SCHEMA_VERSION})`);
+    expect(existsSync(join(dir, "instrumentation.ts"))).toBe(false);
+
+    expect(read(dir, ".env.example")).toMatch(/^FEEDBACK_BOARD_KEYS=$/m);
+    expect(read(dir, ".env.example")).toMatch(/^FEEDBACK_BOARD_SYNC_SECRET=$/m);
+
+    expect(out).toContain("wrote     lib/feedback-board.ts");
+    expect(out).toContain("npx prisma migrate dev");
+    expect(out).toContain("you use Auth.js / NextAuth");
+    expect(out).toContain('<feedback-board base-url="/api/feedback">');
+    expect(out).not.toContain("npm install @prisma/adapter-pg");
+  });
+
+  it("the migration applied as plain SQL gives the schema migrate() expects", async () => {
+    const dir = project("next-prisma7");
+    await run(dir, ["init"]);
+    const migration = read(dir, "prisma/migrations/20261202101112_feedback_board/migration.sql");
+    // The file without its comment header, run statement by statement in this test's schema.
+    const body = migration.replace(/^--.*\n/gm, "").replaceAll("feedback_board", S).replace(/;\n$/, "");
+    for (const statement of body.split(";\n\n")) await sql(statement, []);
+    expect(await make().api.migrate()).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
+  });
+
+  it("Prisma 6 in src/: client from @prisma/client, the datasource's env variable, src/ paths", async () => {
+    const dir = project("next-prisma6");
+    const { code, out } = await run(dir, ["init"]);
+    expect(code).toBe(0);
+    const config = read(dir, "src/lib/feedback-board.ts");
+    expect(config).toContain('import { PrismaClient } from "@prisma/client";');
+    expect(config).toContain("new PrismaClient()");
+    expect(config).not.toContain("adapter");
+    expect(existsSync(join(dir, `src/${ROUTE}`))).toBe(true);
+    expect(existsSync(join(dir, "prisma/migrations/20261202101112_feedback_board/migration.sql"))).toBe(true);
+    expect(out).toContain("Set POSTGRES_PRISMA_URL");
+  });
+
+  it("Prisma 7 without @prisma/adapter-pg says to install it", async () => {
+    const dir = project("next-prisma7");
+    const pkg = JSON.parse(read(dir, "package.json"));
+    delete pkg.dependencies["@prisma/adapter-pg"];
+    writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
+    expect((await run(dir, ["init"])).out).toContain("npm install @prisma/adapter-pg");
+  });
+
+  it("a Prisma 7 client generated elsewhere is imported by its relative path", async () => {
+    const dir = project("next-prisma7");
+    writeFileSync(join(dir, "prisma/schema.prisma"), 'generator client {\n  provider = "prisma-client"\n  output = "../src/db/generated"\n}\n');
+    mkdirSync(join(dir, "src"));
+    // src/ without src/app: the app stays at the root, so the config is lib/.
+    await run(dir, ["init"]);
+    expect(read(dir, "lib/feedback-board.ts")).toContain('from "../src/db/generated/client"');
+  });
+});
+
+describe("init for Next.js + pg and postgres.js", () => {
+  it("pg: config, route, instrumentation.ts that migrates on server start only; .env.example appended", async () => {
+    const dir = project("next-pg");
+    const { code, out } = await run(dir, ["init"]);
+    expect(code).toBe(0);
+
+    const config = read(dir, "lib/feedback-board.ts");
+    expect(config).toContain('import pg from "pg";');
+    expect(config).toContain("new pg.Pool({ connectionString: process.env.DATABASE_URL })");
+    // The config never migrates at module level: next build must not need a database.
+    expect(config).not.toMatch(/migrate\(/);
+
+    const instrumentation = read(dir, "instrumentation.ts");
+    expect(instrumentation).toContain("export async function register()");
+    expect(instrumentation).toContain('process.env.NEXT_RUNTIME === "nodejs"');
+    expect(instrumentation).toContain('process.env.NEXT_PHASE !== "phase-production-build"');
+    expect(instrumentation).toContain('await import("./lib/feedback-board")');
+    expect(instrumentation).toContain("board.api.migrate()");
+
+    // Appended, the host's lines kept.
+    expect(read(dir, ".env.example")).toMatch(/^DATABASE_URL=\nOTHER=1\n\n# feedback-board/);
+    expect(out).toContain("appended  .env.example");
+    expect(out).toContain("npx feedback-board migrate");
+    expect(out).toContain("you use Clerk");
+    expect(out).not.toContain("instrumentationHook");
+    expect(existsSync(join(dir, "prisma"))).toBe(false);
+  });
+
+  it("postgres.js in src/: postgres() with onnotice, src/instrumentation.ts", async () => {
+    const dir = project("next-postgres");
+    expect((await run(dir, ["init"])).code).toBe(0);
+    const config = read(dir, "src/lib/feedback-board.ts");
+    expect(config).toContain('import postgres from "postgres";');
+    expect(config).toContain("onnotice: () => {}");
+    expect(config).toContain("db.begin(");
+    expect(read(dir, "src/instrumentation.ts")).toContain('await import("./lib/feedback-board")');
+    expect(existsSync(join(dir, "instrumentation.ts"))).toBe(false);
+    expect(read(dir, ".env.example").startsWith("# feedback-board")).toBe(true);
+  });
+
+  it("Next.js 14 is told to enable the instrumentation hook", async () => {
+    const dir = project("next-pg");
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { next: "14.2.3", pg: "8.0.0" } }));
+    expect((await run(dir, ["init"])).out).toContain("experimental: { instrumentationHook: true }");
+  });
+});
+
+describe("init never overwrites", () => {
+  it("any existing target stops it before it writes anything, listing the files", async () => {
+    const dir = project("next-pg");
+    mkdirSync(join(dir, "lib"));
+    writeFileSync(join(dir, "lib/feedback-board.ts"), "// mine\n");
+    const before = read(dir, ".env.example");
+    const { code, err } = await run(dir, ["init"]);
+    expect(code).toBe(3);
+    expect(err).toContain("init wrote nothing");
+    expect(err).toContain("lib/feedback-board.ts");
+    expect(read(dir, "lib/feedback-board.ts")).toBe("// mine\n");
+    expect(existsSync(join(dir, ROUTE))).toBe(false);
+    expect(existsSync(join(dir, "instrumentation.ts"))).toBe(false);
+    expect(read(dir, ".env.example")).toBe(before);
+  });
+
+  it("a second run finds its own files and stops; --json names the conflicts", async () => {
+    const dir = project("next-prisma7");
+    expect((await run(dir, ["init"])).code).toBe(0);
+    const again = await run(dir, ["init", "--json"], {});
+    expect(again.code).toBe(3);
+    expect(again.json()).toMatchObject({
+      error: { code: "conflict" },
+      conflicts: expect.arrayContaining(["lib/feedback-board.ts", ROUTE, "prisma/migrations/20261202101112_feedback_board"]),
+    });
+  });
+
+  it("an existing instrumentation.ts stops init with the lines to add; once they are in, init goes on", async () => {
+    const dir = project("next-pg");
+    const own = "export async function register() {\n  await startTracing();\n}\n";
+    writeFileSync(join(dir, "instrumentation.ts"), own);
+    const first = await run(dir, ["init"]);
+    expect(first.code).toBe(3);
+    expect(first.err).toContain("Add to register() in instrumentation.ts");
+    expect(first.err).toContain("board.api.migrate()");
+    expect(read(dir, "instrumentation.ts")).toBe(own);
+
+    writeFileSync(join(dir, "instrumentation.ts"), own.replace("startTracing();", 'startTracing();\n  const { board } = await import("./lib/feedback-board");\n  await board.api.migrate();'));
+    const second = await run(dir, ["init"]);
+    expect(second.code).toBe(0);
+    expect(second.out).toContain("kept      instrumentation.ts");
+    expect(existsSync(join(dir, "lib/feedback-board.ts"))).toBe(true);
+  });
+
+  it("an instrumentation.ts that only mentions feedback-board, in a comment, is not taken as migrating it", async () => {
+    const dir = project("next-pg");
+    writeFileSync(join(dir, "instrumentation.ts"), "// TODO: wire feedback-board later\nexport async function register() {}\n");
+    const { code, err } = await run(dir, ["init"]);
+    expect(code).toBe(3);
+    expect(err).toContain("Add to register() in instrumentation.ts");
+    expect(migratesBoard('// const { board } = await import("./lib/feedback-board");\n// await board.api.migrate();\n')).toBe(false);
+    expect(migratesBoard('const { board } = await import("@/lib/feedback-board");\nawait board.api.migrate();\n')).toBe(true);
+  });
+
+  it("appends only the key .env.example lacks", async () => {
+    const dir = project("next-pg");
+    writeFileSync(join(dir, ".env.example"), "DATABASE_URL=\nFEEDBACK_BOARD_KEYS=\n");
+    expect((await run(dir, ["init"])).code).toBe(0);
+    const env = read(dir, ".env.example");
+    expect(env.match(/^FEEDBACK_BOARD_KEYS=/gm)).toHaveLength(1);
+    expect(env.match(/^FEEDBACK_BOARD_SYNC_SECRET=/gm)).toHaveLength(1);
+    expect(env.startsWith("DATABASE_URL=\nFEEDBACK_BOARD_KEYS=\n\n# feedback-board: optional")).toBe(true);
+  });
+
+  it("leaves .env.example alone when it has both keys", async () => {
+    const dir = project("next-postgres");
+    writeFileSync(join(dir, ".env.example"), "FEEDBACK_BOARD_KEYS=\nFEEDBACK_BOARD_SYNC_SECRET=\n");
+    const { json } = await run(dir, ["init", "--json"]);
+    expect(json().files.map((f: { path: string }) => f.path)).not.toContain(".env.example");
+    expect(read(dir, ".env.example")).toBe("FEEDBACK_BOARD_KEYS=\nFEEDBACK_BOARD_SYNC_SECRET=\n");
+  });
+});
+
+describe("init --dry-run, --json and other stacks", () => {
+  it("--dry-run prints the plan and writes nothing", async () => {
+    const dir = project("next-pg");
+    const before = read(dir, ".env.example");
+    const { code, out } = await run(dir, ["init", "--dry-run"]);
+    expect(code).toBe(0);
+    expect(out).toContain("Dry run: nothing written");
+    expect(out).toContain("would write   lib/feedback-board.ts");
+    expect(out).toContain("would append  .env.example");
+    expect(existsSync(join(dir, "lib"))).toBe(false);
+    expect(existsSync(join(dir, "instrumentation.ts"))).toBe(false);
+    expect(read(dir, ".env.example")).toBe(before);
+  });
+
+  it("--json lists files, steps and the page to add", async () => {
+    const dir = project("next-postgres");
+    const { code, json } = await run(dir, ["--json", "init"]);
+    expect(code).toBe(0);
+    expect(json()).toMatchObject({
+      written: true,
+      db: "postgres",
+      files: [
+        { path: "src/lib/feedback-board.ts", action: "create" },
+        { path: `src/${ROUTE}`, action: "create" },
+        { path: "src/instrumentation.ts", action: "create" },
+        { path: ".env.example", action: "create" },
+      ],
+      page: { path: "src/app/feedback/page.tsx", content: expect.stringContaining('import "feedback-board/element";') },
+    });
+    expect(json().steps.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("a project without Next.js gets manual steps and no files", async () => {
+    const dir = project("no-next");
+    const { code, out } = await run(dir, ["init"]);
+    expect(code).toBe(0);
+    expect(out).toContain("init sets up Next.js App Router apps");
+    expect(out).toContain("board.handler");
+    expect(out).toContain("No files written.");
+    expect(existsSync(join(dir, "lib"))).toBe(false);
+    expect(existsSync(join(dir, ".env.example"))).toBe(false);
+  });
+
+  it("Next.js without a Postgres client is told what to install", async () => {
+    const dir = project("next-no-db");
+    const { code, json } = await run(dir, ["init", "--json"]);
+    expect(code).toBe(0);
+    expect(json()).toMatchObject({ written: false, manual: expect.arrayContaining([expect.stringContaining("npm install pg")]) });
+  });
+
+  it("outside a project it is a usage error", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fb-init-"));
+    dirs.push(dir);
+    const { code, err } = await run(dir, ["init"]);
+    expect(code).toBe(1);
+    expect(err).toContain("no package.json");
+  });
+
+  it("refuses positional arguments", async () => {
+    const dir = project("next-pg");
+    expect((await run(dir, ["init", "app"])).code).toBe(1);
+  });
+});
+
+describe("feedback-board migrate", () => {
+  const configFor = (dir: string, file: string, text: string) => {
+    mkdirSync(join(dir, file, ".."), { recursive: true });
+    writeFileSync(join(dir, file), text);
+  };
+
+  it("runs migrate() through the host's board config, then has nothing to do", async () => {
+    const dir = project("next-pg");
+    (globalThis as Record<string, unknown>).__feedbackBoardMigrateTest = make();
+    configFor(dir, "lib/feedback-board.ts", "export const board = (globalThis as any).__feedbackBoardMigrateTest;\n");
+    const first = await run(dir, ["migrate"]);
+    expect(first).toMatchObject({ code: 0, out: `Migrated the board's schema from version 0 to ${SCHEMA_VERSION}.\n` });
+    const rows = await sql(`SELECT max(version)::int AS v FROM ${S}.migrations`, []);
+    expect(rows[0]!.v).toBe(SCHEMA_VERSION);
+    const second = await run(dir, ["migrate", "--json"]);
+    expect(second.json()).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
+  });
+
+  it("finds src/lib, takes --config, and reads .env.local and .env without overriding set variables", async () => {
+    const dir = project("next-postgres");
+    (globalThis as Record<string, unknown>).__feedbackBoardMigrateTest = make();
+    configFor(dir, "src/lib/feedback-board.ts", "export const board = (globalThis as any).__feedbackBoardMigrateTest;\n");
+    writeFileSync(join(dir, ".env.local"), "FB_A=local\n");
+    writeFileSync(join(dir, ".env"), "FB_A=env\nFB_B=env\nFB_C=env\n");
+    const env: Record<string, string | undefined> = { FB_C: "set" };
+    expect((await run(dir, ["migrate"], env)).code).toBe(0);
+    expect(env).toMatchObject({ FB_A: "local", FB_B: "env", FB_C: "set" });
+
+    configFor(dir, "config/board.mjs", "export default globalThis.__feedbackBoardMigrateTest;\n");
+    expect((await run(dir, ["migrate", "--config", "config/board.mjs"])).out).toContain("nothing to do");
+  });
+
+  it("explains a missing config or a file without a board", async () => {
+    const dir = project("next-pg");
+    const none = await run(dir, ["migrate"]);
+    expect(none.code).toBe(1);
+    expect(none.err).toContain("No board config found");
+    expect((await run(dir, ["migrate", "--config", "nope.ts"])).err).toContain("No such config file: nope.ts");
+    configFor(dir, "lib/feedback-board.ts", "export const other = 1;\n");
+    const wrong = await run(dir, ["migrate"]);
+    expect(wrong.code).toBe(1);
+    expect(wrong.err).toContain("must export the board");
+  });
+
+  it("loads a generated config whose getUser follows a recipe with a path alias", async () => {
+    const dir = project("next-pg");
+    await run(dir, ["init"]);
+    const generated = read(dir, "lib/feedback-board.ts");
+    // The Auth.js recipe from the comment, filled in as its lines say.
+    const recipe = /\/\/ +Auth\.js \/ NextAuth v5: +(.*)\n\s*\/\/ +(.*)\n\s*\/\/ +(.*)\n/.exec(generated)!.slice(1).join("\n    ");
+    expect(recipe).toContain('await import("@/auth")');
+    expect(generated).not.toMatch(/^import .*@\//m);
+    // The board from the test database stands in for createBoard; the recipe stays as written.
+    (globalThis as Record<string, unknown>).__feedbackBoardMigrateTest = make();
+    configFor(dir, "lib/feedback-board.ts", `export const board = { ...(globalThis as any).__feedbackBoardMigrateTest, getUser: async () => {\n    ${recipe}\n  } };\n`);
+    const { code, out } = await run(dir, ["migrate"]);
+    expect(code).toBe(0);
+    expect(out).toContain("version");
+  });
+
+  it("a config with a top-level path alias import gets the fix in its error", async () => {
+    const dir = project("next-pg");
+    configFor(dir, "lib/feedback-board.ts", 'import { auth } from "@/auth";\nexport const board = { auth };\n');
+    const { code, err } = await run(dir, ["migrate"]);
+    expect(code).toBe(1);
+    expect(err).toContain('imports "@/auth", a path alias');
+    expect(err).toContain('await import("@/auth")');
+  });
+
+  it("drops Node's MODULE_TYPELESS_PACKAGE_JSON warning while loading the config, and only that", async () => {
+    const dir = project("next-pg");
+    (globalThis as Record<string, unknown>).__feedbackBoardMigrateTest = make();
+    configFor(dir, "lib/feedback-board.ts", [
+      'process.emitWarning("typeless", { code: "MODULE_TYPELESS_PACKAGE_JSON" });',
+      'process.emitWarning("typeless", "Warning", "MODULE_TYPELESS_PACKAGE_JSON");',
+      'process.emitWarning("other", { code: "FB_OTHER" });',
+      "export const board = (globalThis as any).__feedbackBoardMigrateTest;",
+    ].join("\n"));
+    const original = process.emitWarning;
+    const seen: unknown[] = [];
+    const spy = ((warning: unknown) => void seen.push(warning)) as typeof process.emitWarning;
+    process.emitWarning = spy;
+    try {
+      expect((await run(dir, ["migrate"])).code).toBe(0);
+      expect(seen).toEqual(["other"]);
+      // Restored after the config is loaded.
+      expect(process.emitWarning).toBe(spy);
+    } finally {
+      process.emitWarning = original;
+    }
+  });
+
+  it("a database error exits 5", async () => {
+    const dir = project("next-pg");
+    (globalThis as Record<string, unknown>).__feedbackBoardMigrateTest = { api: { migrate: () => Promise.reject(new Error("connect ECONNREFUSED")) } };
+    configFor(dir, "lib/feedback-board.ts", "export const board = (globalThis as any).__feedbackBoardMigrateTest;\n");
+    const { code, err } = await run(dir, ["migrate"]);
+    expect(code).toBe(5);
+    expect(err).toContain("ECONNREFUSED");
+  });
+});
+
+it("the README quickstart shows the page init prints", () => {
+  const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+  const block = /## Quickstart[\s\S]*?\n( *)```tsx\n([\s\S]*?)\n\1```/.exec(readme);
+  expect(block).not.toBeNull();
+  const indent = new RegExp(`^${block![1]}`, "gm");
+  expect(`${block![2]!.replace(indent, "")}\n`).toBe(pageFile());
+});

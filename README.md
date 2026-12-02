@@ -33,6 +33,59 @@ npm install feedback-board
 
 Node 22 or later, Postgres 14 or later.
 
+## Quickstart (Next.js)
+
+In a Next.js App Router app that uses Prisma, `pg` or postgres.js:
+
+```sh
+npm install feedback-board
+npx feedback-board init --dry-run   # shows what it would write
+npx feedback-board init
+```
+
+init detects your Postgres client and writes:
+
+| File | What |
+|---|---|
+| `lib/feedback-board.ts` | `createBoard` with the tested `sql`/`transaction` recipe for your client, a `getUser` stub, `operatorKeys` and `syncSecret` from env |
+| `app/api/feedback/[...path]/route.ts` | the routes, exporting `GET`, `POST`, `PATCH`, `DELETE` |
+| Prisma: `prisma/migrations/<timestamp>_feedback_board/migration.sql` | the board's tables (`schemaSql()`), in their own schema |
+| pg, postgres.js: `instrumentation.ts` | `register()` runs `board.api.migrate()` once per server start, never during `next build` |
+| `.env.example` | `FEEDBACK_BOARD_KEYS=` and `FEEDBACK_BOARD_SYNC_SECRET=` placeholders (appended if the file exists) |
+
+With an `src/` folder the files go under `src/`. init never overwrites a file: if any of them exists, it writes nothing and lists them. An existing `instrumentation.ts` stops it too; it prints the lines to add, and once they are in, init goes on. Other frameworks get the manual steps printed (the rest of this README).
+
+Then follow the steps it prints:
+
+1. Set `DATABASE_URL` (Prisma: the variable your datasource reads). Prisma: `npx prisma migrate dev` (production: `npx prisma migrate deploy`); Prisma 7 also needs `npm install @prisma/adapter-pg`. pg and postgres.js: nothing to run, the tables are created on the next server start. Next.js 14: set `experimental: { instrumentationHook: true }` in `next.config`.
+2. Fill in `getUser` in `lib/feedback-board.ts`: return `{ id, space? }` of the signed-in user or `null`. The file has the lines for Auth.js / NextAuth, Clerk and Better Auth in a comment; they import the auth module inside `getUser`, which keeps `npx feedback-board migrate` working. Set `isOperator` for the people who triage in the board UI.
+3. Add the board to a page, e.g. `app/feedback/page.tsx`:
+
+   ```tsx
+   "use client";
+   // The board's UI. Any page works; the element calls the routes under /api/feedback.
+   import "feedback-board/element";
+   import type { FeedbackBoardProps } from "feedback-board/element";
+
+   declare module "react" {
+     namespace JSX {
+       interface IntrinsicElements {
+         "feedback-board": FeedbackBoardProps & React.HTMLAttributes<HTMLElement>;
+       }
+     }
+   }
+
+   export default function FeedbackPage() {
+     return <feedback-board base-url="/api/feedback"></feedback-board>;
+   }
+   ```
+
+4. `npm run dev` and open `/feedback`.
+
+CI runs exactly this for pg, postgres.js and Prisma 7 in a fresh Next.js app on every change: init, `tsc`, `next build` with no database reachable, then the app served against Postgres (`scripts/init-apps.mjs`).
+
+**Migrating as a deploy step** instead of on server start: `npx feedback-board migrate` imports your board config (`lib/feedback-board.ts` or `src/lib/feedback-board.ts`, or `--config <file>`), reads `.env.local` and `.env` (variables already set win), and runs `board.api.migrate()`. It takes the same advisory lock as `instrumentation.ts`, so both may run at once. A `.ts` config needs Node 22.18 or later, which loads TypeScript. Its top-level imports must be packages or plain relative files, since Node resolves no path aliases such as `@/`: import your auth module inside `getUser` with `await import("@/auth")`, as the recipes in the generated file do. Prisma hosts migrate with Prisma: after updating feedback-board, add a migration with the output of `schemaSql("feedback_board", <version in your last board migration>)`.
+
 ## Server
 
 ```ts
@@ -202,7 +255,7 @@ Other errors are not caught: your framework logs them and answers 500.
 
 ### Operator keys and the CLI
 
-The `feedback-board` command lets a person or their coding agent triage over the routes above with an operator key, never the database (FB-0013).
+The `feedback-board` command sets the board up (`init`, `migrate`: see the Quickstart) and lets a person or their coding agent triage over the routes above with an operator key, never the database (FB-0013).
 
 ```sh
 npx feedback-board key create --name agent [--read-only] [--expires 90d]
@@ -481,6 +534,8 @@ npm run check:all  # plus build, zero-deps check and publint
 npm run contract   # regenerate contract/ after changing a public contract
 npm run test:browser  # <feedback-board> in Chromium with axe (once: npx playwright install chromium)
 npx changeset      # describe a change that ships (see .changeset/README.md)
+npm pack --pack-destination pack && TEST_DATABASE_URL=... node scripts/init-apps.mjs pack/feedback-board-*.tgz
+                   # init in a fresh Next.js app per client (without TEST_DATABASE_URL: up to next build)
 ```
 
 Tests run on PGlite by default. To run the same tests on a real Postgres, set one variable (each test gets its own schema, dropped afterwards):

@@ -1,0 +1,5 @@
+{
+  "name": "fixture-next-postgres",
+  "private": true,
+  "dependencies": { "next": "^16.0.0", "react": "^19.0.0", "postgres": "^3.4.0" }
+}

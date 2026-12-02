@@ -47,6 +47,16 @@ describe("check-deps built files", () => {
     expect(specifiers(code).sort()).toEqual(["../b.js", "./a.js", "./side.js", "left-pad", "node:fs"]);
   });
 
+  it("ignores import-like text in strings and comments (the files init writes)", () => {
+    const code = [
+      `import { x } from "./x.js";`,
+      "const file = `import pg from \"pg\";\nconst { board } = await import(\"./lib/feedback-board\");`;",
+      `// import { auth } from "@/auth"`,
+      `const mod = await import(url);`,
+    ].join("\n");
+    expect(specifiers(code)).toEqual(["./x.js"]);
+  });
+
   it("allows relative imports and react in the React entry only", () => {
     const pkg = { exports: { "./react": { types: "./dist/react.d.ts", import: "./dist/react.js" } } };
     const react = reactEntryFiles(pkg);

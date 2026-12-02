@@ -1,0 +1,6 @@
+{
+  "name": "fixture-next-prisma7",
+  "private": true,
+  "dependencies": { "next": "^16.0.0", "react": "^19.0.0", "@prisma/client": "^7.0.0", "@prisma/adapter-pg": "^7.0.0", "next-auth": "^5.0.0" },
+  "devDependencies": { "prisma": "^7.0.0" }
+}
