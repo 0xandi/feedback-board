@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createBoardClient, operatorActions, voteTarget, type BoardClientOptions } from "../src/client.js";
+import type { ListInfo } from "../src/types.js";
 import pt from "../src/locales/pt.js";
 import { card, deferredFetch, flush, info } from "./client-fakes.js";
 
@@ -11,10 +12,10 @@ function setup(extra: Partial<BoardClientOptions> = {}) {
 }
 
 /** A client whose feature list holds `cards`, loaded through the fake server. */
-async function loaded(cards: ReturnType<typeof card>[], extra: Partial<BoardClientOptions> = {}) {
+async function loaded(cards: ReturnType<typeof card>[], extra: Partial<BoardClientOptions> = {}, listInfo: ListInfo = info) {
   const s = setup(extra);
   const done = s.client.load("feature");
-  s.next().reply(200, { cards, info });
+  s.next().reply(200, { cards, info: listInfo });
   await done;
   return s;
 }
@@ -202,6 +203,54 @@ describe("client store: votes", () => {
     expect(await p).toEqual({ ok: true, value: { voters: 3, weight: 3, votedByMe: true } });
   });
 
+  it("offers only done shared cards as merge targets in a resolved kind", async () => {
+    const a = card({ title: "Crash on save", kind: "bug" });
+    const open = card({ title: "Crash on load", kind: "bug", shareable: true, mine: true });
+    const done = card({ title: "Crash on exit", kind: "bug", shareable: true, mine: true, stage: "done" });
+    const team = card({ title: "Crash reports", kind: "bug", author: "team" });
+    const s = setup();
+    const loading = s.client.load("bug");
+    s.next().reply(200, { cards: [a], info: { ...info, operator: true, visibility: { feature: "public", bug: "resolved" } } });
+    await loading;
+    const t = s.client.operator.mergeTargets(a.id, "crash");
+    s.next().reply(200, { cards: [open, done, team] });
+    expect(await t).toEqual({ ok: true, value: [done, team] });
+  });
+
+  it("acts on the last intent when a vote toggled while in flight meets a merge the client has not seen", async () => {
+    const stale = card({ title: "Night theme" });
+    const target = card({ title: "Dark mode", voters: 2, weight: 2 });
+    const { client, next, calls } = await loaded([stale, target]);
+    const on = client.vote(stale.id, true);
+    const off = client.vote(stale.id, false);
+    expect(next()).toMatchObject({ url: `/api/feedback/cards/${stale.id}/vote`, body: { on: true } });
+    calls.at(-1)!.reply(409, { error: { code: "conflict", message: "This request was merged", detail: { mergedInto: target.id } } });
+    // The user took the vote back: nothing goes to the target, both callers see the card unvoted.
+    expect(await on).toEqual({ ok: true, value: { voters: 0, weight: 0, votedByMe: false } });
+    expect(await off).toEqual({ ok: true, value: { voters: 0, weight: 0, votedByMe: false } });
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    // The list reloads to show the merge; the server still lists the card unmerged here.
+    const gets = calls.filter((c) => !c.done);
+    expect(gets.map((c) => `${c.method} ${c.url}`)).toContain("GET /api/feedback/cards?kind=feature");
+    for (const g of gets) g.reply(200, { cards: [stale, target], info });
+    await flush();
+
+    // Off then on again: the final intent is on, and one vote goes to the target.
+    const a1 = client.vote(stale.id, true);
+    const a2 = client.vote(stale.id, false);
+    const a3 = client.vote(stale.id, true);
+    expect(next()).toMatchObject({ url: `/api/feedback/cards/${stale.id}/vote`, body: { on: true } });
+    calls.at(-1)!.reply(409, { error: { code: "conflict", message: "This request was merged", detail: { mergedInto: target.id } } });
+    await flush();
+    const posts = calls.filter((c) => !c.done && c.method === "POST");
+    expect(posts.map((c) => [c.url, c.body])).toEqual([[`/api/feedback/cards/${target.id}/vote`, { on: true }]]);
+    posts[0]!.reply(200, { card: { ...target, votedByMe: true, voters: 3, weight: 3 } });
+    const want = { ok: true, value: { voters: 3, weight: 3, votedByMe: true } };
+    expect(await a1).toEqual(want);
+    expect(await a2).toEqual(want);
+    expect(await a3).toEqual(want);
+  });
+
   it("refuses a vote on your own card without a request", async () => {
     const own = card({ mine: true });
     const { client, calls } = await loaded([own]);
@@ -358,16 +407,22 @@ describe("client store: create, edit, remove, operator", () => {
     expect(operatorActions({ ...info, operator: true })).toEqual(["hide", "publish", "stage", "merge"]);
   });
 
-  it("searches merge targets without the card itself and merged cards, and writes team cards", async () => {
+  it("searches merge targets without the card itself, merged cards and cards other users cannot see, and writes team cards", async () => {
     const a = card({ title: "Dark theme" });
+    // Other users' cards come without `shareable`: the search shows them only when others see them.
     const b = card({ title: "Dark mode" });
-    const c = card({ title: "Dark UI", mergedInto: { id: b.id, title: b.title, stage: "received" } });
+    const c = card({ title: "Dark UI", shareable: true, mergedInto: { id: b.id, title: b.title, stage: "received" } });
+    // The viewer's own cards come back too; the server refuses merges into these (FB-0014).
+    const unpublished = card({ title: "Dark menus", shareable: true, published: false });
+    const notShared = card({ title: "Dark icons", shareable: false });
+    const hidden = card({ title: "Dark spam", shareable: true, hidden: true });
+    const byTeam = card({ title: "Dark everything", author: "team" });
     const { client, next, calls } = await loaded([a, b, c], { context: { page: "/x" } });
 
     const t = client.operator.mergeTargets(a.id, "dark");
     expect(next()).toMatchObject({ method: "GET", url: "/api/feedback/similar?kind=feature&q=dark" });
-    calls.at(-1)!.reply(200, { cards: [a, b, c] });
-    expect(await t).toEqual({ ok: true, value: [b] });
+    calls.at(-1)!.reply(200, { cards: [a, b, c, unpublished, notShared, hidden, byTeam] });
+    expect(await t).toEqual({ ok: true, value: [b, byTeam] });
     expect(await client.operator.mergeTargets("unknown", "dark")).toMatchObject({ ok: false, error: { code: "not_found" } });
 
     const team = client.operator.createTeamCard({ kind: "feature", title: "Offline mode" });
