@@ -41,12 +41,15 @@ export async function introspect(sql, schema) {
   );
   for (const i of indexes) lines.push(`index ${i.table_name}.${i.index_name} ${i.def}`);
 
+  // Postgres 18 also stores NOT NULL as named constraints (contype 'n'); the
+  // column lines already show "not null", so they are left out and the text
+  // stays the same on Postgres 14 to 18.
   const constraints = await sql(
     `SELECT t.relname AS table_name, k.conname AS name, pg_get_constraintdef(k.oid) AS def
        FROM pg_constraint k
        JOIN pg_class t ON t.oid = k.conrelid
        JOIN pg_namespace n ON n.oid = t.relnamespace
-      WHERE n.nspname = $1`,
+      WHERE n.nspname = $1 AND k.contype <> 'n'`,
     [schema],
   );
   for (const k of constraints) lines.push(`constraint ${k.table_name}.${k.name} ${k.def}`);
