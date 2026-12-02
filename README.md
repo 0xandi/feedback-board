@@ -104,7 +104,9 @@ postgres.js (`postgres` 3):
 import postgres from "postgres";
 import type { Sql, Transaction } from "feedback-board";
 
-export const db = postgres(process.env.DATABASE_URL ?? "");
+// onnotice: without it postgres.js logs every server NOTICE, such as
+// "schema ... already exists, skipping" on each migrate().
+export const db = postgres(process.env.DATABASE_URL ?? "", { onnotice: () => {} });
 
 type Params = postgres.ParameterOrJSON<never>[];
 
