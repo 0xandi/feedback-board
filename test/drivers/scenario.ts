@@ -1,9 +1,10 @@
 /**
  * One board scenario, run through every documented driver recipe against a
- * real Postgres (test/drivers/*.test.ts). It walks every statement path a host
+ * real Postgres (test/drivers/*.test.ts). It walks the statement paths a host
  * reaches: migrate (twice), create, import, edit, share, list, similar, vote,
  * publish, stage, duplicate, hide, updates, seen, export, forget, remove, and a
- * tracker sync (file, read statuses, push weights, withdraw).
+ * tracker sync (file, filing failure, busy tracker, read statuses, push
+ * weights, withdraw). test/sql-casts.test.ts covers statements it misses.
  */
 import { expect, vi } from "vitest";
 
@@ -16,6 +17,7 @@ import {
   type Tracker,
   type TrackerStatus,
   type Transaction,
+  TrackerBusyError,
   type UpdatedCard,
   type WeightSnapshot,
 } from "feedback-board";
@@ -35,8 +37,14 @@ class MemoryTracker implements Tracker {
   states = new Map<string, TrackerStatus>();
   pushed: WeightSnapshot[] = [];
   withdrawn: string[] = [];
+  /** What the next submit() does instead of filing: fail or report busy. */
+  nextSubmit: "fail" | "busy" | null = null;
   private next = 0;
   async submit(_card: OutgoingCard) {
+    const mode = this.nextSubmit;
+    this.nextSubmit = null;
+    if (mode === "fail") throw new Error("tracker rejected the card");
+    if (mode === "busy") throw new TrackerBusyError();
     return { ref: `ref-${++this.next}` };
   }
   async statuses(refs: string[]) {
@@ -146,7 +154,18 @@ async function trackedBoard(db: Driver, schema: string) {
   const { card: gone } = await api.create(carol, { kind: "bug", title: "Logo is blurry" });
   // Past the 5-minute edit window, so sync files them.
   await db.sql(`UPDATE ${schema}.cards SET created_at = now() - interval '6 minutes'`, []);
-  expect(await api.sync({ force: true })).toMatchObject({ ran: true, filed: 3, failed: 0 });
+  // A failed submit counts an attempt; a busy tracker releases the card and stops the phase.
+  tracker.nextSubmit = "fail";
+  expect(await api.sync({ force: true })).toMatchObject({ ran: true, filed: 2, failed: 1 });
+  expect(onError).toHaveBeenCalledTimes(1);
+  onError.mockClear();
+  const [failed] = await db.sql(`SELECT sync_attempts, filing_since FROM ${schema}.cards WHERE tracker_ref IS NULL`, []);
+  expect(failed).toMatchObject({ sync_attempts: 1, filing_since: null });
+  tracker.nextSubmit = "busy";
+  expect(await api.sync({ force: true })).toMatchObject({ ran: true, filed: 0, throttled: true });
+  const [released] = await db.sql(`SELECT sync_attempts, filing_since FROM ${schema}.cards WHERE tracker_ref IS NULL`, []);
+  expect(released).toMatchObject({ sync_attempts: 1, filing_since: null });
+  expect(await api.sync({ force: true })).toMatchObject({ ran: true, filed: 1, failed: 0 });
 
   const refs = await db.sql(`SELECT id::text AS id, tracker_ref FROM ${schema}.cards`, []);
   const refOf = (id: string) => String(refs.find((r) => r.id === id)?.tracker_ref);
