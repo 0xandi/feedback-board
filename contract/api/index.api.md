@@ -123,7 +123,7 @@ export type BoardErrorCode = "invalid" | "unauthorized" | "forbidden" | "not_fou
 
 export interface BoardErrorDetail {
     field?: "kind" | "title" | "body" | "context" | "stage" | "into" | "on" | "space" | "user" | "q" | "row" | "limit" | "cardIds" | "shareable";
-    limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute" | "operatorKeyRequestsPerMinute";
+    limit?: "cardsPerDay" | "openCardsPerUser" | "cardsPerSpacePerDay" | "votesPerMinute" | "operatorKeyRequestsPerMinute" | "similarPerMinute";
     max?: number;
     mergedInto?: string;
     retryAfter?: number;
@@ -274,6 +274,7 @@ export interface Limits {
     cardsPerSpacePerDay: number;
     openCardsPerUser: number;
     operatorKeyRequestsPerMinute: number;
+    similarPerMinute: number;
     titleMax: number;
     votesPerMinute: number;
 }
