@@ -136,7 +136,9 @@ function unseenSql(p: Params, s: string, stages: readonly Stage[]): string {
 /**
  * The viewer's updates in their space, in one query: one per card (its latest
  * unseen event in `stages`), newest first. `limit = 0` only counts. The
- * viewer must not be an operator, so hidden cards never appear.
+ * viewer must not be an operator, so hidden cards never appear. A merge
+ * event names the receiving card only while the viewer sees it: an unmerge
+ * after the card was hidden, unpublished or un-shared leaves `mergedInto` out.
  */
 export async function readUpdates(q: Sql, s: string, v: Viewer, stages: readonly Stage[], limit: number): Promise<UpdatesResult> {
   const p = new Params();
@@ -160,8 +162,8 @@ export async function readUpdates(q: Sql, s: string, v: Viewer, stages: readonly
          JOIN ${s}.card_events e ON e.card_id = c.id OR e.card_id = c.merged_into
        WHERE f.user_id = ${user} AND ${visible} AND ${unseenSql(p, s, stages)}
        ORDER BY c.id, e.at DESC, e.id DESC)
-     SELECT u.*, m.title AS merged_title, count(*) OVER ()::int AS unread
-     FROM u LEFT JOIN ${s}.cards m ON m.id = u.merged_into
+     SELECT u.*, c.title AS merged_title, count(*) OVER ()::int AS unread
+     FROM u LEFT JOIN ${s}.cards c ON c.id = u.merged_into AND ${visible}
      ORDER BY u.at DESC, u.event_id DESC LIMIT ${p.add(limit)}`,
     p.values,
   );
@@ -210,7 +212,8 @@ export async function pruneEvents(q: Sql, s: string): Promise<number> {
  * the card's and those of the cards merged into it. A merge event always
  * counts and goes to the merged card's own followers. Either way the card is
  * not hidden and at least one follower who followed before the event can see
- * the card they follow. `exclude` is the operator who made the change.
+ * the card they follow. `exclude` is the operator who made the change. A
+ * merge event names the receiving card only while other users see it.
  */
 export function createNotifier(config: ResolvedConfig, sql: Sql, s: string) {
   const hook = config.raw.onUpdate;
@@ -225,9 +228,9 @@ export function createNotifier(config: ResolvedConfig, sql: Sql, s: string) {
 
   async function prepare(event: CardEvent, exclude: string | null): Promise<[UpdatedCard, string[]] | null> {
     const [card] = await sql(
-      `SELECT c.space, c.kind, c.title, c.hidden_at IS NOT NULL AS hidden, c.merged_into IS NOT NULL AS merged, m.title AS merged_title
-       FROM ${s}.cards c LEFT JOIN ${s}.cards m ON m.id = $2::uuid WHERE c.id = $1::uuid`,
-      [event.cardId, event.mergedInto],
+      `SELECT c.space, c.kind, c.title, c.hidden_at IS NOT NULL AS hidden, c.merged_into IS NOT NULL AS merged
+       FROM ${s}.cards c WHERE c.id = $1::uuid`,
+      [event.cardId],
     );
     if (!card || card.hidden) return null;
     const space = String(card.space);
@@ -246,12 +249,20 @@ export function createNotifier(config: ResolvedConfig, sql: Sql, s: string) {
       p.values,
     );
     if (rows.length === 0) return null;
+    // The receiving card is named only while every user sees it (viewer "" is no author).
+    let mergedTitle: string | null = null;
+    if (!stage && event.mergedInto) {
+      const m = new Params();
+      const [target] = await sql(
+        `SELECT c.title FROM ${s}.cards c WHERE c.id = ${m.add(event.mergedInto)}::uuid AND ${visibleSql(m, viewer)}`,
+        m.values,
+      );
+      mergedTitle = target ? String(target.title) : null;
+    }
     const updated: UpdatedCard = {
       type: event.type, cardId: event.cardId, kind: card.kind as UpdatedCard["kind"], title: String(card.title),
       from: event.from, to: event.to,
-      ...(!stage && event.mergedInto && card.merged_title != null
-        ? { mergedInto: { id: event.mergedInto, title: String(card.merged_title) } }
-        : {}),
+      ...(event.mergedInto && mergedTitle !== null ? { mergedInto: { id: event.mergedInto, title: mergedTitle } } : {}),
       at: event.at, eventId: event.id, space,
     };
     return [updated, rows.map((r) => String(r.user_id))];

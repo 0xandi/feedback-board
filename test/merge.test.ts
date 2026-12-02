@@ -266,38 +266,59 @@ describe("distinct vote count", () => {
 
 describe("auto-unmerge (FB-0014)", () => {
   async function mergedPair() {
-    const b = await board();
+    const onUpdate = vi.fn();
+    const background: Promise<unknown>[] = [];
+    const b = await board({ onUpdate, waitUntil: (p) => void background.push(p) });
     const target = await published(b, bob, "Target");
     const { card: a } = await b.api.create(alice, { kind: "feature", title: "Card A" });
     await b.api.vote(carol, target.id, true);
     await b.api.merge(op, a.id, target.id);
     await b.api.markSeen(alice);
-    return { b, target, a };
+    return { b, target, a, onUpdate, background };
   }
-  const expectReleased = async (b: B, target: Card, a: Card) => {
+  /**
+   * The merged card stands alone again, and its followers' unmerged update does
+   * not name the receiving card, which they can no longer see: not in GET
+   * /updates and not in onUpdate.
+   */
+  const expectReleased = async ({ b, target, a, onUpdate, background }: Awaited<ReturnType<typeof mergedPair>>) => {
     expect((await find(b, alice, a.id))?.mergedInto).toBeNull();
     expect(await counts(target.id)).toEqual([1, 1]);
     expect((await b.api.updates(alice)).updates).toEqual([
-      expect.objectContaining({ type: "unmerged", cardId: a.id, mergedInto: { id: target.id, title: "Target" } }),
+      { type: "unmerged", cardId: a.id, kind: "feature", title: "Card A", from: "received", to: "received", at: expect.any(String) },
     ]);
+    await Promise.all(background);
+    const unmerged = onUpdate.mock.calls.filter(([card]) => card.type === "unmerged");
+    expect(unmerged).toHaveLength(1);
+    expect(unmerged[0]![0]).not.toHaveProperty("mergedInto");
+    expect(unmerged[0]![1]).toEqual(["alice"]);
   };
 
   it("releases the merged cards when the receiving card is unpublished", async () => {
-    const { b, target, a } = await mergedPair();
-    await b.api.publish(op, target.id, { on: false });
-    await expectReleased(b, target, a);
+    const pair = await mergedPair();
+    await pair.b.api.publish(op, pair.target.id, { on: false });
+    await expectReleased(pair);
   });
 
   it("releases the merged cards when the receiving card is hidden", async () => {
-    const { b, target, a } = await mergedPair();
-    await b.api.hide(op, target.id);
-    await expectReleased(b, target, a);
+    const pair = await mergedPair();
+    await pair.b.api.hide(op, pair.target.id);
+    await expectReleased(pair);
   });
 
   it("releases the merged cards when its author un-shares the receiving card", async () => {
-    const { b, target, a } = await mergedPair();
-    await b.api.edit(bob, target.id, { shareable: false });
-    await expectReleased(b, target, a);
+    const pair = await mergedPair();
+    await pair.b.api.edit(bob, pair.target.id, { shareable: false });
+    await expectReleased(pair);
+  });
+
+  it("names the receiving card again once followers can see it again", async () => {
+    const pair = await mergedPair();
+    await pair.b.api.hide(op, pair.target.id);
+    await pair.b.api.hide(op, pair.target.id, false);
+    expect((await pair.b.api.updates(alice)).updates).toEqual([
+      expect.objectContaining({ type: "unmerged", cardId: pair.a.id, mergedInto: { id: pair.target.id, title: "Target" } }),
+    ]);
   });
 
   it("never leaves a merge on a deleted card: a receiving card cannot be deleted", async () => {
@@ -510,7 +531,37 @@ describe("one lock order (no deadlocks on Postgres)", () => {
       // (a BoardError); a database error such as a deadlock (40P01) is not.
       const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected" && !(r.reason instanceof BoardError));
       expect(failed.map((r) => String(r.reason))).toEqual([]);
+      await expectConsistent();
       await b.api.merge(op, a.id, target.id);
+      await expectConsistent();
+    }
+    expect((await find(b, op, a.id))?.mergedInto?.id).toBe(target.id);
+
+    /**
+     * Whatever order the runs took: no card is merged into a hidden, unpublished
+     * or merged card, and the target's count and weight are the distinct people
+     * behind it, recounted here from the votes and the merges.
+     */
+    async function expectConsistent() {
+      expect(
+        await sql(
+          `SELECT c.id FROM ${S}.cards c JOIN ${S}.cards m ON m.id = c.merged_into
+           WHERE m.hidden_at IS NOT NULL OR m.published_at IS NULL OR m.merged_into IS NOT NULL`,
+          [],
+        ),
+      ).toEqual([]);
+      // Each person once: voters of the target and of its visible merged cards, and
+      // the authors of those cards, never the target's own author (factor 1 each).
+      const [row] = await sql(
+        `SELECT count(DISTINCT x.u)::int AS n FROM (
+           SELECT v.user_id AS u FROM ${S}.votes v JOIN ${S}.cards c ON c.id = v.card_id
+           WHERE c.id = $1::uuid OR (c.merged_into = $1::uuid AND c.hidden_at IS NULL)
+           UNION ALL SELECT author_id FROM ${S}.cards WHERE merged_into = $1::uuid AND hidden_at IS NULL AND author_id IS NOT NULL) x
+         WHERE x.u IS DISTINCT FROM (SELECT author_id FROM ${S}.cards WHERE id = $1::uuid)`,
+        [target.id],
+      );
+      const n = Number(row!.n);
+      expect(await counts(target.id)).toEqual([n, n]);
     }
   });
 });

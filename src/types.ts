@@ -294,7 +294,7 @@ export interface Update {
   title: string;
   from: Stage;
   to: Stage;
-  /** Merge events: the card it was merged into (or out of), while that card exists. */
+  /** Merge events: the card it was merged into (or out of), while the follower can see it. */
   mergedInto?: { id: string; title: string };
   /** When it happened, ISO 8601. */
   at: string;
