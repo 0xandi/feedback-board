@@ -28,7 +28,7 @@ test.beforeAll(async () => {
 const requested = new WeakMap<Page, string[]>();
 
 /** A board with a few cards, served to `page` as `user`. */
-async function open(page: Page, options: { dark?: boolean; user?: string } = {}) {
+async function open(page: Page, options: { dark?: boolean; user?: string; tracker?: boolean } = {}) {
   const user = options.user ?? "alice";
   const db = new PGlite();
   const bind = (q: Pick<PGlite, "query">) => (text: string, params: unknown[]) => q.query(text, params).then((r) => r.rows as Record<string, unknown>[]);
@@ -38,6 +38,8 @@ async function open(page: Page, options: { dark?: boolean; user?: string } = {})
     getUser: (request: Request) => ({ id: request.headers.get("x-user") ?? "nobody" }),
     isOperator: (u: { id: string }) => u.id === "op",
     shareDefault: { feature: true, bug: true },
+    // A tracker that files nothing back: the stage stays with it, operators still publish (FB-0009).
+    ...(options.tracker ? { tracker: { submit: async () => ({ ref: "T-1" }), statuses: async () => new Map(), weightCapability: "none" } } : {}),
     changelog: fromJson({ entries: [{ title: "Dark mode", date: "2026-11-30", url: "https://example.com", sections: [{ kind: "features", items: ["Dark mode"] }] }] }),
   });
   await board.api.migrate();
@@ -45,7 +47,7 @@ async function open(page: Page, options: { dark?: boolean; user?: string } = {})
   for (const [author, title, stage] of [["bob", "Export to CSV", "received"], ["bob", "Dark mode", "planned"], ["carol", "Offline mode", "done"]] as const) {
     const { card } = await board.api.create({ id: author }, { kind: "feature", title, body: "Some details about it." });
     await board.api.publish(ops, card.id);
-    if (stage !== "received") await board.api.setStage(ops, card.id, stage);
+    if (stage !== "received" && !options.tracker) await board.api.setStage(ops, card.id, stage);
     if (title === "Dark mode") await board.api.vote({ id: user }, card.id, true);
   }
   await board.api.create({ id: user }, { kind: "feature", title: "My own idea" });
@@ -101,6 +103,19 @@ test("axe clean for an operator, with the operator tools loaded lazily", async (
   expect(await axe(page)).toEqual([]);
   await el.getByRole("button", { name: "Hide" }).first().click();
   await expect(el.getByRole("button", { name: "Show again" }).first()).toBeVisible();
+});
+
+test("axe clean for an operator with a tracker: Publish and Unpublish, no stage", async ({ page }) => {
+  const el = await open(page, { user: "op", tracker: true });
+  await el.getByRole("button", { name: "Details" }).first().click();
+  await expect(el.getByText("Team actions").first()).toBeVisible();
+  const unpublish = el.getByRole("button", { name: "Unpublish" }).first();
+  await expect(unpublish).toBeVisible();
+  await expect(el.getByRole("combobox")).toHaveCount(0);
+  expect(await axe(page)).toEqual([]);
+  await unpublish.click();
+  await expect(el.getByRole("button", { name: "Publish", exact: true }).first()).toBeVisible();
+  expect(await axe(page)).toEqual([]);
 });
 
 test("keyboard: tabs with arrows, visible focus, Escape returns focus", async ({ page }) => {
