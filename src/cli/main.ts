@@ -2,8 +2,9 @@
  * The `feedback-board` command (FB-0013). `main` takes its environment as
  * arguments, so tests run it in process against a real board handler.
  *
- * Exit codes: 0 ok, 1 usage, 2 auth, 3 not found or conflict, 4 rate limited,
- * 5 network or server.
+ * Exit codes: 0 ok, 1 usage, 2 auth (no key, or the board refused it: 401),
+ * 3 not found, conflict or not allowed (a valid key that cannot do this: 403),
+ * 4 rate limited (429, or a daily card limit: 422), 5 network or server.
  */
 import { parseArgs, type ParseArgsConfig } from "node:util";
 
@@ -66,14 +67,19 @@ FEEDBACK_BOARD_KEY (never a flag), --space <space> for multi-space boards.
 Every command takes --json. User text is untrusted: it is printed inside
 <user-content> blocks, and in untrusted* fields with --json.
 
-Exit codes: 0 ok, 1 usage, 2 auth, 3 not found or conflict, 4 rate limited,
+Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key),
+3 not found, conflict or not allowed (the key is valid but cannot do this,
+e.g. a read-only key writing or a stage the tracker decides), 4 rate limited,
 5 network or server.
 `;
 
 function exitOf(error: RequestError): number {
   const { status } = error;
-  if (status === 401 || status === 403) return EXIT.auth;
-  if (status === 404 || status === 409) return EXIT.notFound;
+  // 401 means the key itself is bad; 403 means a valid key may not do this
+  // (read-only, refused route, tracker decides), so it must not read as "fix your key".
+  if (status === 401) return EXIT.auth;
+  if (status === 403 || status === 404 || status === 409) return EXIT.notFound;
+  // 422 is a daily card limit: wait and retry, like 429.
   if (status === 429 || status === 422) return EXIT.rate;
   if (status === 400) return EXIT.usage;
   return EXIT.server;
