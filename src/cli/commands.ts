@@ -137,6 +137,7 @@ export interface Options {
   limit?: string;
   title?: string;
   body?: string;
+  into?: string;
 }
 
 /** Board commands by name: each gets its positionals and options, returns the text to print. */
@@ -191,6 +192,37 @@ export const BOARD_COMMANDS: Record<string, (conn: Connection, args: string[], o
     const stage = stageOf(args[1]);
     return action(conn, [args[0]!], o, "stage", { stage });
   },
+
+  // Team cards and merging (FB-0014). Keys write team cards only (`asTeam`).
+  async "card create"(conn, args, o) {
+    noArgs(args);
+    const kind = kindOf(o.kind);
+    if (!kind) throw new UsageError("Give --kind feature or --kind bug");
+    if (o.title === undefined) throw new UsageError("Give the card's --title");
+    const { card } = await call<{ card: Card }>(conn, "POST", "/cards", {
+      kind, title: o.title, ...(o.body === undefined ? {} : { body: o.body }), asTeam: true,
+    });
+    return cardsOutput([card], o);
+  },
+
+  async "card edit"(conn, args, o) {
+    const input = single(args);
+    if (o.title === undefined && o.body === undefined) throw new UsageError("Give --title, --body or both");
+    const id = await resolveId(conn, input);
+    const { card } = await call<{ card: Card }>(conn, "PATCH", `/cards/${id}`, {
+      ...(o.title === undefined ? {} : { title: o.title }), ...(o.body === undefined ? {} : { body: o.body }),
+    });
+    return cardsOutput([card], o);
+  },
+
+  async merge(conn, args, o) {
+    const input = single(args);
+    if (input === undefined || o.into === undefined) throw new UsageError("Usage: feedback-board merge <id> --into <id>");
+    const into = await resolveId(conn, o.into);
+    return action(conn, [input], o, "merge", { into });
+  },
+
+  unmerge: (conn, args, o) => action(conn, args, o, "unmerge", {}),
 };
 
 async function action(conn: Connection, args: string[], o: Options, route: string, body: Record<string, unknown>): Promise<string> {

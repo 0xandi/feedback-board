@@ -2,7 +2,9 @@
  * What the CLI prints. Card text written by users reaches agents that can run
  * shell commands, so it is always marked as untrusted data (FB-0013): human
  * output wraps it in <user-content> blocks after the notice, JSON output puts it
- * in `untrusted*` fields next to a top-level `notice`.
+ * in `untrusted*` fields next to a top-level `notice`. Team cards (FB-0014) are
+ * the team's own text: human output prints them without a block; JSON keeps the
+ * one card shape of the CLI PRD for every card, and `author` says who wrote it.
  */
 import { USER_INPUT_NOTICE } from "../format.js";
 import type { Card, CardContext } from "../types.js";
@@ -22,7 +24,11 @@ export interface Merged {
   author: "user" | "team";
 }
 
-/** One card in `--json` output. */
+/**
+ * One card in `--json` output, the same shape for every card: its text is in
+ * `untrustedTitle` and `untrustedBody`, and `author` ("user" or "team") says
+ * who wrote it.
+ */
 export interface JsonCard {
   id: string;
   kind: string;
@@ -37,7 +43,14 @@ export interface JsonCard {
   context?: CardContext;
   mergedInto?: string;
   ownStage?: string;
-  merged?: { id: string; author: "user" | "team"; untrustedTitle: string }[];
+  merged?: JsonMerged[];
+}
+
+/** A card merged into the shown one, in `--json` output. */
+export interface JsonMerged {
+  id: string;
+  author: "user" | "team";
+  untrustedTitle: string;
 }
 
 const authorOf = (card: CliCard) => card.author ?? "user";
@@ -93,7 +106,7 @@ export function jsonCard(card: CliCard, merged?: Merged[]): JsonCard {
     ...(card.context ? { context: card.context } : {}),
     ...(into ? { mergedInto: into } : {}),
     ...(into && card.ownStage ? { ownStage: card.ownStage } : {}),
-    ...(merged ? { merged: merged.map((m) => ({ id: m.id, author: m.author, untrustedTitle: m.title })) } : {}),
+    ...(merged ? { merged: merged.map((m): JsonMerged => ({ id: m.id, author: m.author, untrustedTitle: m.title })) } : {}),
   };
 }
 
