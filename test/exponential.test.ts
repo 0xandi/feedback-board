@@ -147,11 +147,12 @@ describe("exponential tracker", () => {
     expect(states.has("r119")).toBe(false);
   });
 
-  it("shows a duplicate merged: canonical's stage, own publication only (unpublished without selfPublished), linked only with a canonical ref", async () => {
+  it("shows a duplicate merged: canonical's stage, own publication only (unpublished without selfPublished), linked only for a duplicate with a canonical ref", async () => {
     const insights = [
       row("old-dup", { published: true, duplicate: true, featureStatuses: ["IDEA"] }),
       row("new-dup", { published: true, duplicate: true, selfPublished: false, canonicalRef: "canon.sig" }),
       row("empty-ref", { duplicate: true, canonicalRef: "" }),
+      row("not-dup", { published: true, selfPublished: true, canonicalRef: "stale.sig" }),
       row("own-dup", { published: false, duplicate: true, selfPublished: true, title: "Own text" }),
       row("plain", { published: true, selfPublished: true, title: "Rewritten", body: "Clean" }),
       row("unpublished", { title: "Draft" }),
@@ -162,6 +163,7 @@ describe("exponential tracker", () => {
       "old-dup": { stage: "planned", published: false },
       "new-dup": { stage: "reviewing", published: false, duplicateOf: "canon.sig" },
       "empty-ref": { stage: "reviewing", published: false },
+      "not-dup": { stage: "reviewing", published: true },
       "own-dup": { stage: "reviewing", published: true, title: "Own text" },
       plain: { stage: "reviewing", published: true, title: "Rewritten", body: "Clean" },
       unpublished: { stage: "reviewing", published: false },

@@ -99,7 +99,7 @@ function statusOf(row: Record<string, unknown>): TrackerStatus | null {
     published: duplicate ? row.selfPublished === true : row.published === true,
   };
   // Without a canonical ref a duplicate shows with the canonical's stage only; with one, sync links it.
-  if (typeof row.canonicalRef === "string" && row.canonicalRef.length > 0) status.duplicateOf = row.canonicalRef;
+  if (duplicate && typeof row.canonicalRef === "string" && row.canonicalRef.length > 0) status.duplicateOf = row.canonicalRef;
   // Text comes only for an insight published itself, so it is always its own. Filed text is
   // turned back into card text: no user-input notice, no trailer, no bug prefix.
   if (status.published) {
