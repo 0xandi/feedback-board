@@ -192,11 +192,14 @@ export function createSync(config: ResolvedConfig, storage: Storage) {
           String(row.id),
         );
       }
+      // The 'infinity' clause matches cards_unfiled_idx, which leaves out
+      // cards sync never files, so old imported cards are not scanned each run.
       const candidates = await sql(
         `SELECT id FROM ${s}.cards
          WHERE tracker_ref IS NULL AND hidden_at IS NULL AND sync_attempts < $1
            AND sync_error IS DISTINCT FROM $2
            AND (next_file_at IS NULL OR next_file_at <= now())
+           AND next_file_at IS DISTINCT FROM 'infinity'
            AND created_at < now() - interval '${FILE_AFTER}' AND filing_since IS NULL
          ORDER BY created_at, id LIMIT ${FILE_PER_RUN}`,
         [MAX_FILE_ATTEMPTS, OUTCOME_UNKNOWN],

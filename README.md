@@ -245,7 +245,7 @@ Authors follow their cards, voters follow from their vote until they withdraw it
 
 - `api.forgetUser(userId)`: deletes the user's votes, follows and unpublished cards, removes the author from their published cards (all spaces). Call it from your account deletion.
 - `api.exportUser(userId)`: the user's cards, votes and follows as JSON.
-- `api.importCards(rows)`: one-off import of old feedback as unpublished cards (keeps `createdAt`, skips limits).
+- `api.importCards(rows, { file? })`: one-off import of old feedback as unpublished cards (keeps `createdAt`, an ISO 8601 time with `Z` or an offset; skips limits). Sync does not file them with the tracker unless `{ file: true }`; `api.refile(id)` files one later. Imported cards never count toward `openCardsPerUser`, also once filed.
 - `api.refile(cardId)`: files a card again that sync stopped (clears its attempts, error and backoff); the next sync sends it. No route. See "Filing failures" below.
 - `api.migrate()`: brings the schema to the latest version. Forward only; parallel calls are safe. Each migration waits at most 5 seconds for a table lock (`lock_timeout`), so it never queues your app's queries behind it; when a long transaction holds the lock, it throws an error naming the table: run it again when that transaction has ended.
 
@@ -359,7 +359,7 @@ English is built in (the store carries kinds, stages and errors; the element add
 | `showAuthors` / `resolveNames` | `false` / none | Show author names, looked up by `(ids) => Map<id, name>` |
 | `updateStages` | `["planned", "done", "closed"]` | Stages that count as updates for followers |
 | `limits.cardsPerDay` | 10 | Per user, across spaces, rolling 24 hours |
-| `limits.openCardsPerUser` | 20 | Cards not done, closed or hidden, across spaces |
+| `limits.openCardsPerUser` | 20 | Cards not done, closed or hidden, across spaces; imported cards do not count |
 | `limits.cardsPerSpacePerDay` | 500 | Per space |
 | `limits.votesPerMinute` | 30 | Vote toggles per user |
 | `limits.similarPerMinute` | 60 | Similar-card searches (`GET /similar`) per user; a backstop, as the client store debounces and starts at most one search a second |
