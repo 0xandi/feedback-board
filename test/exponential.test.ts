@@ -130,6 +130,22 @@ describe("exponential tracker", () => {
     const unreachable = await make(down).submit(card).catch((e: Error) => e);
     expect(unreachable).toBeInstanceOf(TrackerRejectedError);
     expect(String(unreachable)).toBe("TrackerRejectedError: exponential: tracker unreachable (connection failed)");
+    // A host that drops packets: undici's connect timeout, or every address of a multi-address connect timing out.
+    const connectTimeout = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" }),
+    });
+    const dropped = await make((async () => { throw connectTimeout; }) as unknown as typeof fetch).submit(card).catch((e: Error) => e);
+    expect(String(dropped)).toBe("TrackerRejectedError: exponential: tracker unreachable (UND_ERR_CONNECT_TIMEOUT)");
+    const legTimeouts = Object.assign(new TypeError("fetch failed"), {
+      cause: new AggregateError([
+        Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT", syscall: "connect" }),
+        Object.assign(new Error("connect ENETUNREACH"), { code: "ENETUNREACH", syscall: "connect" }),
+      ]),
+    });
+    expect(await make((async () => { throw legTimeouts; }) as unknown as typeof fetch).submit(card).catch((e: Error) => e)).toBeInstanceOf(TrackerRejectedError);
+    // ETIMEDOUT on a read (not the connect) may come after the request was sent.
+    const readTimeout = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("read ETIMEDOUT"), { code: "ETIMEDOUT", syscall: "read" }) });
+    expect(await make((async () => { throw readTimeout; }) as unknown as typeof fetch).submit(card).catch((e: Error) => e)).not.toBeInstanceOf(TrackerRejectedError);
     const reset = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
     const lost = (async () => { throw reset; }) as unknown as typeof fetch;
     expect(await make(lost).submit(card).catch((e: Error) => e)).not.toBeInstanceOf(TrackerRejectedError);

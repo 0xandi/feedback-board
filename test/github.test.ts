@@ -323,6 +323,9 @@ describe("rate limits", () => {
     const refusedConnection = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
     const down = githubIssues({ owner: "acme", repo: "app", token: TOKEN, fetch: (async () => { throw refusedConnection; }) as unknown as typeof fetch });
     await expect(down.submit(card)).rejects.toThrow(/^github: tracker unreachable \(ECONNREFUSED\)$/);
+    const connectTimeout = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" }) });
+    const dropped = githubIssues({ owner: "acme", repo: "app", token: TOKEN, fetch: (async () => { throw connectTimeout; }) as unknown as typeof fetch });
+    await expect(dropped.submit(card)).rejects.toThrow(/^github: tracker unreachable \(UND_ERR_CONNECT_TIMEOUT\)$/);
     const slow = (async (url: string, init: RequestInit) => {
       if (init.method === "POST" && url.endsWith("/issues")) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
       return gh.fetch(url, init);
