@@ -44,6 +44,51 @@ describe("setStage", () => {
   });
 });
 
+describe("operator rights per space", () => {
+  // "lead" operates space "a" only.
+  const isOperator = (user: { id: string; space?: string }) => user.id === "lead" && user.space === "a";
+  const lead = { id: "lead", space: "a" };
+
+  it("an operator of one space listing another space gets the non-operator view", async () => {
+    const b = await board({ isOperator });
+    const inB = { id: "dora", space: "b" };
+    const { card: unpublished } = await b.api.create(inB, { kind: "feature", title: "Private in b", context: { url: "/x" } });
+    const { card: hidden } = await b.api.create(inB, { kind: "feature", title: "Hidden in b" });
+    await sql(`UPDATE ${S}.cards SET published_at = now(), hidden_at = now() WHERE id = $1`, [hidden.id]);
+    const shown = await b.api.create(inB, { kind: "feature", title: "Shown in b" });
+    await sql(`UPDATE ${S}.cards SET published_at = now() WHERE id = $1`, [shown.card.id]);
+
+    const result = await b.api.list(lead, { space: "b", kind: "feature" });
+    expect(result.info.operator).toBe(false);
+    expect(result.cards.map((c) => c.title)).toEqual(["Shown in b"]);
+    expect(result.cards[0]).not.toHaveProperty("context");
+    expect(result.cards.map((c) => c.id)).not.toContain(unpublished.id);
+    expect((await b.api.list(lead, { kind: "feature" })).info.operator).toBe(true);
+    await expect(b.api.triage(lead, { space: "b" })).rejects.toMatchObject({ code: "forbidden" });
+    expect((await b.api.triage(lead)).cards).toEqual([]);
+  });
+
+  it("an operator sees a done card whose stage changed 100 days ago; other users do not", async () => {
+    const b = await board();
+    const card = await published(b, alice, "Shipped long ago");
+    await b.api.setStage(op, card.id, "done");
+    await sql(`UPDATE ${S}.cards SET stage_changed_at = now() - interval '100 days'`, []);
+    expect((await b.api.list(op, { kind: "feature" })).cards.map((c) => c.title)).toEqual(["Shipped long ago"]);
+    expect((await b.api.list(bob, { kind: "feature" })).cards).toEqual([]);
+  });
+
+  it("hide and publish answer forbidden to a non-operator before checking the body", async () => {
+    const b = await board();
+    const card = await published(b, alice, "Some card");
+    await expect(b.api.hide(bob, card.id, { on: "x" } as never)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(b.api.publish(bob, card.id, { on: "x" } as never)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(b.api.publish(bob, card.id, "x" as never)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(b.api.publish(bob, card.id, { title: "" })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(b.api.hide(op, card.id, { on: "x" } as never)).rejects.toMatchObject({ code: "invalid", detail: { field: "on" } });
+    await expect(b.api.publish(op, card.id, { title: "" })).rejects.toMatchObject({ code: "invalid", detail: { field: "title" } });
+  });
+});
+
 describe("triage and get", () => {
   it("are for operators only and validate kind and limit", async () => {
     const b = await board();

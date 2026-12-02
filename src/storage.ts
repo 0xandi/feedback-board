@@ -382,11 +382,12 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     transaction,
     schema: s,
 
+    /** Operators see every card of their space: the 90-day rule is for other users. */
     list(v: Viewer, kind: CardKind): Promise<CardRow[]> {
       return select(
         sql,
         v,
-        (p) => `c.kind = ${p.add(kind)} AND ${recentSql(p, v)}`,
+        (p) => `c.kind = ${p.add(kind)}${v.operator ? "" : ` AND ${recentSql(p, v)}`}`,
         `ORDER BY c.vote_count DESC, c.created_at DESC LIMIT ${LIST_LIMIT}`,
       );
     },
