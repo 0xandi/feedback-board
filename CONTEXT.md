@@ -15,7 +15,7 @@ One separate board inside a host. Users see only the cards of their own space. S
 _Avoid_: Scope, tenant, workspace, organisation
 
 **Operator**:
-A host user the host marks as part of the team running the board. Operators can hide cards, write cards as the team and merge cards; without a tracker they also publish them and move their stage.
+A host user the host marks as part of the team running the board. Operators can hide, publish and unpublish cards, write cards as the team and merge cards; without a tracker they also move their stage. With a tracker, their publish decision overrides the tracker's.
 _Avoid_: Admin, moderator, owner
 
 **Operator key**:
@@ -57,7 +57,7 @@ A card whose author allowed it to be shown to other users once the team has revi
 _Avoid_: Public, opt-in, consent flag
 
 **Published**:
-A shareable card the team has reviewed and released for other users to see. Unpublished cards are visible only to their author and operators.
+A shareable card the team has reviewed and released for other users to see. Unpublished cards are visible only to their author and operators. Set by the tracker or by an operator; once an operator publishes or unpublishes a card (the **operator decision**), that decision holds and sync never changes it.
 _Avoid_: Approved, public, visible
 
 **Visibility mode**:
