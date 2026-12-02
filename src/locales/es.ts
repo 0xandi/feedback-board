@@ -83,7 +83,7 @@ const es = {
       private: "Solo tú y el equipo podéis verla",
       unpublished: "No publicada",
       hidden: "Oculta",
-      duplicate: ({ title }) => (title ? `Duplicado de ${title}` : "Duplicado"),
+      byTeam: "del equipo",
       updated: ({ stage }) => `Ahora: ${stage}`,
       by: ({ name }) => `de ${name}`,
       details: "Detalles",
@@ -96,7 +96,10 @@ const es = {
       banner: ({ n }, intl) =>
         intl.plural(n, { one: "# tarjeta que sigues ha cambiado", other: "# tarjetas que sigues han cambiado" }),
       markAll: "Marcar todo como visto",
+      merged: ({ title }) => (title ? `Ahora fusionada con ${title}` : "Fusionada con otra tarjeta"),
+      unmerged: ({ title }) => (title ? `Ya no está fusionada con ${title}` : "Ya no está fusionada"),
     },
+    merged: { into: ({ title, stage }) => `Fusionada con ${title} (${stage})` },
     operator: {
       heading: "Acciones del equipo",
       hide: "Ocultar",
@@ -104,9 +107,9 @@ const es = {
       publish: "Publicar",
       unpublish: "Retirar",
       stage: "Estado",
-      duplicate: "Duplicado de",
-      duplicateFilter: "Buscar una tarjeta",
-      duplicateNone: "No es un duplicado",
+      merge: "Fusionar con",
+      mergeFilter: "Buscar una tarjeta",
+      mergeNone: "Sin fusionar",
       context: "Contexto (solo el equipo)",
     },
     changelog: {

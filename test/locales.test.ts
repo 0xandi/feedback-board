@@ -63,7 +63,9 @@ describe("message catalogue", () => {
     expect(format(pt.ui.vote.count, { n: 1 }, intl)).toBe("1 voto");
     expect(format(pt.ui.vote.count, { n: 12345 }, intl)).toBe("12.345 votos");
     expect(en.ui.vote).toMatchObject({ feature: "I want this", bug: "Affects me too" });
-    expect(format(en.ui.card.duplicate, {}, createIntl("en"))).toBe("Duplicate");
+    expect(format(en.ui.updates.merged, {}, createIntl("en"))).toBe("Merged into another card");
+    expect(format(en.ui.merged.into, { title: "Dark mode", stage: "Planned" }, createIntl("en"))).toBe("Merged into Dark mode (Planned)");
+    expect(format(pt.ui.updates.unmerged, { title: "Modo escuro" }, intl)).toBe("Já não está fundido com Modo escuro");
   });
 
   it("merges a partial override over English without touching English", () => {

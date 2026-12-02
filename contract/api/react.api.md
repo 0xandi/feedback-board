@@ -35,6 +35,8 @@ export interface BoardClient {
         setStage(cardId: string, stage: Stage): Promise<Result<Card>>;
         merge(cardId: string, into: string): Promise<Result<Card>>;
         unmerge(cardId: string): Promise<Result<Card>>;
+        mergeTargets(cardId: string, text: string): Promise<Result<Card[]>>;
+        createTeamCard(input: TeamCardInput): Promise<Result<Card>>;
     };
     reload(kind: CardKind): Promise<void>;
     remove(cardId: string): Promise<Result<void>>;

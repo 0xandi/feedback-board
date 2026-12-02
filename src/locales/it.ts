@@ -83,7 +83,7 @@ const it = {
       private: "Solo tu e il team potete vederla",
       unpublished: "Non pubblicata",
       hidden: "Nascosta",
-      duplicate: ({ title }) => (title ? `Duplicato di ${title}` : "Duplicato"),
+      byTeam: "dal team",
       updated: ({ stage }) => `Passata a ${stage}`,
       by: ({ name }) => `di ${name}`,
       details: "Dettagli",
@@ -96,7 +96,10 @@ const it = {
       banner: ({ n }, intl) =>
         intl.plural(n, { one: "# scheda che segui è cambiata", other: "# schede che segui sono cambiate" }),
       markAll: "Segna tutto come visto",
+      merged: ({ title }) => (title ? `Ora unita a ${title}` : "Unita a un'altra scheda"),
+      unmerged: ({ title }) => (title ? `Non più unita a ${title}` : "Non più unita"),
     },
+    merged: { into: ({ title, stage }) => `Unita a ${title} (${stage})` },
     operator: {
       heading: "Azioni del team",
       hide: "Nascondi",
@@ -104,9 +107,9 @@ const it = {
       publish: "Pubblica",
       unpublish: "Ritira",
       stage: "Stato",
-      duplicate: "Duplicato di",
-      duplicateFilter: "Cerca una scheda",
-      duplicateNone: "Non è un duplicato",
+      merge: "Unisci a",
+      mergeFilter: "Cerca una scheda",
+      mergeNone: "Non unita",
       context: "Contesto (solo il team)",
     },
     changelog: {

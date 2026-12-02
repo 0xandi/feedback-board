@@ -3,6 +3,7 @@ part button-danger
 part button-primary
 part card
 part card-body
+part card-merged
 part card-mine
 part card-private
 part card-title

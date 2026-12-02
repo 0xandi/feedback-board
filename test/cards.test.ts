@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { alice, bob, board, make, op, published, request, sql, S } from "./helpers.js";
+import { alice, bob, board, carol, make, op, published, request, sql, S } from "./helpers.js";
 
 describe("tracer bullet", () => {
   it("creates and lists a card through the handler", async () => {
@@ -102,6 +102,18 @@ describe("visibility", () => {
     await sql(`UPDATE ${S}.cards SET stage_changed_at = now() - interval '91 days'`, []);
     expect(titles(await b.api.list(bob, { kind: "feature" }))).toEqual([]);
     expect(titles(await b.api.list(alice, { kind: "feature" }))).toEqual(["Old shipped thing"]);
+  });
+
+  it("drops a card merged into an old done card together with that card (FB-0014)", async () => {
+    const b = await board();
+    const x = await published(b, alice, "Old shipped thing");
+    const y = await published(b, bob, "Same old thing");
+    await b.api.merge(op, y.id, x.id);
+    await b.api.setStage(op, x.id, "done");
+    // The merged card's own stage stays received; it shows X's stage and goes by it.
+    await sql(`UPDATE ${S}.cards SET stage_changed_at = now() - interval '91 days'`, []);
+    expect(titles(await b.api.list(carol, { kind: "feature" }))).toEqual([]);
+    expect(titles(await b.api.list(bob, { kind: "feature" }))).toEqual(["Same old thing"]);
   });
 
   it("shows author names only with showAuthors and resolveNames", async () => {

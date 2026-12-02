@@ -1,6 +1,6 @@
 /**
- * The operator tools of `<feedback-board>`: Hide, Publish, Stage, Duplicate and
- * the card's context, per card. `element.ts` loads this module with `import()`
+ * The operator tools of `<feedback-board>`: Hide, Publish, Stage, "Merge into"
+ * (a picker over similar-card search, FB-0014) and the card's context, per card. `element.ts` loads this module with `import()`
  * the first time a snapshot says the viewer is an operator, so other users
  * never download it. It imports types only, so bundlers emit it as one chunk
  * with no code shared with the element; the DOM helpers come from the element.
@@ -29,7 +29,7 @@ export interface OperatorView {
   el: HTMLElement;
   /** `allowed`: the actions the server allows; `open`: the card's details are shown. */
   update(card: Card, allowed: OperatorAction[], open: boolean): void;
-  /** Fills the stage and duplicate selects (on opening the details). */
+  /** Fills the selects and searches merge targets (on opening the details). */
   selects(): void;
 }
 
@@ -49,40 +49,62 @@ export function operatorView(host: OperatorHost, first: Card): OperatorView {
   const stageLabel = h("span");
   const stageSel = h("select", { part: "input", change: () => host.act("stage", () => host.client().operator.setStage(cid, stageSel.value as Stage)) });
   const stageRow = h("label", {}, stageLabel, stageSel);
-  const dupLabel = h("span");
+  const mergeLabel = h("span");
   const filterLabel = h("span");
-  const dupFilter = h("input", { part: "input", input: () => dupOptions() });
-  const dupSel = h("select", { part: "input", change: () => host.act("duplicate", () => (dupSel.value ? host.client().operator.merge(cid, dupSel.value) : host.client().operator.unmerge(cid))) });
-  const dupRow = h("div", {}, h("label", {}, filterLabel, dupFilter), h("label", {}, dupLabel, dupSel));
+  const mergeFilter = h("input", { part: "input", input: () => search(300) });
+  const mergeSel = h("select", { part: "input", change: onMerge });
+  const mergeRow = h("div", {}, h("label", {}, filterLabel, mergeFilter), h("label", {}, mergeLabel, mergeSel));
+  let targets: Card[] = [];
+  let seq = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** The merge targets were searched since the details last opened. */
+  let searched = false;
   const ctxHead = h("p", { class: "note" });
   const ctx = h("dl");
-  const el = h("div", { class: "more" }, opHead, h("div", { class: "row" }, hideBtn, pubBtn), stageRow, dupRow, ctxHead, ctx);
+  const el = h("div", { class: "more" }, opHead, h("div", { class: "row" }, hideBtn, pubBtn), stageRow, mergeRow, ctxHead, ctx);
 
-  /** Fills the stage and duplicate selects, leaving a focused one alone. */
-  function selects() {
+  function onMerge() {
+    const into = mergeSel.value;
+    if (into) host.act("merge", () => host.client().operator.merge(cid, into));
+    else if (card.mergedInto) host.act("merge", () => host.client().operator.unmerge(cid));
+  }
+  /** Similar-card search for merge targets: the filter text, else the card's title. */
+  function search(wait: number) {
+    clearTimeout(timer);
+    const n = ++seq;
+    timer = setTimeout(async () => {
+      const r = await host.client().operator.mergeTargets(cid, mergeFilter.value.trim() || card.title);
+      if (n !== seq) return;
+      targets = r.ok ? r.value : [];
+      if (root.activeElement !== mergeSel) mergeOptions();
+    }, wait);
+  }
+  /** Fills the stage and merge selects, leaving a focused one alone. */
+  function fill() {
     if (root.activeElement !== stageSel) {
       stageSel.replaceChildren(...STAGES.map((st) => h("option", { value: st }, host.client().stageName(kind, st))));
       stageSel.value = card.stage;
     }
-    if (root.activeElement !== dupSel && root.activeElement !== dupFilter) dupOptions();
+    if (root.activeElement !== mergeSel && root.activeElement !== mergeFilter) mergeOptions();
   }
-  function dupOptions() {
+  function mergeOptions() {
     const u = host.ui();
-    const q = dupFilter.value.trim().toLowerCase();
+    const now = card.mergedInto;
     // Titles become text nodes (append of a string), never HTML.
-    dupSel.replaceChildren(
-      h("option", { value: "" }, m(u.operator.duplicateNone)),
-      ...host
-        .snapshot()
-        .lists[kind].cards.filter((x) => x.id !== cid && (x.id === card.mergedInto?.id || x.title.toLowerCase().includes(q)))
-        .map((x) => h("option", { value: x.id }, x.title)),
+    mergeSel.replaceChildren(
+      h("option", { value: "" }, m(u.operator.mergeNone)),
+      ...(now ? [now, ...targets.filter((x) => x.id !== now.id)] : targets).map((x) => h("option", { value: x.id }, x.title)),
     );
-    dupSel.value = card.mergedInto?.id ?? "";
+    mergeSel.value = now?.id ?? "";
   }
 
   return {
     el,
-    selects,
+    selects() {
+      fill();
+      searched = !mergeRow.hidden;
+      if (searched) search(0);
+    },
     update(x, allowed, open) {
       card = x;
       const u = host.ui();
@@ -91,12 +113,19 @@ export function operatorView(host: OperatorHost, first: Card): OperatorView {
       text(hideBtn, m(x.hidden ? u.operator.unhide : u.operator.hide));
       pubBtn.hidden = !allowed.includes("publish");
       text(pubBtn, m(x.published ? u.operator.unpublish : u.operator.publish));
-      stageRow.hidden = !allowed.includes("stage");
+      // A merged card shows the stage of the card it was merged into.
+      stageRow.hidden = !allowed.includes("stage") || !!x.mergedInto;
       text(stageLabel, m(u.operator.stage));
-      dupRow.hidden = !allowed.includes("duplicate");
-      text(dupLabel, m(u.operator.duplicate));
-      text(filterLabel, m(u.operator.duplicateFilter));
-      if (open && allowed.length) selects();
+      mergeRow.hidden = !allowed.includes("merge");
+      text(mergeLabel, m(u.operator.merge));
+      text(filterLabel, m(u.operator.mergeFilter));
+      if (open && allowed.length) fill();
+      // Details opened before this view existed (the chunk was still loading): search now.
+      if (open && !searched && !mergeRow.hidden) {
+        searched = true;
+        search(0);
+      }
+      if (!open) searched = false;
       const context = host.snapshot().info?.operator ? x.context : null;
       ctxHead.hidden = ctx.hidden = !context || !Object.keys(context).length;
       text(ctxHead, m(u.operator.context));

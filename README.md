@@ -322,7 +322,8 @@ if (!result.ok) show(result.error.message);         // or translate result.error
 
 - Create one client per page or per user, never at module level (on a server it would mix users). Creating a client never fetches.
 - Every mutation (`create`, `edit`, `remove`, `vote`, `markSeen`, `operator.*`) resolves `{ ok: true, value }` or `{ ok: false, error }` and never rejects. `error.code` is one of `invalid`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `limit`, `rate`, `network`, `server`; `error.detail` carries the server's field, max, limit and `retryAfter`.
-- Votes: at most one request per card in flight; quick clicks end in the last click's state; a failure restores the server's last values.
+- Votes: at most one request per card in flight; quick clicks end in the last click's state; a failure restores the server's last values. A vote on a merged card goes to the card it was merged into (`voteTarget(card)` names it), unless the user voted on the merged card itself: removing that vote stays on the merged card. When the server says a card was merged meanwhile (`conflict` with `detail.mergedInto`), the store votes on the target and reloads the list.
+- Operators: `operator.hide`, `publish`, `setStage`, `merge(cardId, into)`, `unmerge(cardId)`, `mergeTargets(cardId, text)` (similar search without the card itself and merged cards) and `createTeamCard({ kind, title, body? })` (a card written by the team: published at once, author `"team"`). `operatorActions(info)` lists what the server allows: `hide` and `merge` always, `publish` and `stage` only without a tracker.
 - `setHintText(kind, text)`: similar cards after 300 ms without typing (3 characters minimum), older requests aborted, a small cache.
 - `create` sends the client's locale and context (viewport and user agent automatically, plus your `context` option, e.g. the page URL; `context: false` sends none).
 - Every write is sent as `content-type: application/json`; the server relies on that against cross-site form posts. If you wrap `fetch`, keep the header.
@@ -353,7 +354,7 @@ Put `BoardProvider` in the layout (a client component) so a nav badge (`useUpdat
 
 ### Web component
 
-`feedback-board/element` registers `<feedback-board>`: the whole board (Feature requests, Bug reports, Changelog) in one tag, built on the client store. Under 16 KB min+gzip including the store and English. The operator controls (Hide, Publish, Stage, Duplicate, the card context) are a separate module the element loads with `import()` the first time the server says the viewer is an operator (under 2 KB more); other users never download it. Bundlers emit it as its own chunk, so serve it next to the element. If it cannot load, the element fires `board-error` with `action: "operator"` and tries again on `reload()`.
+`feedback-board/element` registers `<feedback-board>`: the whole board (Feature requests, Bug reports, Changelog) in one tag, built on the client store. Under 16 KB min+gzip including the store and English. The operator controls (Hide, Publish, Stage, "Merge into", the card context) are a separate module the element loads with `import()` the first time the server says the viewer is an operator (under 2 KB more); other users never download it. Bundlers emit it as its own chunk, so serve it next to the element. If it cannot load, the element fires `board-error` with `action: "operator"` and tries again on `reload()`.
 
 ```html
 <script type="module">import "feedback-board/element";</script>
@@ -370,6 +371,8 @@ Put `BoardProvider` in the layout (a client component) so a nav badge (`useUpdat
 | `tab` | `tab` (reflected) | `"feature"`, `"bug"` or `"changelog"`; an unconfigured value falls back to the first tab. |
 
 Methods: `reload()`, `compose(kind?)`. Events (`bubbles`, `composed`, after the server confirmed): `card-created` `{ card }`, `card-edited` `{ card }`, `card-removed` `{ cardId, kind }`, `vote-changed` `{ cardId, votedByMe, voters }`, `operator-action` `{ cardId, action, card }`, `updates-seen` `{ cardIds?, unread }`, `tab-changed` `{ tab }`, `board-error` `{ action, error }`. Tabs, kinds, limits, "Share on the public board" default and operator controls come from the server's config; the element has no attributes that change behaviour.
+
+A merged card shows "Merged into X (stage)" as a button that moves focus to X, sits in X's stage column (part `card-merged`), and its vote button shows and votes on X. Cards written by the team show "by the team" where authors are shown. "Merge into" offers the cards the similar search finds for the card's title (or the filter text); its empty choice unmerges. `operator-action` reports merge and unmerge as `action: "merge"`.
 
 Importing the element where `HTMLElement` does not exist (Node, server rendering) is safe: it registers only in a browser.
 

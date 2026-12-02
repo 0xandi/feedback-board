@@ -159,10 +159,15 @@ export function shownToOthers(card: LockedCard, visibility: Record<CardKind, Vis
   return card.shareable && (mode === "public" || (mode === "resolved" && card.stage === "done"));
 }
 
-/** Other users' done or closed cards older than 90 days drop out of lists. */
+/**
+ * Other users' done or closed cards older than 90 days drop out of lists. A
+ * merged card goes by the stage it shows, that of the card it was merged into
+ * (`m`), so it drops out together with that card.
+ */
 function recentSql(p: Params, v: Viewer): string {
   return `(c.author_id IS NOT DISTINCT FROM ${p.add(v.userId)}
-    OR c.stage NOT IN ('done','closed') OR c.stage_changed_at >= now() - interval '${RECENT_DAYS} days')`;
+    OR coalesce(m.stage, c.stage) NOT IN ('done','closed')
+    OR coalesce(m.stage_changed_at, c.stage_changed_at) >= now() - interval '${RECENT_DAYS} days')`;
 }
 
 /** Card columns of `c`, with the card it was merged into (`m`, joined by `FROM_CARDS`). */

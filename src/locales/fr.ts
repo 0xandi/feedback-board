@@ -83,7 +83,7 @@ const fr = {
       private: "Seuls vous et l'équipe pouvez la voir",
       unpublished: "Non publiée",
       hidden: "Masquée",
-      duplicate: ({ title }) => (title ? `Doublon de ${title}` : "Doublon"),
+      byTeam: "par l'équipe",
       updated: ({ stage }) => `Passée à ${stage}`,
       by: ({ name }) => `par ${name}`,
       details: "Détails",
@@ -96,7 +96,10 @@ const fr = {
       banner: ({ n }, intl) =>
         intl.plural(n, { one: "# carte que vous suivez a changé", other: "# cartes que vous suivez ont changé" }),
       markAll: "Tout marquer comme vu",
+      merged: ({ title }) => (title ? `Désormais fusionnée avec ${title}` : "Fusionnée avec une autre carte"),
+      unmerged: ({ title }) => (title ? `N'est plus fusionnée avec ${title}` : "N'est plus fusionnée"),
     },
+    merged: { into: ({ title, stage }) => `Fusionnée avec ${title} (${stage})` },
     operator: {
       heading: "Actions de l'équipe",
       hide: "Masquer",
@@ -104,9 +107,9 @@ const fr = {
       publish: "Publier",
       unpublish: "Dépublier",
       stage: "Étape",
-      duplicate: "Doublon de",
-      duplicateFilter: "Chercher une carte",
-      duplicateNone: "Pas un doublon",
+      merge: "Fusionner avec",
+      mergeFilter: "Chercher une carte",
+      mergeNone: "Non fusionnée",
       context: "Contexte (équipe uniquement)",
     },
     changelog: {

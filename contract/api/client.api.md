@@ -31,6 +31,8 @@ export interface BoardClient {
         setStage(cardId: string, stage: Stage): Promise<Result<Card>>;
         merge(cardId: string, into: string): Promise<Result<Card>>;
         unmerge(cardId: string): Promise<Result<Card>>;
+        mergeTargets(cardId: string, text: string): Promise<Result<Card[]>>;
+        createTeamCard(input: TeamCardInput): Promise<Result<Card>>;
     };
     reload(kind: CardKind): Promise<void>;
     remove(cardId: string): Promise<Result<void>>;
@@ -162,7 +164,7 @@ export interface NewCardInput {
     title: string;
 }
 
-export type OperatorAction = "hide" | "publish" | "stage" | "duplicate";
+export type OperatorAction = "hide" | "publish" | "stage" | "merge";
 
 export function operatorActions(info: ListInfo | null): OperatorAction[];
 
@@ -176,15 +178,19 @@ export type Result<T> = {
     error: ClientError;
 };
 
+export interface TeamCardInput {
+    body?: string;
+    kind: CardKind;
+    title: string;
+}
+
 export interface UiMessages {
     card: {
         mine: Msg;
         private: Msg;
         unpublished: Msg;
         hidden: Msg;
-        duplicate: Msg<{
-            title?: string;
-        }>;
+        byTeam: Msg;
         updated: Msg<{
             stage: string;
         }>;
@@ -228,6 +234,12 @@ export interface UiMessages {
     };
     intro: Msg;
     loading: Msg;
+    merged: {
+        into: Msg<{
+            title: string;
+            stage: string;
+        }>;
+    };
     new: PerKind;
     operator: {
         heading: Msg;
@@ -236,9 +248,9 @@ export interface UiMessages {
         publish: Msg;
         unpublish: Msg;
         stage: Msg;
-        duplicate: Msg;
-        duplicateFilter: Msg;
-        duplicateNone: Msg;
+        merge: Msg;
+        mergeFilter: Msg;
+        mergeNone: Msg;
         context: Msg;
     };
     retry: Msg;
@@ -257,6 +269,12 @@ export interface UiMessages {
     updates: {
         banner: Count;
         markAll: Msg;
+        merged: Msg<{
+            title?: string;
+        }>;
+        unmerged: Msg<{
+            title?: string;
+        }>;
     };
     vote: {
         feature: Msg;
@@ -274,6 +292,8 @@ export interface UpdatesState {
 }
 
 export type VoteCounts = Pick<Card, "voters" | "weight" | "votedByMe">;
+
+export function voteTarget(card: Card): string;
 
 // (No @packageDocumentation comment for this package)
 

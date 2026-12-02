@@ -52,7 +52,8 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: ClientError
 
 export type VoteCounts = Pick<Card, "voters" | "weight" | "votedByMe">;
 export type Busy = "vote" | "edit" | "remove" | "operator";
-export type OperatorAction = "hide" | "publish" | "stage" | "duplicate";
+/** `merge` covers unmerge too (FB-0014). */
+export type OperatorAction = "hide" | "publish" | "stage" | "merge";
 
 export interface ListState {
   phase: Phase;
@@ -144,6 +145,13 @@ export interface NewCardInput {
   shareable?: boolean;
 }
 
+/** A card written by the team (operators only, FB-0014): no context, no fill time. */
+export interface TeamCardInput {
+  kind: CardKind;
+  title: string;
+  body?: string;
+}
+
 /** What the author may change; sent as is. */
 export interface CardEditInput {
   title?: string;
@@ -161,7 +169,10 @@ export interface BoardClient {
   create(input: NewCardInput): Promise<Result<Card>>;
   edit(cardId: string, input: CardEditInput): Promise<Result<Card>>;
   remove(cardId: string): Promise<Result<void>>;
-  /** Optimistic; one request in flight per card, the last intent wins. */
+  /**
+   * Optimistic; one request in flight per card, the last intent wins. On a
+   * merged card the vote goes to the card it was merged into (`voteTarget`).
+   */
   vote(cardId: string, on: boolean): Promise<Result<VoteCounts>>;
   /** Debounced similar-card search while the user types a title. */
   setHintText(kind: CardKind, text: string): void;
@@ -177,6 +188,10 @@ export interface BoardClient {
     /** Merges the card into `into`, or moves it there (FB-0014). */
     merge(cardId: string, into: string): Promise<Result<Card>>;
     unmerge(cardId: string): Promise<Result<Card>>;
+    /** Cards `cardId` can be merged into that match `text`: similar search without the card, merged cards and cards other users cannot see. */
+    mergeTargets(cardId: string, text: string): Promise<Result<Card[]>>;
+    /** Writes a card as the team: published at once, shared, author "team". */
+    createTeamCard(input: TeamCardInput): Promise<Result<Card>>;
   };
   /**
    * Writes server data as ready slices, unless a slice holds data loaded later.
@@ -204,7 +219,15 @@ const HINT_GAP = 1_000;
 
 /** Which operator actions the server allows this user. With a tracker the stage stays with the tracker (FB-0009). */
 export function operatorActions(info: ListInfo | null): OperatorAction[] {
-  return !info?.operator ? [] : info.tracker ? ["hide", "publish"] : ["hide", "publish", "stage", "duplicate"];
+  return !info?.operator ? [] : info.tracker ? ["hide", "publish", "merge"] : ["hide", "publish", "stage", "merge"];
+}
+
+/**
+ * The card a vote on `card` acts on: the card it was merged into, unless the
+ * viewer voted on the merged card itself (that vote can still be removed there).
+ */
+export function voteTarget(card: Card): string {
+  return card.mergedInto && !card.votedByMe ? card.mergedInto.id : card.id;
 }
 
 const list = (): ListState => ({ phase: "idle", reloading: false, cards: [], error: null, loadedAt: null, creating: false, busy: {} });
@@ -214,7 +237,13 @@ const counts = (c: Card): VoteCounts => ({ voters: c.voters, weight: c.weight, v
 interface VoteState {
   confirmed: VoteCounts | null;
   intent: boolean;
-  waiters: ((r: Result<VoteCounts>) => void)[];
+  waiters: ((done: VoteDone) => void)[];
+}
+
+/** A finished vote and the last intent for its card: every waiter gets the same result. */
+interface VoteDone {
+  r: Result<VoteCounts>;
+  intent: boolean;
 }
 
 export function createBoardClient(options: BoardClientOptions): BoardClient {
@@ -355,6 +384,21 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
     return (listRuns[kind] = run);
   }
 
+  /** Sends a new card, inserts it into its list and reloads that list. */
+  async function post(kind: CardKind, body: Record<string, unknown>): Promise<Result<Card>> {
+    setList(kind, { creating: true });
+    const r = await call<{ card: Card }>("POST", "/cards", body);
+    setList(kind, { creating: false }, !r.ok);
+    if (!r.ok) return r;
+    const card = r.value.card;
+    delete fillStart[kind];
+    const l = snap.lists[kind];
+    setList(kind, { cards: [card, ...l.cards.filter((c) => c.id !== card.id)] }, false);
+    client.clearHints(kind);
+    void fetchList(kind);
+    return { ok: true, value: card };
+  }
+
   /** Shared path of edit, remove and operator actions: busy, request, apply, reload. */
   async function mutate(id: string, busy: Busy, method: string, path: string, body?: unknown): Promise<Result<Card>> {
     const kind = getCard(id)?.kind;
@@ -370,6 +414,24 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
     const k = card?.kind ?? kind;
     if (k) void fetchList(k);
     return { ok: true, value: card as Card };
+  }
+
+  /** The optimistic vote on exactly `id`. */
+  function vote(id: string, on: boolean, card: Card | undefined): Promise<VoteDone> {
+    let st = votes.get(id);
+    if (!st && card && card.votedByMe === on) return Promise.resolve({ r: { ok: true, value: counts(card) }, intent: on });
+    const step = on ? 1 : -1;
+    patchCard(id, (c) => (c.votedByMe === on ? c : { ...c, votedByMe: on, voters: c.voters + step, weight: c.weight + step }));
+    return new Promise((resolve) => {
+      if (!st) {
+        st = { confirmed: card ? counts(card) : null, intent: on, waiters: [] };
+        votes.set(id, st);
+        setBusy(id, "vote");
+        void sendVote(id, st);
+      }
+      st.intent = on;
+      st.waiters.push(resolve);
+    });
   }
 
   async function sendVote(id: string, st: VoteState) {
@@ -391,7 +453,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
   function finish(id: string, st: VoteState, r: Result<VoteCounts>) {
     votes.delete(id);
     setBusy(id, null);
-    for (const w of st.waiters) w(r);
+    for (const w of st.waiters) w({ r, intent: st.intent });
   }
 
   function hydrate(data: BoardInitialData, opts: { quiet?: boolean } = {}) {
@@ -452,9 +514,8 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
     },
     reload: fetchList,
 
-    async create(input) {
+    create(input) {
       const { kind } = input;
-      setList(kind, { creating: true });
       const body: Record<string, unknown> = { kind, title: input.title, locale };
       if (input.body !== undefined) body.body = input.body;
       if (input.shareable !== undefined) body.shareable = input.shareable;
@@ -462,16 +523,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
       if (context && Object.keys(context).length) body.context = context;
       const started = fillStart[kind];
       if (started !== undefined) body.fillMs = Math.max(0, Date.now() - started);
-      const r = await call<{ card: Card }>("POST", "/cards", body);
-      setList(kind, { creating: false }, !r.ok);
-      if (!r.ok) return r;
-      const card = r.value.card;
-      delete fillStart[kind];
-      const l = snap.lists[kind];
-      setList(kind, { cards: [card, ...l.cards.filter((c) => c.id !== card.id)] }, false);
-      client.clearHints(kind);
-      void fetchList(kind);
-      return { ok: true, value: card };
+      return post(kind, body);
     },
     edit: (id, input) => mutate(id, "edit", "PATCH", `/cards/${id}`, input),
     async remove(id) {
@@ -482,19 +534,22 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
     vote(id, on) {
       const card = getCard(id);
       if (card?.mine) return Promise.resolve(fail("forbidden"));
-      let st = votes.get(id);
-      if (!st && card && card.votedByMe === on) return Promise.resolve({ ok: true, value: counts(card) });
-      const step = on ? 1 : -1;
-      patchCard(id, (c) => (c.votedByMe === on ? c : { ...c, votedByMe: on, voters: c.voters + step, weight: c.weight + step }));
-      return new Promise((resolve) => {
-        if (!st) {
-          st = { confirmed: card ? counts(card) : null, intent: on, waiters: [] };
-          votes.set(id, st);
-          setBusy(id, "vote");
-          void sendVote(id, st);
-        }
-        st.intent = on;
-        st.waiters.push(resolve);
+      const to = card && voteTarget(card);
+      if (to && to !== id) {
+        const p = client.vote(to, on);
+        // Not in a list (e.g. beyond the done window): reload to show the new count.
+        return getCard(to) ? p : p.finally(() => fetchList(card.kind));
+      }
+      return vote(id, on, card).then(({ r, intent }) => {
+        // A merge this client has not seen yet: the server names the target.
+        const into = !r.ok && r.error.code === "conflict" ? r.error.detail?.mergedInto : undefined;
+        if (!into || into === id) return r;
+        if (card) void fetchList(card.kind);
+        // The last intent wins: every waiter gets the same refusal, so all act on the final intent.
+        // A final "off" leaves things as they were before the first click: nothing to send.
+        if (intent) return client.vote(into, true);
+        const now = getCard(id); // rolled back to the confirmed state
+        return now ? { ok: true as const, value: counts(now) } : r;
       });
     },
 
@@ -583,6 +638,21 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
       setStage: (id, stage) => mutate(id, "operator", "POST", `/cards/${id}/stage`, { stage }),
       merge: (id, into) => mutate(id, "operator", "POST", `/cards/${id}/merge`, { into }),
       unmerge: (id) => mutate(id, "operator", "POST", `/cards/${id}/unmerge`, {}),
+      async mergeTargets(id, text) {
+        const card = getCard(id);
+        if (!card) return fail("not_found");
+        const r = await call<{ cards: Card[] }>("GET", `/similar?kind=${card.kind}&q=${encodeURIComponent(text)}`);
+        if (!r.ok) return r;
+        // Only a card other users see can receive merges (FB-0014). The search runs as a
+        // user, so it also returns the viewer's own cards that others may not see yet;
+        // `shareable` is sent only for those, so other users' cards stay in.
+        const mode = snap.info?.visibility[card.kind];
+        const shown = (x: Card) =>
+          x.published && !x.hidden &&
+          (x.author === "team" || (x.shareable !== false && (mode === "public" || (mode === "resolved" && x.stage === "done"))));
+        return { ok: true, value: r.value.cards.filter((x) => x.id !== id && !x.mergedInto && shown(x)) };
+      },
+      createTeamCard: ({ kind, title, body }) => post(kind, body === undefined ? { kind, title, locale, asTeam: true } : { kind, title, body, locale, asTeam: true }),
     },
 
     hydrate,
