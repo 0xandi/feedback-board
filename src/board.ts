@@ -1,3 +1,4 @@
+import { background, safeReport } from "./background.js";
 import { createChangelogCache } from "./changelog.js";
 import { configFor, resolveConfig, type SpaceConfig } from "./config.js";
 import { BoardError, notFound } from "./errors.js";
@@ -260,34 +261,39 @@ export function createBoard(input: BoardConfig): Board {
   function fire(where: string, cardId: string | undefined, fn: () => unknown) {
     const promise = Promise.resolve()
       .then(fn)
-      .catch((error) => {
-        try {
-          config.onError(error, cardId ? { where, cardId } : { where });
-        } catch {
-          // a throwing onError must not surface either
-        }
-      });
-    try {
-      raw.waitUntil?.(promise);
-    } catch (error) {
-      config.onError(error, { where: "waitUntil" });
-    }
+      .catch((error) => safeReport(config.onError, error, where, cardId));
+    background(promise, raw.waitUntil, config.onError);
   }
 
   /** User objects the handler authenticated with an operator key. Hosts cannot add to it. */
   const keyUsers = new WeakSet<BoardUser>();
 
-  /** `original` is the object the caller passed (a key user), `user` the normalised one for the host. */
-  async function isOperator(user: BoardUser, original: BoardUser = user): Promise<boolean> {
-    if (keyUsers.has(original)) return true;
+  /**
+   * Whether `user` operates `user.space`, the space being read or changed.
+   * `original` is the object the caller passed (a key user, operator of its
+   * own space only), `user` the normalised one for the host.
+   */
+  async function isOperator(user: BoardUser & { space: string }, original: BoardUser = user): Promise<boolean> {
+    if (keyUsers.has(original)) return user.space === spaceOf(original.space);
     return raw.isOperator ? (await raw.isOperator(user)) === true : false;
   }
 
-  /** As `userOf`, and not an operator is forbidden. */
-  async function operatorOf(user: BoardUser): Promise<BoardUser & { space: string }> {
+  /** As `userOf` with the space acted in (default the user's), and not an operator of that space is forbidden. */
+  async function operatorOf(user: BoardUser, space?: unknown): Promise<BoardUser & { space: string }> {
     const u = userOf(user);
-    if (!(await isOperator(u, user))) throw new BoardError("forbidden", "Only operators can do this");
-    return u;
+    const forbidden = () => new BoardError("forbidden", "Only operators can do this");
+    let acting: BoardUser & { space: string } = u;
+    if (space !== undefined) {
+      try {
+        acting = { id: u.id, space: spaceOf(space) };
+      } catch (error) {
+        // A bad space is invalid for an operator of the user's own space, forbidden for anyone else.
+        if (!(await isOperator(u, user))) throw forbidden();
+        throw error;
+      }
+    }
+    if (!(await isOperator(acting, user))) throw forbidden();
+    return acting;
   }
 
   async function viewerOf(user: BoardUser & { space: string }, space: string, operator: boolean): Promise<{ viewer: Viewer; sc: SpaceConfig }> {
@@ -325,7 +331,7 @@ export function createBoard(input: BoardConfig): Board {
   }
 
   /** Team cards are changed by operators only: invisible is not_found, visible is forbidden. */
-  async function assertTeamCard(row: CardRow & { visible: boolean }, u: BoardUser, original: BoardUser): Promise<CardRow> {
+  async function assertTeamCard(row: CardRow & { visible: boolean }, u: BoardUser & { space: string }, original: BoardUser): Promise<CardRow> {
     if (!(await isOperator(u, original))) {
       if (row.visible) throw new BoardError("forbidden", "Only operators can change a team card");
       throw notFound();
@@ -339,22 +345,27 @@ export function createBoard(input: BoardConfig): Board {
     return row.card;
   }
 
-  async function operatorAction(
+  /**
+   * `options.body` checks the request body once the caller is known to be an
+   * operator and before the card id or any lock: forbidden, then invalid, then not_found.
+   */
+  async function operatorAction<B = undefined>(
     user: BoardUser,
     cardId: unknown,
-    options: { trackerAllowed: boolean; lockIds?: string[] },
-    action: (q: Sql, row: CardRow, viewer: Viewer) => Promise<CardEvent[]>,
+    options: { trackerAllowed: boolean; lockIds?: string[]; body?: () => B },
+    action: (q: Sql, row: CardRow, viewer: Viewer, body: B) => Promise<CardEvent[]>,
   ): Promise<{ card: Card }> {
     await ensureReady();
     const u = await operatorOf(user);
     if (tracked && !options.trackerAllowed) throw new BoardError("forbidden", "The tracker decides this");
+    const body = options.body ? options.body() : (undefined as B);
     const id = cardIdOf(cardId);
     const { viewer } = await viewerOf(u, u.space, true);
     const events = await transaction(async (q) => {
       await storage.lockGroup(q, [id, ...(options.lockIds ?? [])], viewer.space);
       const row = await storage.get(q, viewer, id, true);
       if (!row) throw notFound();
-      const found = await action(q, row, viewer);
+      const found = await action(q, row, viewer, body);
       await seenByOperator(q, viewer, found);
       return found;
     });
@@ -379,7 +390,8 @@ export function createBoard(input: BoardConfig): Board {
       const u = userOf(user);
       const space = spaceOf(options?.space ?? u.space);
       const kind = kindOf(options?.kind);
-      const operator = await isOperator(u, user);
+      // Operator of the space being read, not of the user's own (FB-0007).
+      const operator = await isOperator({ id: u.id, space }, user);
       const { viewer, sc } = await viewerOf(u, space, operator);
       const rows = await storage.list(viewer, kind);
       if (sc.showAuthors && raw.resolveNames && rows.length > 0) {
@@ -591,9 +603,9 @@ export function createBoard(input: BoardConfig): Board {
 
     async triage(user, options) {
       await ensureReady();
-      const u = await operatorOf(user);
+      const u = await operatorOf(user, isObject(options) ? (options.space ?? undefined) : undefined);
       if (options !== undefined && !isObject(options)) invalid("Send { space?, kind?, limit? }");
-      const space = spaceOf(options?.space ?? u.space);
+      const space = u.space;
       const kind = options?.kind === undefined || options.kind === null ? null : kindOf(options.kind);
       const limit = options?.limit ?? TRIAGE_DEFAULT;
       if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > TRIAGE_MAX) {
@@ -651,9 +663,10 @@ export function createBoard(input: BoardConfig): Board {
       return { unread };
     },
 
-    hide(user, cardId, on = true) {
-      const hidden = booleanOf(on, true, "on");
-      return operatorAction(user, cardId, { trackerAllowed: true }, async (q, row, viewer) => {
+    // Bodies are checked by operatorAction: a non-operator gets forbidden, never invalid.
+    async hide(user, cardId, on = true) {
+      const body = () => booleanOf(on, true, "on");
+      return operatorAction(user, cardId, { trackerAllowed: true, body }, async (q, row, viewer, hidden) => {
         await storage.setHidden(q, row.card.id, hidden);
         // A hidden card's cards stand alone again; a hidden merged card no longer counts (FB-0014).
         const events = await storage.releaseIfNotShown(q, row.card.id, viewer.visibility);
@@ -662,12 +675,16 @@ export function createBoard(input: BoardConfig): Board {
       });
     },
 
-    publish(user, cardId, options = {}) {
-      if (!isObject(options)) invalid("Send { on, title?, body? }", { field: "on" });
-      const published = booleanOf(options.on, true, "on");
-      const title = options.title === undefined ? undefined : titleOf(options.title, limits.titleMax);
-      const body = options.body === undefined ? undefined : bodyOf(options.body, limits.bodyMax);
-      return operatorAction(user, cardId, { trackerAllowed: true }, async (q, row, viewer) => {
+    async publish(user, cardId, options = {}) {
+      const parse = () => {
+        if (!isObject(options)) invalid("Send { on, title?, body? }", { field: "on" });
+        return {
+          published: booleanOf(options.on, true, "on"),
+          title: options.title === undefined ? undefined : titleOf(options.title, limits.titleMax),
+          body: options.body === undefined ? undefined : bodyOf(options.body, limits.bodyMax),
+        };
+      };
+      return operatorAction(user, cardId, { trackerAllowed: true, body: parse }, async (q, row, viewer, { published, title, body }) => {
         // Without a tracker publishing needs the author's consent first. With one the
         // decision is recorded either way and takes effect once the author shares
         // the card; until then it stays invisible to others (FB-0009).

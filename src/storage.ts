@@ -278,7 +278,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
              WHERE person IS DISTINCT FROM (SELECT author_id FROM ${s}.cards WHERE id = $1::uuid) GROUP BY person),
        t AS (SELECT count(*)::int AS n, coalesce(sum(f), 0) AS w FROM d)
        UPDATE ${s}.cards c SET vote_count = t.n, weight = t.w,
-         weight_changed_at = CASE WHEN $2::boolean OR c.vote_count <> t.n OR c.weight <> t.w THEN now() ELSE c.weight_changed_at END
+         weight_changed_at = CASE WHEN $2::boolean OR c.vote_count <> t.n OR c.weight <> t.w THEN clock_timestamp() ELSE c.weight_changed_at END
        FROM t WHERE c.id = $1::uuid`,
       [targetId, touch],
     );
@@ -309,7 +309,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     }
     const from = (await shownStage(q, cardId))!;
     await q(
-      `UPDATE ${s}.cards SET merged_into = $2::uuid, merged_by = $3, weight_changed_at = now(), updated_at = now() WHERE id = $1::uuid`,
+      `UPDATE ${s}.cards SET merged_into = $2::uuid, merged_by = $3, weight_changed_at = clock_timestamp(), updated_at = now() WHERE id = $1::uuid`,
       [cardId, target, by],
     );
     if (old) await recount(q, old, true);
@@ -331,7 +331,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     const old = String(row.merged_into);
     const from = (await shownStage(q, cardId))!;
     await q(
-      `UPDATE ${s}.cards SET merged_into = NULL, merged_by = $2, weight_changed_at = now(), updated_at = now() WHERE id = $1::uuid`,
+      `UPDATE ${s}.cards SET merged_into = NULL, merged_by = $2, weight_changed_at = clock_timestamp(), updated_at = now() WHERE id = $1::uuid`,
       [cardId, by],
     );
     await recount(q, old, true);
@@ -377,17 +377,33 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     return events;
   }
 
+  /**
+   * Serialises one user's writes with forgetUser until the transaction ends.
+   * Taken before any card lock. A hash collision only makes two users wait.
+   */
+  async function lockUser(q: Sql, userId: string) {
+    await q(`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext($1), 2)`, [`${s}:${userId}`]);
+  }
+
   return {
     sql,
     transaction,
     schema: s,
 
+    /**
+     * Operators see every card of their space: the 90-day rule is for other
+     * users. Their list puts the cards the rule keeps first, so old done or
+     * closed cards with votes never push new ones past the limit.
+     */
     list(v: Viewer, kind: CardKind): Promise<CardRow[]> {
+      const oldLast = v.operator
+        ? `(c.stage NOT IN ('done','closed') OR c.stage_changed_at >= now() - interval '${RECENT_DAYS} days') DESC, `
+        : "";
       return select(
         sql,
         v,
-        (p) => `c.kind = ${p.add(kind)} AND ${recentSql(p, v)}`,
-        `ORDER BY c.vote_count DESC, c.created_at DESC LIMIT ${LIST_LIMIT}`,
+        (p) => `c.kind = ${p.add(kind)}${v.operator ? "" : ` AND ${recentSql(p, v)}`}`,
+        `ORDER BY ${oldLast}c.vote_count DESC, c.created_at DESC LIMIT ${LIST_LIMIT}`,
       );
     },
 
@@ -495,6 +511,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
      * cap, which rolls the increment back.
      */
     async countAction(q: Sql, userId: string, action: "create" | "vote" | "operator" | "similar", window: "1 day" | "1 minute") {
+      await lockUser(q, userId);
       const [row] = await q(
         `INSERT INTO ${s}.rate_limits AS r (user_id, action, window_start, count)
          VALUES ($1, $2, now(), 1)
@@ -574,7 +591,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       }
       await q(
         `UPDATE ${s}.cards SET vote_count = vote_count + $2::int, weight = weight + $2::int * $3::numeric,
-           weight_changed_at = now() WHERE id = $1::uuid`,
+           weight_changed_at = clock_timestamp() WHERE id = $1::uuid`,
         [cardId, on ? 1 : -1, String(row.factor)],
       );
       if (card?.merged_into != null) await recount(q, String(card.merged_into));
@@ -660,10 +677,14 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
     /**
      * FB-0011, inside the caller's transaction: votes (lowering counts and
      * weights), follows, rate-limit rows and unpublished cards go; published
-     * cards lose their author. Returns the refs of deleted filed cards.
+     * cards lose their author, context, locale and fill time. Returns the
+     * refs of deleted filed cards.
      */
     async forgetUser(q: Sql, userId: string): Promise<ForgetResult & { withdrawRefs: string[] }> {
-      // The cards whose votes, author or count change, locked first like any other change.
+      // Every write by the user counts an action, which takes this lock before any card: the same
+      // order here, so forgetUser neither deadlocks with a vote nor misses one (a first vote included).
+      await lockUser(q, userId);
+      // The cards whose votes, author or count change, locked in id order like any other change.
       const touched = await q(
         `SELECT card_id AS id FROM ${s}.votes WHERE user_id = $1 UNION SELECT id FROM ${s}.cards WHERE author_id = $1`,
         [userId],
@@ -681,7 +702,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
         `WITH d AS (DELETE FROM ${s}.votes WHERE user_id = $1 RETURNING card_id, factor),
          g AS (SELECT card_id, count(*)::int AS n, sum(factor) AS w FROM d GROUP BY card_id),
          u AS (UPDATE ${s}.cards c SET vote_count = c.vote_count - g.n, weight = c.weight - g.w,
-                 weight_changed_at = now() FROM g WHERE c.id = g.card_id RETURNING 1)
+                 weight_changed_at = clock_timestamp() FROM g WHERE c.id = g.card_id RETURNING 1)
          SELECT coalesce(sum(n), 0)::int AS n, (SELECT count(*) FROM u)::int AS cards FROM g`,
         [userId],
       );
@@ -692,7 +713,8 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
         [userId],
       );
       const [anonymised] = await q(
-        `WITH u AS (UPDATE ${s}.cards SET author_id = NULL, updated_at = now() WHERE author_id = $1 RETURNING 1)
+        `WITH u AS (UPDATE ${s}.cards SET author_id = NULL, context = NULL, locale = NULL, fill_ms = NULL, updated_at = now()
+                    WHERE author_id = $1 RETURNING 1)
          SELECT count(*)::int AS n FROM u`,
         [userId],
       );

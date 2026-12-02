@@ -453,8 +453,9 @@ describe("one lock order (no deadlocks on Postgres)", () => {
     return { b, txs };
   }
   const isGroupLock = (t: string) => t.includes("OR merged_into = ANY($1::uuid[])");
+  // A user's rate-limit row is locked before the cards (vote, forgetUser), so it does not count here.
   const locksCards = (t: string) =>
-    /FOR UPDATE/.test(t) || /UPDATE \S+\.cards\b/.test(t) || /DELETE FROM \S+\.(cards|votes)\b/.test(t) || /INSERT INTO \S+\.votes\b/.test(t);
+    (/FOR UPDATE/.test(t) && !/\.rate_limits\b/.test(t)) || /UPDATE \S+\.cards\b/.test(t) || /DELETE FROM \S+\.(cards|votes)\b/.test(t) || /INSERT INTO \S+\.votes\b/.test(t);
 
   it("every transaction that changes a card or its votes locks the card group first", async () => {
     const { b, txs } = recorded();

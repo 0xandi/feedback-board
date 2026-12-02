@@ -7,8 +7,10 @@ import {
   type Sql,
   type Tracker,
   type TrackerStatus,
+  type Transaction,
   type WeightSnapshot,
 } from "../src/index.js";
+import { usingPostgres } from "./db.js";
 import { OUTCOME_UNKNOWN } from "../src/sync.js";
 import { exponential } from "../src/trackers/exponential.js";
 import { githubIssues } from "../src/trackers/github.js";
@@ -930,6 +932,60 @@ describe("weight snapshots", () => {
     await b.api.forgetUser("alice");
     await sync(b);
     expect(tracker.pushed.map((p) => p[0]!.voters)).toEqual([2, 1]);
+  });
+
+  it("pushes a vote whose transaction began before a push of a later change", async () => {
+    // Inside the next transaction, before the vote: a later change is pushed meanwhile.
+    let pushMeanwhile = false;
+    const held: Transaction = (fn) =>
+      transaction(async (q) => {
+        if (pushMeanwhile) {
+          pushMeanwhile = false;
+          await q(`SELECT pg_sleep(0.02)`, []);
+          await q(`UPDATE ${S}.cards SET weight_pushed_at = clock_timestamp() WHERE weight_pushed_at IS NOT NULL`, []);
+        }
+        return fn(q);
+      });
+    const { b, tracker } = await setup({ transaction: held });
+    const { card, ref } = await filedCard(b);
+    await publish(b, tracker, ref);
+    await b.api.vote(bob, card.id, true);
+    expect(await sync(b)).toMatchObject({ weights: 1 });
+    pushMeanwhile = true;
+    await b.api.vote(carol, card.id, true);
+    expect(await sync(b)).toMatchObject({ weights: 1 });
+    expect(tracker.pushed.map((p) => p[0]!.voters)).toEqual([1, 2]);
+  });
+
+  it.skipIf(!usingPostgres)("pushes the later commit of two overlapping votes on the next run (real Postgres)", async () => {
+    let gate: { begun: () => void; release: Promise<void> } | undefined;
+    const held: Transaction = (fn) =>
+      transaction(async (q) => {
+        const g = gate;
+        gate = undefined;
+        if (g) {
+          await q(`SELECT now()`, []);
+          g.begun();
+          await g.release;
+        }
+        return fn(q);
+      });
+    const { b, tracker } = await setup({ transaction: held });
+    const { card, ref } = await filedCard(b);
+    await publish(b, tracker, ref);
+    let begun!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((r) => (begun = r));
+    gate = { begun, release: new Promise<void>((r) => (release = r)) };
+    // Bob's vote transaction begins first and waits; Carol's commits and is pushed meanwhile.
+    const late = b.api.vote(bob, card.id, true);
+    await started;
+    await b.api.vote(carol, card.id, true);
+    expect(await sync(b)).toMatchObject({ weights: 1 });
+    release();
+    await late;
+    expect(await sync(b)).toMatchObject({ weights: 1 });
+    expect(tracker.pushed.map((p) => p[0]!.voters)).toEqual([1, 2]);
   });
 
   it("pushes nothing for a tracker without weight capability", async () => {

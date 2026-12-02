@@ -72,6 +72,21 @@ describe("create", () => {
     expect((await b.api.list(alice, { kind: "feature" })).cards).toHaveLength(1);
   });
 
+  it("a throwing waitUntil plus a throwing onError does not reject create", async () => {
+    const onError = vi.fn(() => {
+      throw new Error("onError broke");
+    });
+    const waitUntil = () => {
+      throw new Error("waitUntil broke");
+    };
+    const b = await board({ onCardCreated: vi.fn(), onUpdate: vi.fn(), onError, waitUntil });
+    const { card: created } = await b.api.create(alice, card("Still created"));
+    expect(created.title).toBe("Still created");
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "waitUntil broke" }), { where: "waitUntil" });
+    await expect(b.api.list(alice, { kind: "feature" })).resolves.toBeDefined();
+    await expect(b.api.setStage(op, created.id, "planned")).resolves.toBeDefined();
+  });
+
   it("refuses kinds the board does not take", async () => {
     const b = await board({ kinds: ["bug"] });
     await expect(b.api.create(alice, card("A feature"))).rejects.toMatchObject({ code: "invalid", detail: { field: "kind" } });

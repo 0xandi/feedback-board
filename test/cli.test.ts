@@ -172,7 +172,7 @@ describe("cli read commands", () => {
     expect(human.out).toContain(`<user-content id="${dup.id}">\nNight theme\n</user-content>`);
   });
 
-  it("a prefix finds an old closed card that the lists leave out, also for actions", async () => {
+  it("a prefix finds an old closed card, which operator lists keep too, also for actions", async () => {
     const { b, run } = await setup();
     const id = "cccccccc-0000-4000-8000-000000000001";
     await sql(
@@ -180,7 +180,7 @@ describe("cli read commands", () => {
        VALUES ($1, 'alice', 'feature', 'Old idea', 'closed', now() - interval '200 days', now() - interval '300 days')`,
       [id],
     );
-    expect((await b.api.list(op, { kind: "feature" })).cards.map((c) => c.id)).not.toContain(id);
+    expect((await b.api.list(op, { kind: "feature" })).cards.map((c) => c.id)).toContain(id);
     const shown = await run(["show", "cccccccc", "--json"]);
     expect(shown.code).toBe(0);
     expect(shown.json().cards[0]).toMatchObject({ id, untrustedTitle: "Old idea", stage: "closed" });
