@@ -213,10 +213,28 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
       );
     },
 
-    /** The cards merged into `id` in the viewer's space, oldest first. */
+    /**
+     * Up to two ids in the space starting with `prefix` (hex and hyphens only,
+     * so no LIKE wildcards), whatever their visibility or age: for operators.
+     */
+    async idsStartingWith(space: string, prefix: string): Promise<string[]> {
+      const rows = await sql(
+        `SELECT id FROM ${s}.cards WHERE space = $1 AND id::text LIKE $2 ORDER BY id LIMIT 2`,
+        [space, `${prefix}%`],
+      );
+      return rows.map((r) => String(r.id));
+    },
+
+    /**
+     * The cards merged into `id` in the viewer's space, oldest first. Every
+     * card is user-written today, also those with a NULL author_id (a
+     * forgotten user's text), so `author` is always "user" and the CLI wraps
+     * the title as untrusted. Team cards must bring their own marker column
+     * and map it here; a NULL author_id alone never means "team".
+     */
     async mergedInto(v: Viewer, id: string): Promise<{ id: string; title: string; author: "user" | "team" }[]> {
       const rows = await sql(
-        `SELECT id, title FROM ${s}.cards WHERE duplicate_of = $1 AND space = $2 ORDER BY created_at, id`,
+        `SELECT id, title FROM ${s}.cards WHERE duplicate_of = $1::uuid AND space = $2 ORDER BY created_at, id`,
         [id, v.space],
       );
       return rows.map((r) => ({ id: String(r.id), title: String(r.title), author: "user" as const }));

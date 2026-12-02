@@ -359,7 +359,7 @@ export interface BoardConfig {
    * signed-in operator. Usually `parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS)`.
    */
   operatorKeys?: OperatorKey[];
-  /** Runs after every request made with a known operator key (a log). Never fails the request. */
+  /** Runs after every request made with `Bearer fbk_...`, valid or not (a log). Never fails the request. */
   onOperatorRequest?: (request: OperatorRequest) => void | Promise<void>;
 }
 
@@ -375,10 +375,10 @@ export interface OperatorKey {
   readOnly?: boolean;
 }
 
-/** What `onOperatorRequest` receives for each request made with a known operator key. */
+/** What `onOperatorRequest` receives for each request made with `Authorization: Bearer fbk_...`. */
 export interface OperatorRequest {
-  /** The key's name. */
-  key: string;
+  /** The key's name; null when the token matches no configured key (unknown, malformed or removed). Such requests get 401. */
+  key: string | null;
   method: string;
   /** The request path as received (without the query). */
   path: string;

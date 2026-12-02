@@ -300,7 +300,7 @@ export interface OperatorKey {
 
 export interface OperatorRequest {
     cardId?: string;
-    key: string;
+    key: string | null;
     method: string;
     path: string;
     status: number;

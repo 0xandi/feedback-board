@@ -8,7 +8,8 @@
  * Operator keys (FB-0013): `Authorization: Bearer fbk_...` replaces `getUser`
  * and `isOperator` for that request. The request acts as `key:<name>` in the
  * space of the `X-Feedback-Board-Space` header (default "default"), is counted
- * per key per minute and reported to `onOperatorRequest`. Read-only keys reach
+ * per key per minute. Every `Bearer fbk_` request, also with an unknown key,
+ * is reported to `onOperatorRequest`. Read-only keys reach
  * GET routes only; no key reaches a delete route or /sync.
  */
 import type { BoardApi, KeyAccess } from "./board.js";
@@ -19,14 +20,16 @@ import type { BoardUser, CardKind, OperatorKey, Stage } from "./types.js";
 
 const MAX_BODY = 64 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ID_PREFIX = /^[0-9a-f-]{8,35}$/i;
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Body = Record<string, unknown>;
 type Call = (ctx: { user: BoardUser; id: string; url: URL; body: Body }) => Promise<unknown>;
 
 interface Route {
-  /** Trailing segments; ":id" is a card id. */
+  /** Trailing segments; ":id" is a card id. `prefix`: ":id" may also be a unique id prefix (operators). */
   path: string[];
+  prefix?: true;
   /** `key: false`: never reachable with an operator key (FB-0013). */
   methods: Partial<Record<Method, { call: Call; status?: number; cache?: string; key?: false }>>;
 }
@@ -43,6 +46,7 @@ export function routes(api: BoardApi, options: { changelog?: boolean } = {}): Ro
     },
     {
       path: ["cards", ":id"],
+      prefix: true,
       methods: {
         GET: { call: ({ user, id }) => api.get(user, id) },
         PATCH: { call: ({ user, id, body }) => api.edit(user, id, body) },
@@ -126,7 +130,7 @@ function match(route: Route, segments: string[]): { id: string } | null {
     const want = route.path[i]!;
     const got = tail[i]!;
     if (want === ":id") {
-      if (!UUID.test(got)) return null;
+      if (!UUID.test(got) && !(route.prefix && ID_PREFIX.test(got))) return null;
       id = got;
     } else if (want !== got) return null;
   }
@@ -198,7 +202,7 @@ export function createHandler({ api, config, keys }: { api: BoardApi; config: Re
       if (key) await keys.countRequest(key.name);
       const found = table.map((route) => ({ route, m: match(route, segments) })).find((r) => r.m !== null);
       if (!found) throw new BoardError("not_found", "Not found");
-      if (found.m!.id) cardId = found.m!.id.toLowerCase();
+      if (UUID.test(found.m!.id)) cardId = found.m!.id.toLowerCase();
       const entry = found.route.methods[method];
       if (!entry) {
         const response = json(405, { error: { code: "invalid", message: "Method not allowed" } }, {
@@ -223,13 +227,14 @@ export function createHandler({ api, config, keys }: { api: BoardApi; config: Re
 
   /** A request with `Authorization: Bearer fbk_...`. */
   async function keyed(request: Request, url: URL, segments: string[], method: Method, token: string): Promise<Response> {
-    if (operatorKeys.length === 0) return badKey();
-    const key = await keyOf(token);
-    if (!key) return badKey();
+    // Unknown, malformed, removed and expired keys are reported too (key: null
+    // for the first three), so a leaked or guessed key shows up in the log.
+    let key: OperatorKey | null = null;
     let status = 500;
     let cardId: string | undefined;
     try {
-      if (isExpired(key)) {
+      key = operatorKeys.length === 0 ? null : await keyOf(token);
+      if (!key || isExpired(key)) {
         status = 401;
         return badKey();
       }
@@ -241,7 +246,7 @@ export function createHandler({ api, config, keys }: { api: BoardApi; config: Re
       return result.response;
     } finally {
       if (onOperatorRequest) {
-        const event = { key: key.name, method, path: url.pathname, ...(cardId ? { cardId } : {}), status };
+        const event = { key: key?.name ?? null, method, path: url.pathname, ...(cardId ? { cardId } : {}), status };
         keys.fire("onOperatorRequest", cardId, () => onOperatorRequest(event));
       }
     }

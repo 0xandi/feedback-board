@@ -103,6 +103,8 @@ const TRIAGE_DEFAULT = 20;
 const TRIAGE_MAX = 100;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A card id prefix an operator may give instead of the full id (the CLI, FB-0013). */
+const ID_PREFIX = /^[0-9a-f-]{8,35}$/i;
 const CONTEXT_KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
 const LOCALE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
 const MIN_TITLE = 3;
@@ -271,6 +273,14 @@ export function createBoard(input: BoardConfig): Board {
     const own = assertAuthor(row, userId);
     if (!own.card.editable) throw new BoardError("conflict", "This card can no longer be changed");
     return own;
+  }
+
+  /** The one card id in the space that starts with `prefix`; none is not_found, several is conflict. */
+  async function idOfPrefix(space: string, prefix: string): Promise<string> {
+    const ids = await storage.idsStartingWith(space, prefix);
+    if (ids.length === 0) throw notFound();
+    if (ids.length > 1) throw new BoardError("conflict", `Several cards start with ${prefix}; give more characters`);
+    return ids[0]!;
   }
 
   async function readCard(viewer: Viewer, id: string, q: Sql = sql): Promise<Card> {
@@ -487,8 +497,10 @@ export function createBoard(input: BoardConfig): Board {
     async get(user, cardId) {
       await ensureReady();
       const u = await operatorOf(user);
-      const id = cardIdOf(cardId);
       const { viewer } = await viewerOf(u, u.space, true);
+      const id = typeof cardId === "string" && ID_PREFIX.test(cardId) && !UUID.test(cardId)
+        ? await idOfPrefix(viewer.space, cardId.toLowerCase())
+        : cardIdOf(cardId);
       const card = await readCard(viewer, id);
       return { card, merged: await storage.mergedInto(viewer, id) };
     },

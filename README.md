@@ -216,17 +216,19 @@ import { parseOperatorKeys } from "feedback-board";
 createBoard({ ..., operatorKeys: parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS) });
 ```
 
-A request with `Authorization: Bearer fbk_...` then acts as operator `key:<name>` in the space of the `X-Feedback-Board-Space` header (default `default`), without `getUser` or `isOperator`. Without configured keys such a request gets 401. Read-only keys reach GET routes only (403 otherwise); no key reaches `DELETE /cards/:id` or `/sync`, and `forgetUser`, `exportUser` and `importCards` have no route. Each key may send `limits.operatorKeyRequestsPerMinute` requests (default 120, then 429), and `onOperatorRequest({ key, method, path, cardId?, status })` logs every request of a known key. Remove a key from the list to revoke it; several keys may be valid at once for rotation.
+A request with `Authorization: Bearer fbk_...` then acts as operator `key:<name>` in the space of the `X-Feedback-Board-Space` header (default `default`), without `getUser` or `isOperator`. Without configured keys such a request gets 401. Read-only keys reach GET routes only (403 otherwise); no key reaches `DELETE /cards/:id` or `/sync`, and `forgetUser`, `exportUser` and `importCards` have no route. Each key may send `limits.operatorKeyRequestsPerMinute` requests (default 120, then 429), and `onOperatorRequest({ key, method, path, cardId?, status })` logs every `Bearer fbk_` request, with `key: null` when the token matches no configured key (so guessed or revoked keys show up too). Remove a key from the list to revoke it; several keys may be valid at once for rotation.
 
 ```sh
 export FEEDBACK_BOARD_URL=https://app.example.com/api/feedback   # or --url; https except localhost
 export FEEDBACK_BOARD_KEY=fbk_...                                   # env only, never a flag
 npx feedback-board new                 # cards waiting for triage
 npx feedback-board top --kind feature  # most wanted
-npx feedback-board show 3f2a1b4c       # full id or a unique prefix of 8+ characters
+npx feedback-board show 3f2a1b4c       # full id or a unique prefix of 8+ characters (any card of the space)
 npx feedback-board similar "dark mode"
 npx feedback-board publish 3f2a1b4c --title "Dark mode"   # also unpublish, hide, unhide, stage <id> <stage>
 ```
+
+`GET /cards/:id` takes the same prefixes for operators (404 for none, 409 for several). `--expires 90d` rounds up to the next 00:00 UTC, so a key works at least that many full days. Global options such as `--json` may come before or after the command.
 
 User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Exit codes: 0 ok, 1 usage, 2 auth, 3 not found or conflict, 4 rate limited, 5 network or server.
 
@@ -362,7 +364,7 @@ English is built in (the store carries kinds, stages and errors; the element add
 | `limits.titleMax` / `bodyMax` | 120 / 4000 | Characters |
 | `limits.operatorKeyRequestsPerMinute` | 120 | Requests per operator key |
 | `operatorKeys` | none | Hashed keys for the CLI: `parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS)` or `[{ name, sha256, expires, readOnly? }]`; `expires` at most one year ahead |
-| `onOperatorRequest` | none | `({ key, method, path, cardId?, status }) => void` after every request of a known operator key |
+| `onOperatorRequest` | none | `({ key, method, path, cardId?, status }) => void` after every `Bearer fbk_` request; `key` is null for an unknown key |
 | `onCardCreated` | none | `(card) => void`, after commit; gets `space`, `authorId` and `context` |
 | `onUpdate` | none | `(card, followers) => void`, once per update-worthy stage change, after commit and never awaited by sync; `card` is the update plus `eventId` and `space`, `followers` are user ids. At most once: the feed is the reliable channel |
 | `onError` | `console.error` | `(error, { where, cardId? })` for hook, sync and changelog source failures |

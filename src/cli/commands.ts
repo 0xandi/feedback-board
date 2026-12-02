@@ -9,7 +9,6 @@ import { UsageError } from "./keys.js";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PREFIX = /^[0-9a-f-]{8,35}$/i;
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const PREFIX_SCAN = 100;
 
 /** A refused request: the route's error code and message, or a network failure. */
 export class RequestError extends Error {
@@ -109,19 +108,27 @@ const triage = (conn: Connection, kind: CardKind | undefined, limit: number) =>
 const list = (conn: Connection, kind: CardKind) => call<{ cards: CliCard[] }>(conn, "GET", `/cards${query({ kind })}`);
 
 /**
- * A full card id, or a unique prefix of at least 8 characters looked up among
- * the cards the read routes return (cards waiting for triage and the lists).
+ * One card by its full id or a unique prefix of at least 8 characters. The
+ * board resolves the prefix over all cards of the space (GET /cards/:id).
  */
-export async function resolveId(conn: Connection, input: string | undefined): Promise<string> {
+async function getCard(conn: Connection, input: string | undefined): Promise<{ card: CliCard; merged: Merged[] }> {
   if (input === undefined) throw new UsageError("Give a card id");
-  if (UUID.test(input)) return input.toLowerCase();
-  if (!PREFIX.test(input)) throw new UsageError("Give a card id or a unique prefix of at least 8 characters");
-  const prefix = input.toLowerCase();
-  const [waiting, features, bugs] = await Promise.all([triage(conn, undefined, PREFIX_SCAN), list(conn, "feature"), list(conn, "bug")]);
-  const ids = new Set([...waiting.cards, ...features.cards, ...bugs.cards].map((c) => c.id).filter((id) => id.startsWith(prefix)));
-  if (ids.size === 0) throw new RequestError("not_found", `No card id starts with ${prefix}`, 404);
-  if (ids.size > 1) throw new RequestError("conflict", `Several cards start with ${prefix}: ${[...ids].join(", ")}; give more characters`, 409);
-  return [...ids][0]!;
+  if (!UUID.test(input) && !PREFIX.test(input)) throw new UsageError("Give a card id or a unique prefix of at least 8 characters");
+  const id = input.toLowerCase();
+  try {
+    return await call<{ card: CliCard; merged: Merged[] }>(conn, "GET", `/cards/${id}`);
+  } catch (error) {
+    if (error instanceof RequestError && error.status === 404 && !UUID.test(id)) {
+      throw new RequestError("not_found", `No card id starts with ${id}`, 404);
+    }
+    throw error;
+  }
+}
+
+/** The full id for a full id or a unique prefix. */
+export async function resolveId(conn: Connection, input: string | undefined): Promise<string> {
+  if (input !== undefined && UUID.test(input)) return input.toLowerCase();
+  return (await getCard(conn, input)).card.id;
 }
 
 export interface Options {
@@ -155,8 +162,7 @@ export const BOARD_COMMANDS: Record<string, (conn: Connection, args: string[], o
   },
 
   async show(conn, args, o) {
-    const id = await resolveId(conn, single(args));
-    const { card, merged } = await call<{ card: CliCard; merged: Merged[] }>(conn, "GET", `/cards/${id}`);
+    const { card, merged } = await getCard(conn, single(args));
     return cardsOutput([card], { ...o, merged });
   },
 
