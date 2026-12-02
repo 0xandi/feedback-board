@@ -676,13 +676,13 @@ export function createBoard(input: BoardConfig): Board {
       await raw.transaction(async (q) => {
         const [row] = await q(
           `SELECT tracker_ref IS NOT NULL AS filed, coalesce(filing_since >= now() - interval '${FILING_LEASE}', false) AS filing
-           FROM ${s}.cards WHERE id = $1 FOR UPDATE`,
+           FROM ${s}.cards WHERE id = $1::uuid FOR UPDATE`,
           [id],
         );
         if (!row) throw notFound();
         if (row.filed) throw new BoardError("conflict", "This card is already filed");
         if (row.filing) throw new BoardError("conflict", "This card is being sent to the team");
-        await q(`UPDATE ${s}.cards SET sync_attempts = 0, sync_error = NULL, next_file_at = NULL, filing_since = NULL WHERE id = $1`, [id]);
+        await q(`UPDATE ${s}.cards SET sync_attempts = 0, sync_error = NULL, next_file_at = NULL, filing_since = NULL WHERE id = $1::uuid`, [id]);
       });
     },
 
