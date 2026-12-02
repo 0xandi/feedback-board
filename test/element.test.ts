@@ -509,17 +509,28 @@ describe("operator mode", () => {
     expect(shown(article(el, "Plain")!)).not.toContain("Team actions");
   });
 
-  it("offers only Hide with a tracker", async () => {
+  it("offers Hide and Publish with a tracker, but no stage or duplicate (FB-0009)", async () => {
     const b = await board({ tracker });
-    await b.api.create(alice, { kind: "feature", title: "Spam", context: { page: "/p" } });
+    const { card } = await b.api.create(alice, { kind: "feature", title: "Spam", context: { page: "/p" } });
     const el = mountEl(clientFor(b, op));
     await vi.waitFor(() => expect(article(el, "Spam")).not.toBeNull());
-    const art = article(el, "Spam")!;
-    button(art, "Details")!.click();
+    const log = events(el, "operator-action");
+    const art = () => article(el, "Spam")!;
+    button(art(), "Details")!.click();
     // The operator tools load with import() on the first operator snapshot.
-    await vi.waitFor(() => expect(button(art, "Hide")).not.toBeNull());
-    expect(button(art, "Publish")).toBeNull();
-    expect(visible(art.querySelector("select"))).toBe(false);
+    await vi.waitFor(() => expect(button(art(), "Hide")).not.toBeNull());
+    expect(visible(art().querySelector("select"))).toBe(false);
+
+    button(art(), "Publish")!.click();
+    await vi.waitFor(() => expect(log.map((e) => e.detail.action)).toEqual(["publish"]));
+    expect(log[0]!.detail).toMatchObject({ cardId: card.id, card: { published: true } });
+    await vi.waitFor(() => expect(button(art(), "Unpublish")).not.toBeNull());
+    expect((await b.api.list(bob, { kind: "feature" })).cards.map((c) => c.id)).toEqual([card.id]);
+
+    button(art(), "Unpublish")!.click();
+    await vi.waitFor(() => expect(log.length).toBe(2));
+    expect(log[1]!.detail).toMatchObject({ action: "publish", card: { published: false } });
+    expect((await b.api.list(bob, { kind: "feature" })).cards).toEqual([]);
   });
 
   it("publishes, sets the stage, marks duplicates and hides without a tracker, with context for the team", async () => {

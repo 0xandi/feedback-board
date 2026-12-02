@@ -192,7 +192,7 @@ describe("operator publish and hide", () => {
     expect(titles(await b.api.list(bob, { kind: "feature" }))).toEqual([]);
   });
 
-  it("refuses non-operators, and publish when a tracker is configured (hide still works)", async () => {
+  it("refuses non-operators, and setStage when a tracker is configured (hide and publish still work)", async () => {
     const tracker = { submit: async () => ({ ref: "r" }), statuses: async () => new Map(), weightCapability: "none" as const };
     const b = await board({ tracker });
     const { card } = await b.api.create(alice, { kind: "feature", title: "Tracked card" });
@@ -202,11 +202,11 @@ describe("operator publish and hide", () => {
       () => b.api.setStage(bob, card.id, "planned"),
       () => b.api.merge(bob, card.id, card.id),
       () => b.api.unmerge(bob, card.id),
-      () => b.api.publish(op, card.id),
       () => b.api.setStage(op, card.id, "planned"),
     ]) {
       await expect(act()).rejects.toMatchObject({ code: "forbidden" });
     }
     await expect(b.api.hide(op, card.id)).resolves.toMatchObject({ card: { hidden: true } });
+    await expect(b.api.publish(op, card.id)).resolves.toMatchObject({ card: { published: true } });
   });
 });

@@ -202,9 +202,9 @@ const HINT_TTL = 60_000;
 /** Least time between two similar searches: at most 60 a minute, the server's default `similarPerMinute`. */
 const HINT_GAP = 1_000;
 
-/** Which operator actions the server allows this user. */
+/** Which operator actions the server allows this user. With a tracker the stage stays with the tracker (FB-0009). */
 export function operatorActions(info: ListInfo | null): OperatorAction[] {
-  return !info?.operator ? [] : info.tracker ? ["hide"] : ["hide", "publish", "stage", "duplicate"];
+  return !info?.operator ? [] : info.tracker ? ["hide", "publish"] : ["hide", "publish", "stage", "duplicate"];
 }
 
 const list = (): ListState => ({ phase: "idle", reloading: false, cards: [], error: null, loadedAt: null, creating: false, busy: {} });

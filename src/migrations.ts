@@ -198,6 +198,19 @@ export const MIGRATIONS: readonly Migration[] = [
       `ALTER TABLE ${s}.card_events ADD COLUMN merged_into uuid`,
     ],
   },
+  {
+    version: 9,
+    name: "operator publish with a tracker",
+    // FB-0009 amendment of 2026-12-01: the operator decision next to the
+    // tracker's state (published_at). operator_published: null follows the
+    // tracker (or, without one, published_at), true published, false
+    // unpublished; sync never changes it. operator_text: an operator rewrote
+    // title or body with publish, so tracker text no longer replaces it.
+    up: (s) => [
+      `ALTER TABLE ${s}.cards ADD COLUMN operator_published boolean`,
+      `ALTER TABLE ${s}.cards ADD COLUMN operator_text boolean NOT NULL DEFAULT false`,
+    ],
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

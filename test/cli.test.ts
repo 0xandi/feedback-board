@@ -284,13 +284,17 @@ describe("cli actions", () => {
     expect(res.err).toMatch(/read-only/);
   });
 
-  it("with a tracker the stage stays with the tracker (exit 3, not an auth error)", async () => {
+  it("with a tracker the stage stays with the tracker (exit 3, not an auth error), publish works (FB-0009)", async () => {
     const tracker: Tracker = { submit: async () => ({ ref: "T-1" }), statuses: async () => new Map(), weightCapability: "none" };
     const { b, run } = await setup({ tracker });
     const { card } = await b.api.create(alice, { kind: "feature", title: "Dark mode" });
     const staged = await run(["stage", card.id, "planned"]);
     expect(staged.code).toBe(3);
     expect(staged.err).toMatch(/tracker decides/);
+    expect((await run(["publish", card.id])).code).toBe(0);
+    expect((await b.api.list(bob, { kind: "feature" })).cards.map((c) => c.id)).toEqual([card.id]);
+    expect((await run(["unpublish", card.id])).code).toBe(0);
+    expect((await b.api.list(bob, { kind: "feature" })).cards).toEqual([]);
     expect((await run(["hide", card.id])).code).toBe(0);
   });
 });

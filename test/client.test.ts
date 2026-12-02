@@ -313,7 +313,7 @@ describe("client store: create, edit, remove, operator", () => {
   it("lists operator actions from the board info", () => {
     expect(operatorActions(null)).toEqual([]);
     expect(operatorActions(info)).toEqual([]);
-    expect(operatorActions({ ...info, operator: true, tracker: true })).toEqual(["hide"]);
+    expect(operatorActions({ ...info, operator: true, tracker: true })).toEqual(["hide", "publish"]);
     expect(operatorActions({ ...info, operator: true })).toEqual(["hide", "publish", "stage", "duplicate"]);
   });
 });

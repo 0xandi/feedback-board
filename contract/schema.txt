@@ -21,6 +21,8 @@ column cards.locale text
 column cards.merged_by text
 column cards.merged_into uuid
 column cards.next_file_at timestamp with time zone
+column cards.operator_published boolean
+column cards.operator_text boolean not null default false
 column cards.published_at timestamp with time zone
 column cards.search_text text not null default ''::text
 column cards.shareable boolean not null default false

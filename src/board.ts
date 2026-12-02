@@ -67,8 +67,11 @@ export interface BoardApi {
   /** Operator, with or without a tracker. `on = false` undoes a hide. */
   hide(user: BoardUser, cardId: string, on?: boolean): Promise<{ card: Card }>;
   /**
-   * Operator, only without a tracker. A rewritten title or body replaces the
-   * card text. Publishing a card its author did not share is a `conflict`.
+   * Operator, with or without a tracker. Without one it sets or clears the
+   * publication; with one it stores the operator decision, which overrides the
+   * tracker and which sync never changes (FB-0009). A rewritten title or body
+   * replaces the card text and wins over text from the tracker. Publishing a
+   * card its author did not share is a `conflict`.
    */
   publish(user: BoardUser, cardId: string, options?: { on?: boolean; title?: string; body?: string }): Promise<{ card: Card }>;
   /** Operator, only without a tracker. Cards merged into it show the new stage. */
@@ -664,14 +667,18 @@ export function createBoard(input: BoardConfig): Board {
       const published = booleanOf(options.on, true, "on");
       const title = options.title === undefined ? undefined : titleOf(options.title, limits.titleMax);
       const body = options.body === undefined ? undefined : bodyOf(options.body, limits.bodyMax);
-      return operatorAction(user, cardId, { trackerAllowed: false }, async (q, row, viewer) => {
-        if (published && !row.card.shareable) {
+      return operatorAction(user, cardId, { trackerAllowed: true }, async (q, row, viewer) => {
+        // Without a tracker publishing needs the author's consent first. With one the
+        // decision is recorded either way and takes effect once the author shares
+        // the card; until then it stays invisible to others (FB-0009).
+        if (published && !tracked && !row.card.shareable) {
           throw new BoardError("conflict", "The author did not share this card");
         }
-        await storage.setPublished(q, row.card.id, published);
+        if (tracked) await storage.setOperatorPublished(q, row.card.id, published);
+        else await storage.setPublished(q, row.card.id, published);
         if (title !== undefined || body !== undefined) {
           await storage.updateText(q, row.card.id, {
-            title, body, searchText: searchText(title ?? row.card.title, body ?? row.card.body),
+            title, body, searchText: searchText(title ?? row.card.title, body ?? row.card.body), byOperator: true,
           });
         }
         // Only a card other users see receives merges (FB-0014).
