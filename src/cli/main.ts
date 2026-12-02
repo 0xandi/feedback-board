@@ -9,6 +9,7 @@
 import { parseArgs, type ParseArgsConfig } from "node:util";
 
 import { baseUrlOf, BOARD_COMMANDS, RequestError, type Connection } from "./commands.js";
+import { runInit, runMigrate } from "./init.js";
 import { createOperatorKey, keyOutput, UsageError } from "./keys.js";
 
 export interface Io {
@@ -17,6 +18,8 @@ export interface Io {
   stdout: { write(text: string): unknown };
   stderr?: { write(text: string): unknown };
   now?: () => Date;
+  /** The project folder for init and migrate; default process.cwd(). */
+  cwd?: string;
 }
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, rate: 4, server: 5 } as const;
@@ -32,6 +35,8 @@ const KIND: Options = { kind: { type: "string" } };
 const LIMIT: Options = { limit: { type: "string" } };
 
 const OPTIONS: Record<string, Options> = {
+  init: { "dry-run": { type: "boolean" } },
+  migrate: { config: { type: "string" } },
   "key create": { name: { type: "string" }, "read-only": { type: "boolean" }, expires: { type: "string" } },
   new: { ...KIND, ...LIMIT },
   top: { ...KIND, ...LIMIT },
@@ -45,6 +50,14 @@ const OPTIONS: Record<string, Options> = {
 };
 
 export const USAGE = `Usage: feedback-board <command> [options]
+
+Setup (in your app's folder):
+  init [--dry-run]              Sets up a Next.js App Router app with Prisma, pg or
+                                postgres.js: route, config, schema, .env.example.
+                                Never overwrites a file.
+  migrate [--config <file>]     Brings the board's tables up to date through your
+                                board config (default lib/feedback-board.ts), e.g.
+                                as a deploy step. Reads .env.local and .env.
 
 Keys (offline):
   key create --name <name> [--read-only] [--expires 90d]
@@ -96,7 +109,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
 
   // Global options may come before the command: `feedback-board --json top`.
   let at = 0;
-  while (at < argv.length && argv[at]!.startsWith("-")) at += argv[at] === "--url" || argv[at] === "--space" ? 2 : 1;
+  while (at < argv.length && argv[at]!.startsWith("-")) at += ["--url", "--space", "--config"].includes(argv[at]!) ? 2 : 1;
   const leading = argv.slice(0, at);
   const words = argv.slice(at);
   const name = words[0] === "key" ? `key ${words[1] ?? ""}`.trim() : words[0];
@@ -115,6 +128,16 @@ export async function main(argv: string[], io: Io): Promise<number> {
     if (v.help) {
       io.stdout.write(USAGE);
       return EXIT.ok;
+    }
+
+    if (name === "init" || name === "migrate") {
+      if (positionals.length > 0) throw new UsageError(`Unexpected argument: ${positionals[0]}`);
+      const root = io.cwd ?? process.cwd();
+      const result = name === "init"
+        ? runInit(root, { dryRun: v["dry-run"] === true, json, now: io.now?.() ?? new Date() })
+        : await runMigrate(root, { json, env: io.env, ...(typeof v.config === "string" ? { config: v.config } : {}) });
+      (result.code === EXIT.ok || json ? io.stdout : stderr).write(result.output);
+      return result.code;
     }
 
     if (name === "key create") {

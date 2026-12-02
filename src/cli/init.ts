@@ -1,0 +1,482 @@
+/**
+ * `feedback-board init` and `feedback-board migrate` (FB-0013): offline setup
+ * commands that read and write the host project, never a running board.
+ *
+ * init detects a Next.js App Router app and its Postgres client (Prisma, `pg`
+ * or postgres.js) and writes the board config, the catch-all route, the schema
+ * (a Prisma migration, or `instrumentation.ts` that runs `migrate()` on server
+ * start) and `.env.example` placeholders. It never overwrites a file: any
+ * existing target stops it before it writes anything.
+ */
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseEnv } from "node:util";
+
+import { schemaSql, SCHEMA_VERSION } from "../migrations.js";
+import { UsageError } from "./keys.js";
+
+export type DbClient = "prisma" | "pg" | "postgres";
+
+export interface Project {
+  /** "src/" when the app lives in src/app, else "". */
+  base: string;
+  nextMajor: number | null;
+  db: DbClient;
+  /** Env variable holding the database URL. */
+  dbEnv: string;
+  prisma?: { major: number; importFrom: string; adapterInstalled: boolean };
+  /** Auth package found in package.json, to point at its recipe. */
+  auth: string | null;
+}
+
+export interface PlannedFile {
+  path: string;
+  action: "create" | "append";
+  content: string;
+}
+
+export interface InitPlan {
+  files: PlannedFile[];
+  /** Files that exist already: init writes nothing while there are any. */
+  conflicts: string[];
+  /** Existing files that already do their job (e.g. an instrumentation.ts that migrates the board). */
+  kept: string[];
+  /** Lines the host adds by hand to an existing instrumentation file. */
+  instrumentationLines?: string;
+  steps: string[];
+  page: { path: string; content: string };
+}
+
+export const ENV_KEYS = ["FEEDBACK_BOARD_KEYS", "FEEDBACK_BOARD_SYNC_SECRET"] as const;
+
+const AUTH_PACKAGES: [pkg: string, label: string][] = [
+  ["next-auth", "Auth.js / NextAuth"],
+  ["@clerk/nextjs", "Clerk"],
+  ["better-auth", "Better Auth"],
+];
+
+const posix = (path: string) => path.split(sep).join("/");
+const isDir = (path: string) => existsSync(path) && statSync(path).isDirectory();
+
+function readJson(path: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/** Major version of an installed package, else of its range in package.json. */
+function majorOf(root: string, pkg: string, range: string | undefined): number | null {
+  const installed = readJson(join(root, "node_modules", pkg, "package.json"))?.version;
+  const text = typeof installed === "string" ? installed : range;
+  const m = text ? /(\d+)\./.exec(text) ?? /(\d+)/.exec(text) : null;
+  return m ? Number(m[1]) : null;
+}
+
+/** Where the Prisma client is imported from, seen from the board config file. */
+function prismaImport(root: string, schema: string, configDir: string): string {
+  const generator = /generator\s+\w+\s*\{([^}]*)\}/.exec(schema)?.[1] ?? "";
+  const provider = /provider\s*=\s*"([^"]+)"/.exec(generator)?.[1] ?? "prisma-client-js";
+  const output = /output\s*=\s*"([^"]+)"/.exec(generator)?.[1];
+  if (!output) return "@prisma/client";
+  // `output` is relative to the schema file; the new generator emits a client.ts entry.
+  const target = resolve(root, "prisma", output, provider === "prisma-client" ? "client" : "");
+  const rel = posix(relative(resolve(root, configDir), target));
+  return rel.startsWith(".") ? rel : `./${rel}`;
+}
+
+/** The project as init sees it, or the reason it cannot set it up (printed as manual steps). */
+export function detect(root: string): { project: Project } | { manual: string } {
+  const pkg = readJson(join(root, "package.json"));
+  if (!pkg) throw new UsageError("Run init in your app's folder: there is no package.json here");
+  const deps: Record<string, string> = {
+    ...(pkg.dependencies as Record<string, string> | undefined),
+    ...(pkg.devDependencies as Record<string, string> | undefined),
+  };
+  const appDir = isDir(join(root, "app")) ? "app" : isDir(join(root, "src", "app")) ? "src/app" : null;
+  if (!deps.next || !appDir) {
+    return { manual: "init sets up Next.js App Router apps (a `next` dependency and an app/ or src/app/ folder)." };
+  }
+  const base = appDir === "src/app" ? "src/" : "";
+  const nextMajor = majorOf(root, "next", deps.next);
+  const auth = AUTH_PACKAGES.find(([name]) => deps[name])?.[1] ?? null;
+
+  const schemaPath = join(root, "prisma", "schema.prisma");
+  if ((deps["@prisma/client"] || deps.prisma) && existsSync(schemaPath)) {
+    const schema = readFileSync(schemaPath, "utf8");
+    const config = existsSync(join(root, "prisma.config.ts")) ? readFileSync(join(root, "prisma.config.ts"), "utf8") : "";
+    const datasource = /datasource\s+\w+\s*\{([^}]*)\}/.exec(schema)?.[1] ?? "";
+    const dbEnv = /env\(\s*["']([A-Za-z0-9_]+)["']\s*\)/.exec(datasource)?.[1]
+      ?? /env\(\s*["']([A-Za-z0-9_]+)["']\s*\)/.exec(config)?.[1]
+      ?? "DATABASE_URL";
+    const major = majorOf(root, "@prisma/client", deps["@prisma/client"] ?? deps.prisma) ?? 7;
+    const importFrom = prismaImport(root, schema, `${base}lib`);
+    return {
+      project: {
+        base, nextMajor, db: "prisma", dbEnv, auth,
+        prisma: { major, importFrom, adapterInstalled: Boolean(deps["@prisma/adapter-pg"]) },
+      },
+    };
+  }
+  if (deps.pg) return { project: { base, nextMajor, db: "pg", dbEnv: "DATABASE_URL", auth } };
+  if (deps.postgres) return { project: { base, nextMajor, db: "postgres", dbEnv: "DATABASE_URL", auth } };
+  return {
+    manual: "init found no Postgres client: Prisma (with prisma/schema.prisma), `pg` or `postgres`. Install one, e.g. `npm install pg`, and run init again.",
+  };
+}
+
+const HEADER = "// Written by `feedback-board init`. Docs: https://github.com/0xandi/feedback-board#readme";
+
+function driverCode(project: Project): string {
+  const url = `process.env.${project.dbEnv}`;
+  switch (project.db) {
+    case "pg":
+      return `import pg from "pg";
+import { createBoard, parseOperatorKeys, type Sql, type Transaction } from "feedback-board";
+
+// One pool per server, also across hot reloads in development.
+// If your app already has a pg Pool, use it here instead.
+const cache = globalThis as typeof globalThis & { feedbackBoardPool?: pg.Pool };
+const pool = (cache.feedbackBoardPool ??= new pg.Pool({ connectionString: ${url} }));
+
+const sql: Sql = (text, params) => pool.query(text, params).then((r) => r.rows);
+
+const transaction: Transaction = async (fn) => {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn((t, p) => client.query(t, p).then((r) => r.rows));
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+`;
+    case "postgres":
+      return `import postgres from "postgres";
+import { createBoard, parseOperatorKeys, type Sql, type Transaction } from "feedback-board";
+
+// One connection pool per server, also across hot reloads in development.
+// If your app already has a postgres.js instance, use it here instead.
+// onnotice: postgres.js would otherwise log every server NOTICE of migrate().
+const cache = globalThis as typeof globalThis & { feedbackBoardDb?: postgres.Sql };
+const db = (cache.feedbackBoardDb ??= postgres(${url} ?? "", { onnotice: () => {} }));
+
+type Params = postgres.ParameterOrJSON<never>[];
+
+const sql: Sql = (text, params) => db.unsafe(text, params as Params);
+
+// begin() unwraps returned arrays, so the result travels in an object.
+const transaction: Transaction = (fn) =>
+  db.begin(async (tx) => ({ result: await fn((t, p) => tx.unsafe(t, p as Params)) })).then((r) => r.result);
+`;
+    case "prisma": {
+      const prisma = project.prisma!;
+      const create = prisma.major >= 7
+        ? `new PrismaClient({ adapter: new PrismaPg({ connectionString: ${url} }) })`
+        : "new PrismaClient()";
+      return `${prisma.major >= 7 ? 'import { PrismaPg } from "@prisma/adapter-pg";\n' : ""}import { PrismaClient } from "${prisma.importFrom}";
+import { createBoard, parseOperatorKeys, type Sql, type Transaction } from "feedback-board";
+
+// One client per server, also across hot reloads in development.
+// If your app already has a PrismaClient, use it here instead. The board needs no Prisma models.
+const cache = globalThis as typeof globalThis & { feedbackBoardPrisma?: PrismaClient };
+const prisma = (cache.feedbackBoardPrisma ??= ${create});
+
+type Rows = Record<string, unknown>[];
+
+const sql: Sql = (text, params) => prisma.$queryRawUnsafe<Rows>(text, ...params);
+
+// An interactive transaction: its timeout (default 5 seconds) applies to each board transaction.
+const transaction: Transaction = (fn) =>
+  prisma.$transaction((tx) => fn((t, p) => tx.$queryRawUnsafe<Rows>(t, ...p)));
+`;
+    }
+  }
+}
+
+/** The marker the stub's `return null` carries; the README and CI find the stub by it. */
+export const GET_USER_STUB = "return null; // TODO(feedback-board): return the signed-in user";
+
+export function configFile(project: Project): string {
+  return `${HEADER}
+${driverCode(project)}
+export const board = createBoard({
+  sql,
+  transaction,
+  // Who is asking: { id, space? } of the signed-in user, or null (the board then answers 401).
+  // Recipes, inside this function:
+  //   Auth.js / NextAuth v5:  const session = await auth(); // import { auth } from "@/auth"
+  //                           return session?.user?.id ? { id: session.user.id } : null;
+  //   Clerk:                  const { userId, orgId } = await auth(); // import { auth } from "@clerk/nextjs/server"
+  //                           return userId ? { id: userId, ...(orgId ? { space: orgId } : {}) } : null;
+  //   Better Auth:            const session = await auth.api.getSession({ headers: request.headers }); // import { auth } from "@/lib/auth"
+  //                           return session ? { id: session.user.id } : null;
+  // \`space\` is optional: users only see cards of their own space (e.g. their organisation).
+  getUser: async (request) => {
+    void request;
+    ${GET_USER_STUB}
+  },
+  // TODO(feedback-board): who may hide, publish and stage cards in the board UI, e.g. your admins.
+  isOperator: () => false,
+  // Hashed operator keys for the feedback-board CLI: npx feedback-board key create --name agent
+  operatorKeys: parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS),
+  // Enables POST /sync for a cron job; at least 16 characters when set.
+  syncSecret: process.env.FEEDBACK_BOARD_SYNC_SECRET || undefined,
+});
+`;
+}
+
+function routeFile(configImport: string): string {
+  return `${HEADER}
+// The board's routes, under /api/feedback.
+import { board } from "${configImport}";
+
+export const GET = board.handler;
+export const POST = board.handler;
+export const PATCH = board.handler;
+export const DELETE = board.handler;
+`;
+}
+
+function instrumentationBody(configImport: string): string {
+  return `  // Brings the board's tables up to date once per server start, never during \`next build\`.
+  // Parallel starts are safe: migrate() takes an advisory lock.
+  if (process.env.NEXT_RUNTIME === "nodejs" && process.env.NEXT_PHASE !== "phase-production-build") {
+    const { board } = await import("${configImport}");
+    // A failed migration is logged, not thrown, so the rest of your app still starts.
+    await board.api.migrate().catch((error: unknown) => console.error("feedback-board: migrate() failed", error));
+  }`;
+}
+
+function instrumentationFile(configImport: string): string {
+  return `${HEADER}
+export async function register() {
+${instrumentationBody(configImport)}
+}
+`;
+}
+
+function migrationFile(): string {
+  return `-- Written by \`feedback-board init\`: the feedback board's tables in their own schema,
+-- at board schema version ${SCHEMA_VERSION}. After updating feedback-board, add a new migration
+-- with the output of schemaSql("feedback_board", ${SCHEMA_VERSION}) (the versions after this one).
+${schemaSql().join(";\n\n")};
+`;
+}
+
+function envLines(): string {
+  return `
+# feedback-board: hashed operator keys for the CLI (npx feedback-board key create --name agent),
+# entries name:sha256:YYYY-MM-DD[:ro] separated by commas. Never the keys themselves.
+FEEDBACK_BOARD_KEYS=
+# feedback-board: optional, enables POST /sync for a cron job (at least 16 random characters).
+FEEDBACK_BOARD_SYNC_SECRET=
+`;
+}
+
+export function pageFile(): string {
+  return `"use client";
+// The board's UI. Any page works; the element calls the routes under /api/feedback.
+import "feedback-board/element";
+import type { FeedbackBoardProps } from "feedback-board/element";
+
+declare module "react" {
+  namespace JSX {
+    interface IntrinsicElements {
+      "feedback-board": FeedbackBoardProps & React.HTMLAttributes<HTMLElement>;
+    }
+  }
+}
+
+export default function FeedbackPage() {
+  return <feedback-board base-url="/api/feedback"></feedback-board>;
+}
+`;
+}
+
+const stamp = (now: Date) => now.toISOString().replace(/\D/g, "").slice(0, 14);
+
+/** What init would write in `root` for `project`; touches nothing. */
+export function plan(root: string, project: Project, now: Date): InitPlan {
+  const { base } = project;
+  const configPath = `${base}lib/feedback-board.ts`;
+  const routePath = `${base}app/api/feedback/[...path]/route.ts`;
+  const files: PlannedFile[] = [
+    { path: configPath, action: "create", content: configFile(project) },
+    { path: routePath, action: "create", content: routeFile("../../../../lib/feedback-board") },
+  ];
+  const conflicts: string[] = [];
+  const kept: string[] = [];
+  let instrumentationLines: string | undefined;
+
+  if (project.db === "prisma") {
+    const dir = join(root, "prisma", "migrations");
+    const existing = isDir(dir) ? readdirSync(dir).find((name) => /_feedback_board$/.test(name)) : undefined;
+    if (existing) conflicts.push(`prisma/migrations/${existing}`);
+    else files.push({ path: `prisma/migrations/${stamp(now)}_feedback_board/migration.sql`, action: "create", content: migrationFile() });
+  } else {
+    const path = `${base}instrumentation.ts`;
+    const found = [path, `${base}instrumentation.js`].find((p) => existsSync(join(root, p)));
+    if (!found) {
+      files.push({ path, action: "create", content: instrumentationFile("./lib/feedback-board") });
+    } else if (readFileSync(join(root, found), "utf8").includes("feedback-board")) {
+      kept.push(found);
+    } else {
+      conflicts.push(found);
+      instrumentationLines = `Add to register() in ${found}:\n\n${instrumentationBody("./lib/feedback-board")}\n`;
+    }
+  }
+
+  for (const file of files) if (existsSync(join(root, file.path))) conflicts.push(file.path);
+
+  const envPath = join(root, ".env.example");
+  const envText = existsSync(envPath) ? readFileSync(envPath, "utf8") : null;
+  const missing = ENV_KEYS.filter((key) => !new RegExp(`^${key}=`, "m").test(envText ?? ""));
+  if (missing.length > 0) {
+    files.push({ path: ".env.example", action: envText === null ? "create" : "append", content: envText === null ? envLines().trimStart() : envLines() });
+  }
+
+  const page = { path: `${base}app/feedback/page.tsx`, content: pageFile() };
+  return { files, conflicts, kept, ...(instrumentationLines ? { instrumentationLines } : {}), steps: steps(project, configPath, page.path), page };
+}
+
+function steps(project: Project, configPath: string, pagePath: string): string[] {
+  const out: string[] = [];
+  const db = `Set ${project.dbEnv} to your Postgres URL (the config reads it).`;
+  if (project.db === "prisma") {
+    if (project.prisma!.major >= 7 && !project.prisma!.adapterInstalled) out.push("Install the Prisma Postgres adapter: npm install @prisma/adapter-pg");
+    out.push(`${db} Create the board's tables: npx prisma migrate dev (production: npx prisma migrate deploy).`);
+  } else {
+    out.push(`${db} instrumentation.ts creates and updates the board's tables on every server start; to migrate in a deploy step instead, run npx feedback-board migrate.`);
+    if (project.nextMajor !== null && project.nextMajor < 15) {
+      out.push("Next.js 14 and older: enable instrumentation in next.config: experimental: { instrumentationHook: true }.");
+    }
+  }
+  out.push(
+    `Fill in getUser (and isOperator) in ${configPath}${project.auth ? `: you use ${project.auth}, its recipe is in the comment` : ""}.`,
+    `Add the board to a page, e.g. ${pagePath}:\n\n${pageFile().replace(/^/gm, "    ").replace(/^ +$/gm, "")}`,
+    "Run npm run dev and open that page.",
+  );
+  return out;
+}
+
+export interface InitResult {
+  code: number;
+  output: string;
+}
+
+/** Runs `feedback-board init`. Exit codes: 0 done or manual steps printed, 3 a target file exists. */
+export function runInit(root: string, options: { dryRun: boolean; json: boolean; now: Date }): InitResult {
+  const found = detect(root);
+  if ("manual" in found) {
+    const manual = manualSteps(found.manual);
+    return { code: 0, output: options.json ? json({ written: false, manual }) : `${manual.join("\n")}\n\nNo files written.\n` };
+  }
+  const p = plan(root, found.project, options.now);
+  const summary = { db: found.project.db, files: p.files.map(({ path, action }) => ({ path, action })), kept: p.kept };
+
+  if (p.conflicts.length > 0) {
+    const message = `These files exist already, so init wrote nothing:\n${p.conflicts.map((c) => `  ${c}`).join("\n")}\n`;
+    const hint = p.instrumentationLines ? `\n${p.instrumentationLines}\nThen run init again.\n` : "\nMove or rename them and run init again, or set the board up by hand (README).\n";
+    return {
+      code: 3,
+      output: options.json
+        ? json({ error: { code: "conflict", message: message.trim() }, conflicts: p.conflicts, ...(p.instrumentationLines ? { instrumentationLines: p.instrumentationLines } : {}) })
+        : message + hint,
+    };
+  }
+
+  if (!options.dryRun) {
+    for (const file of p.files) {
+      const path = join(root, file.path);
+      mkdirSync(dirname(path), { recursive: true });
+      // flag wx: fails instead of overwriting a file created since the plan.
+      if (file.action === "create") writeFileSync(path, file.content, { flag: "wx" });
+      else appendFileSync(path, (readFileSync(path, "utf8").endsWith("\n") ? "" : "\n") + file.content);
+    }
+  }
+
+  if (options.json) return { code: 0, output: json({ written: !options.dryRun, dryRun: options.dryRun, ...summary, steps: p.steps, page: p.page }) };
+  const verb = options.dryRun ? { create: "would write ", append: "would append" } : { create: "wrote   ", append: "appended" };
+  const lines = [
+    options.dryRun ? "Dry run: nothing written. init would:" : `feedback-board is set up for Next.js with ${found.project.db === "postgres" ? "postgres.js" : found.project.db === "pg" ? "node-postgres" : "Prisma"}:`,
+    ...p.files.map((f) => `  ${verb[f.action]}  ${f.path}`),
+    ...p.kept.map((k) => `  kept      ${k} (already runs the board's migrate())`),
+    "",
+    "Next steps:",
+    ...p.steps.map((s, i) => `${i + 1}. ${s}`),
+  ];
+  return { code: 0, output: `${lines.join("\n")}\n` };
+}
+
+function manualSteps(reason: string): string[] {
+  return [
+    reason,
+    "",
+    "To set the board up by hand (README, \"Server\"):",
+    "1. npm install feedback-board and a Postgres client (pg, postgres or Prisma).",
+    "2. Create the board with createBoard({ sql, transaction, getUser, isOperator }); the README has a tested sql/transaction recipe per client.",
+    "3. Mount board.handler for GET, POST, PATCH and DELETE under /api/feedback/* in your framework.",
+    "4. Create the tables: await board.api.migrate() on server start, or paste schemaSql() into your migration tool.",
+    "5. Add <feedback-board base-url=\"/api/feedback\"> to a page (import \"feedback-board/element\").",
+  ];
+}
+
+const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+
+const CONFIG_CANDIDATES = ["lib/feedback-board.ts", "src/lib/feedback-board.ts", "lib/feedback-board.js", "src/lib/feedback-board.js", "lib/feedback-board.mjs", "src/lib/feedback-board.mjs"];
+
+/** Loads .env.local and .env into `env`; variables that are already set win. */
+export function loadEnvFiles(root: string, env: Record<string, string | undefined>): void {
+  for (const name of [".env.local", ".env"]) {
+    const path = join(root, name);
+    if (!existsSync(path)) continue;
+    for (const [key, value] of Object.entries(parseEnv(readFileSync(path, "utf8")))) {
+      if (env[key] === undefined) env[key] = value;
+    }
+  }
+}
+
+interface MigratableBoard {
+  api: { migrate(): Promise<{ from: number; to: number }> };
+}
+
+/**
+ * Runs `feedback-board migrate`: imports the host's board config (the file init
+ * wrote, or --config) and calls its `board.api.migrate()`, under the same
+ * advisory lock as instrumentation.ts, so both may run at once.
+ */
+export async function runMigrate(
+  root: string,
+  options: { config?: string; json: boolean; env: Record<string, string | undefined> },
+): Promise<InitResult> {
+  const file = options.config ?? CONFIG_CANDIDATES.find((c) => existsSync(join(root, c)));
+  if (!file || !existsSync(resolve(root, file))) {
+    throw new UsageError(file ? `No such config file: ${file}` : "No board config found (lib/feedback-board.ts or src/lib/feedback-board.ts); pass --config <file>");
+  }
+  loadEnvFiles(root, options.env);
+  let mod: Record<string, unknown>;
+  try {
+    mod = (await import(pathToFileURL(resolve(root, file)).href)) as Record<string, unknown>;
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === "ERR_UNKNOWN_FILE_EXTENSION") {
+      throw new UsageError(`This Node.js cannot load ${file}: use Node.js 22.18 or later (TypeScript support), or run node --experimental-strip-types node_modules/feedback-board/dist/cli.js migrate`);
+    }
+    throw error;
+  }
+  const board = (mod.board ?? mod.default) as Partial<MigratableBoard> | undefined;
+  if (typeof board?.api?.migrate !== "function") {
+    throw new UsageError(`${file} must export the board: export const board = createBoard({ ... })`);
+  }
+  const { from, to } = await board.api.migrate();
+  const text = from === to ? `The board's schema is at version ${to}; nothing to do.` : `Migrated the board's schema from version ${from} to ${to}.`;
+  return { code: 0, output: options.json ? json({ from, to }) : `${text}\n` };
+}
