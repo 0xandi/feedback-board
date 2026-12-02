@@ -381,7 +381,8 @@ function mount(root: ShadowRoot, board: FeedbackBoardElement) {
       emit("card-removed", { cardId: cid, kind });
     }
     function toggle() {
-      const open = more.hidden;
+      // `hidden` may also be "until-found" (still collapsed), so only `false` means open.
+      const open = more.hidden !== false;
       more.hidden = !open;
       art.classList.toggle("open", open);
       set(detailsBtn, "aria-expanded", String(open));
