@@ -1,5 +1,0 @@
----
-"feedback-board": minor
----
-
-Breaking: new server core. `createBoard({ sql, transaction, getUser })` returns `{ handler, api }`: a web-standard `handler(Request)` with routes for cards, votes, similar-card search and operator actions, and `api.*` returning the same JSON. Versioned, forward-only migrations in the board's own schema (`api.migrate()`, `schemaSql(schema, fromVersion)`, `SCHEMA_VERSION`); spaces from `getUser`; visibility per kind behind publishing (`public | resolved | private`); votes with `voters` and `weight`; atomic caps (`cardsPerDay`, `openCardsPerUser`, `cardsPerSpacePerDay`, `votesPerMinute`); edit and delete of own cards until published, moved or filed; operator hide, publish, stage and duplicates; `forgetUser`, `exportUser`, `importCards`; `onCardCreated`, `onError`, `settings(space)`. Removed v0.1 options `publicKinds`, `visibility: "approved" | "all"` and `pushPerSync`; `Card.votes` is now `voters`; `TrackerState` is now `TrackerStatus` with `published`; a v0.1 schema must be dropped before `migrate()`.
