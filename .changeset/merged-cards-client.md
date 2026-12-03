@@ -1,5 +1,0 @@
----
-"feedback-board": minor
----
-
-Merged and team cards in the client store and `<feedback-board>` (FB-0014). Store: a vote on a merged card goes to the card it was merged into (new `voteTarget(card)`), except removing the user's own vote on the merged card; a `conflict` with `detail.mergedInto` votes on the target and reloads. `OperatorAction` `"duplicate"` becomes `"merge"` (also for unmerge), and `operatorActions` lists `merge` with and without a tracker. New `operator.mergeTargets(cardId, text)` and `operator.createTeamCard({ kind, title, body? })`. Element: a merged card shows "Merged into X (stage)" as a button that moves focus to X, carries the new part `card-merged` and its vote button shows and votes on X; team cards show "by the team"; update tags for merges and unmerges; operators get a "Merge into" picker over similar-card search, also with a tracker, and no stage select on merged cards. Messages: `ui.card.duplicate` and `ui.operator.duplicate*` are replaced by `ui.merged.into`, `ui.card.byTeam`, `ui.updates.merged`, `ui.updates.unmerged` and `ui.operator.merge`, `mergeFilter`, `mergeNone`, in all five locales.
