@@ -10,7 +10,7 @@ name: Release
 # credential that can publish (see .github/RELEASING.md):
 # - build: no secrets, no environment. npm ci, all checks, pack, attw, smoke test,
 #   sha256 of the tarball. All dependency code runs here.
-# - publish: environment npm-publish (Andi approves each run), id-token: write.
+# - publish: environment npm-publish (protected branches only), id-token: write.
 #   No checkout and no npm ci: downloads the tarball, checks its sha256 against
 #   the build job's output and runs `npm publish <tarball>`. Trusted publishing
 #   (OIDC) authenticates it and adds provenance. NPM_TOKEN (an environment secret)
