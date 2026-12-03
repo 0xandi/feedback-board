@@ -13,7 +13,7 @@ promotionChain:
 **Promotion chain**: `main`
 
 - **featureBase** (`main`): every PR targets this branch. CI must be green before merging.
-- **deployTrigger** (`main`): there is no deploy; pushes to `main` run `.github/workflows/release.yml`, which opens or updates the Version packages pull request, and merging that one runs the publish job (a dry run for now; see `.github/RELEASING.md`).
+- **deployTrigger** (`main`): there is no deploy; pushes to `main` run `.github/workflows/release.yml`, which opens or updates the Version packages pull request, and merging that one builds, publishes to npm and creates the GitHub release (see `.github/RELEASING.md`).
 
 Pull requests that change what ships add a changeset (`npx changeset`, see `.changeset/README.md`).
 
