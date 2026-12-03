@@ -2,23 +2,23 @@
 
 Maintainer checklist. Only CI publishes; nobody runs `npm publish` from a laptop.
 
-## Current state: dry run
+## Current state
 
-`release.yml` stops at a dry run: merging the Version packages pull request runs the `publish (dry run)` job, which runs `npm run check:all`, packs the tarball, runs attw and the smoke test, runs `npm publish --dry-run` and uploads the tarball as the workflow artifact `npm-tarball-<version>`. Nothing reaches npm.
+Merging the Version packages pull request runs three jobs in `release.yml`: `build` (checks and the tarball), `publish` (waits for Andi's approval of the `npm-publish` environment, then publishes) and `release` (tag `v<version>` and a GitHub release with the changelog section and the tarball).
 
 ## How a release happens
 
 1. Pull requests that ship add a changeset (`npx changeset`, see `.changeset/README.md`).
 2. Every push to `main` runs `release.yml`. While changesets are pending it opens or updates the **Version packages** pull request (version bump, `CHANGELOG.md`, changesets deleted).
-3. Merging that pull request runs the publish job.
+3. Merging that pull request runs build, publish and release. Approve the `npm-publish` deployment in the workflow run (Actions, the Release run, "Review deployments").
 
 ## Real publish: two jobs
 
 Publishing is split so that no code from a dependency ever runs next to a token that can publish.
 
-1. **`build`** (`permissions: contents: read`, no environment, no secrets): checkout with `persist-credentials: false`, `npm ci`, `npm run check:all`, `npm pack`, attw and the smoke test on the tarball, then upload the tarball and its sha256 as a workflow artifact. All dependency code (install scripts, build tools, tests) runs here, where there is nothing to steal.
-2. **`publish`** (`needs: build`, `environment: npm-publish` with Andi as required reviewer, `permissions: contents: read, id-token: write`): no checkout of build tooling and no `npm ci`. It downloads the artifact, checks the tarball against the sha256 from job 1, sets up Node 24 (npm >= 11.5.1, no `registry-url`), and runs `npm publish <tarball> --provenance --access public`. Trusted publishing (OIDC) authenticates it; no npm token exists.
-3. Tags and the GitHub release are created afterwards by a step with `contents: write` that only runs `git`/`gh` commands, never package code.
+1. **`build`** (`permissions: contents: read`, no environment, no secrets): checkout with `persist-credentials: false`, `npm ci`, `npm run check:all`, `npm pack`, attw, the smoke test and `npm publish --dry-run` on the tarball, then upload the tarball as a workflow artifact and hand its file name and sha256 to the next job as job outputs. All dependency code (install scripts, build tools, tests) runs here, where there is nothing to steal.
+2. **`publish`** (`needs: build`, `environment: npm-publish` with Andi as required reviewer, `permissions: contents: read, id-token: write`): no checkout of build tooling and no `npm ci`. It sets up Node 24 (npm >= 11.5.1, no `registry-url`), downloads the artifact, checks the tarball against the sha256 output of job 1, and runs `npm publish <tarball> --access public --provenance`. Trusted publishing (OIDC) authenticates it; no npm token exists (except once, see "First publish").
+3. **`release`** (`needs: publish`, `permissions: contents: write`): creates the tag `v<version>` and the GitHub release with that version's `CHANGELOG.md` section and the published tarball. It only runs `gh`, never package code.
 
 The `version` job (opens the Version packages pull request) holds `contents: write` and `pull-requests: write`, so it checks out with `persist-credentials: false` and installs with `npm ci --ignore-scripts`; the changesets action pushes through the GitHub API with the token from env.
 
@@ -44,12 +44,21 @@ The `version` job (opens the Version packages pull request) holds `contents: wri
 - The Version packages pull request is opened with the workflow's `GITHUB_TOKEN`, and GitHub does not run workflows for pull requests created by that token. Until a GitHub App token is used for the changesets action, close and reopen that pull request (or push an empty commit to its branch) to run CI on it.
 - The repo setting "Allow GitHub Actions to create and approve pull requests" must be on for step 2.
 
-## Before the first real publish (with Andi)
+## First publish (once)
 
-- Brand chosen and applied (package name in `package.json`, README and pending changesets).
-- Repository public (npm provenance is not generated for private repositories).
-- npm: account with 2FA, trusted publisher for this repo, workflow `release.yml`, environment `npm-publish`.
-- GitHub: environment `npm-publish` with Andi as required reviewer, private vulnerability reporting on, Dependabot alerts on, branch protection on `main` with the CI checks required, label `allow-major`.
-- `release.yml`: replace the dry-run job with the two jobs above (`build` without secrets, `publish` with `environment: npm-publish` and `id-token: write` publishing the checked tarball); `publishConfig.provenance: true` in `package.json`. Not `changeset publish` in a job that ran `npm ci`: that would put dependency code next to the OIDC token.
-- After the first publish: "Require two-factor authentication and disallow tokens" on npm; no npm token stored in GitHub secrets.
-- SECURITY.md response times and contact confirmed.
+npm accepts a trusted publisher only for a package that already exists, so the first version is published with a short-lived token, still from CI:
+
+1. Andi creates a granular access token on npmjs.com (read and write, shortest expiry, "bypass 2FA" so CI can use it) and stores it as the environment secret `NPM_TOKEN` of `npm-publish` (repo Settings, Environments). It never goes anywhere else.
+2. Close and reopen the Version packages pull request so CI runs on it; review and merge it; approve the `npm-publish` deployment. The `publish` job writes the token to `~/.npmrc` only when `NPM_TOKEN` is set and removes it afterwards.
+3. On npmjs.com, package `feedback-board`, Settings: trusted publisher GitHub Actions, owner `0xandi`, repository `feedback-board`, workflow `release.yml`, environment `npm-publish`. Then "Require two-factor authentication and disallow tokens". Delete the token on npmjs.com and the `NPM_TOKEN` secret on GitHub.
+4. A new trusted publisher expires unless a publish uses it within 2 days: ship a small patch release through it right away, without `NPM_TOKEN`.
+
+## Done before the first publish
+
+- Name `feedback-board` (unscoped), MIT, copyright Andi Stanner.
+- Repository public (npm provenance is not generated for private repositories), with rewritten history (noreply author addresses).
+- npm account `0xandi` with 2FA.
+- GitHub: environment `npm-publish` with Andi as required reviewer (protected branches only), private vulnerability reporting, Dependabot alerts and security updates, secret scanning with push protection, branch protection on `main` with the CI checks required, label `allow-major`, Actions allowed to create pull requests.
+- `release.yml`: `build` without secrets, `publish` with `environment: npm-publish` and `id-token: write` publishing the checked tarball, `release` for tag and GitHub release; `publishConfig` with public access and provenance.
+
+Still open: SECURITY.md response times confirmed by Andi.

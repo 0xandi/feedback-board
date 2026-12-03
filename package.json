@@ -99,5 +99,9 @@
   "homepage": "https://github.com/0xandi/feedback-board#readme",
   "bugs": {
     "url": "https://github.com/0xandi/feedback-board/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   }
 }
