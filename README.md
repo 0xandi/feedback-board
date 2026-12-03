@@ -34,6 +34,8 @@ npm install feedback-board
 
 Node 22 or later, Postgres 14 or later.
 
+Every version is published from this repository's release workflow with npm provenance and no runtime dependencies. `npm audit signatures` in your app checks the provenance.
+
 ## Quickstart (Next.js)
 
 In a Next.js App Router app that uses Prisma, `pg` or postgres.js:
