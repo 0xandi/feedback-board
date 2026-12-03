@@ -1,5 +1,11 @@
 # feedback-board
 
+## 0.1.1
+
+### Patch Changes
+
+- [#6](https://github.com/0xandi/feedback-board/pull/6) [`c0b57be`](https://github.com/0xandi/feedback-board/commit/c0b57be6ef9d1796b8e84e0195519e560ff5ade0) - README: how to check the package's npm provenance (`npm audit signatures`).
+
 ## 0.1.0
 
 ### Minor Changes
