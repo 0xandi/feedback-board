@@ -54,6 +54,6 @@ npm accepts a trusted publisher only for a package that already exists, so 0.1.0
 - Repository public (npm provenance is not generated for private repositories), with rewritten history (noreply author addresses).
 - npm account `0xandi` with 2FA; trusted publisher set up, tokens disallowed, no npm token exists.
 - GitHub: environment `npm-publish` (protected branches only; no required reviewer since 0.1.1, merging the Version packages pull request is the human decision), private vulnerability reporting, Dependabot alerts and security updates, secret scanning with push protection, branch protection on `main` with the CI checks required, label `allow-major`, Actions allowed to create pull requests.
+- SECURITY.md response times confirmed (acknowledgement in 7 days, fix or plan in 30, disclosure within 90).
 - `release.yml`: `build` without secrets, `publish` with `environment: npm-publish` and `id-token: write` publishing the checked tarball, `release` for tag and GitHub release; `publishConfig` with public access and provenance.
 
-Still open: SECURITY.md response times confirmed by Andi.

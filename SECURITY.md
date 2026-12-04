@@ -20,8 +20,6 @@ Include what you can: affected version, the setup (adapter, config options), ste
 
 ## What to expect
 
-PLACEHOLDER, to be confirmed by the maintainer before the first release:
-
 - Acknowledgement within 7 days.
 - A fix or a plan within 30 days.
 - Coordinated disclosure within 90 days of the report, earlier once a fix is released.
