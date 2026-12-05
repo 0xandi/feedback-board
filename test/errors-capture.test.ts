@@ -61,6 +61,41 @@ describe("recent errors", () => {
     expect(recentErrors().error1).toBe(`${"y".repeat(200)}, 0s before`);
   });
 
+  it("scrubs emails, URL queries and hashes and token-like strings before a line leaves the buffer", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-02T10:00:00Z"), toFake: ["Date"] });
+    const { captureErrors, recentErrors } = await fresh();
+    captureErrors();
+    const jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    fire("TypeError: Failed to fetch https://api.example.com/users?email=jane.doe@example.com&token=abc#settings", "https://app.test/assets/app.js?v=3#x");
+    fire(`Error: request with Bearer ${jwt} was refused`, "/main.js", 7);
+    fire("Error: No account for jane.doe+test@Example.co.uk", "/main.js", 9);
+    expect(recentErrors()).toEqual({
+      error1: "Error: No account for [email] at main.js:9, 0s before",
+      error2: "Error: request with Bearer [token] was refused at main.js:7, 0s before",
+      error3: "TypeError: Failed to fetch https://api.example.com/users at app.js:12, 0s before",
+    });
+    fire("Error: session 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 expired", "", 0);
+    fire("Error: key tok_9fQ2xLmZ7cVb3NpK8rTy4WdH1sJe rejected (GET /api/feedback/cards?kind=bug)", "", 0);
+    fire("ChunkLoadError: Loading chunk 123 failed. (missing: https://app.test/_next/static/chunks/page-3d1e2f4a.js?dpl=x)", "https://app.test/_next/static/chunks/aGVsbG8gd29ybGQgdGhpcyBpcyBsb25n1.js", 3);
+    expect(Object.values(recentErrors())).toEqual([
+      "ChunkLoadError: Loading chunk 123 failed. (missing: https://app.test/_next/static/chunks/page-3d1e2f4a.js) at [token].js:3, 0s before",
+      "Error: key [token] rejected (GET /api/feedback/cards), 0s before",
+      "Error: session [token] expired, 0s before",
+    ]);
+  });
+
+  it("scrub leaves ordinary messages alone", async () => {
+    const { scrub } = await import("../src/card-context.js");
+    for (const line of [
+      "TypeError: Cannot read properties of undefined (reading 'getBoundingClientRect') at app.js:12",
+      "Error: net::ERR_INTERNET_DISCONNECTED",
+      "Error: react-dom@18.3.1 failed to hydrate. What now?",
+      "RangeError: Maximum call stack size exceeded at chunk-3f2a1b4c.js:1",
+    ]) {
+      expect(scrub(line)).toBe(line);
+    }
+  });
+
   it("leaves out errors older than 10 minutes", async () => {
     vi.useFakeTimers({ now: new Date("2026-12-02T10:00:00Z"), toFake: ["Date"] });
     const { captureErrors, recentErrors } = await fresh();

@@ -250,6 +250,14 @@ const HINT_TTL = 60_000;
 /** Least time between two similar searches: at most 60 a minute, the server's default `similarPerMinute`. */
 const HINT_GAP = 1_000;
 
+type Feed = "updates" | "changelog";
+const FEEDS: Feed[] = ["updates", "changelog"];
+/** The slice fields a server answer (or hydration data) fills, per feed. */
+const feedFields = {
+  updates: (v: UpdatesResult) => ({ updates: v.updates, unseen: v.unread }),
+  changelog: (v: ChangelogResult) => ({ entries: v.entries, stale: v.stale }),
+};
+
 /** Which operator actions the server allows this user. With a tracker the stage stays with the tracker (FB-0009). */
 export function operatorActions(info: ListInfo | null): OperatorAction[] {
   return !info?.operator ? [] : info.tracker ? ["hide", "publish", "merge"] : ["hide", "publish", "stage", "merge"];
@@ -298,8 +306,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
   let intl: MessageIntl;
   let locale: string;
   let dirty = false;
-  let updatesRun: Promise<void> | undefined;
-  let changelogRun: Promise<void> | undefined;
+  const feedRuns: Partial<Record<Feed, Promise<void>>> = {};
 
   let snap: BoardSnapshot = {
     info: null,
@@ -351,11 +358,18 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
     try {
       json = await res.json();
     } catch {
-      // not JSON: a proxy page or a crash
+      // not JSON: a login page, a proxy page or a crash
     }
     if (res.ok && json !== null) return { ok: true, value: json as T };
     const err = json?.error;
-    if (!CODES.includes(err?.code)) return fail(res.status === 401 ? "unauthorized" : "server");
+    if (!CODES.includes(err?.code)) {
+      const r = fail(res.status === 401 ? "unauthorized" : "server");
+      // For the developer wiring the board up: the code stays, the message says where to look.
+      if (json === null) {
+        r.error.message += ` (HTTP ${res.status}, not JSON: a login redirect or middleware covering the board's base URL, a wrong base-url, or a server crash)`;
+      }
+      return r;
+    }
     const detail: BoardErrorDetail | undefined = err.detail ? { ...err.detail } : undefined;
     const retry = Number(res.headers.get("retry-after"));
     if (err.code === "rate" && retry > 0 && !detail?.retryAfter) return fail("rate", { ...detail, retryAfter: retry });
@@ -508,14 +522,12 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
         changed = true;
       }
     }
-    if (data.updates && fresh(snap.updates)) {
-      set({ updates: { phase: "ready", updates: data.updates.updates, unseen: data.updates.unread, error: null, loadedAt: at } }, false);
-      changed = true;
-    }
-    if (data.changelog && fresh(snap.changelog)) {
-      const c = data.changelog;
-      set({ changelog: { phase: "ready", entries: c.entries, stale: c.stale, error: null, loadedAt: at } }, false);
-      changed = true;
+    for (const k of FEEDS) {
+      const d = data[k];
+      if (d && fresh(snap[k])) {
+        set({ [k]: { phase: "ready", ...feedFields[k](d as never), error: null, loadedAt: at } }, false);
+        changed = true;
+      }
     }
     if (opts.quiet) dirty ||= changed;
     else if (changed || dirty) emit();
@@ -529,6 +541,26 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
   setLocale(options.locale ?? "en", options.messages);
   if (options.initial) hydrate(options.initial);
   if (options.captureErrors !== false && options.context !== false) captureErrors();
+
+  /**
+   * Loads the updates or the changelog slice, one request at a time. A failure
+   * keeps data loaded before (phase "ready" with the error).
+   */
+  function loadFeed(key: Feed): Promise<void> {
+    const run = feedRuns[key];
+    if (run) return run;
+    const s0 = snap[key];
+    set({ [key]: { ...s0, phase: s0.loadedAt === null ? "loading" : s0.phase } });
+    return (feedRuns[key] = call<never>("GET", `/${key}`).then((r) => {
+      delete feedRuns[key];
+      const s = snap[key];
+      set({
+        [key]: r.ok
+          ? { phase: "ready", ...feedFields[key](r.value), error: null, loadedAt: Date.now() }
+          : { ...s, phase: s.loadedAt === null ? "error" : "ready", error: r.error },
+      });
+    }));
+  }
 
   /** Loaded on first use: only users who write a card need it (keeps `/client` small). */
   const contextFor = (kind: CardKind, input?: CardContext, omit?: string[], shown?: CardContext) =>
@@ -549,9 +581,8 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
 
     create(input) {
       const { kind } = input;
-      const body: Record<string, unknown> = { kind, title: input.title, locale };
-      if (input.body !== undefined) body.body = input.body;
-      if (input.shareable !== undefined) body.shareable = input.shareable;
+      // JSON.stringify leaves out an undefined body or shareable.
+      const body: Record<string, unknown> = { kind, title: input.title, body: input.body, shareable: input.shareable, locale };
       const started = fillStart[kind];
       if (started !== undefined) body.fillMs = Math.max(0, Date.now() - started);
       return post(
@@ -623,19 +654,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
       if (snap.hints[kind].phase !== "idle" || snap.hints[kind].text) setHints(kind, hints());
     },
 
-    loadUpdates() {
-      if (updatesRun) return updatesRun;
-      set({ updates: { ...snap.updates, phase: snap.updates.loadedAt === null ? "loading" : snap.updates.phase } });
-      return (updatesRun = call<UpdatesResult>("GET", "/updates").then((r) => {
-        updatesRun = undefined;
-        const u = snap.updates;
-        set({
-          updates: r.ok
-            ? { phase: "ready", updates: r.value.updates, unseen: r.value.unread, error: null, loadedAt: Date.now() }
-            : { ...u, phase: u.loadedAt === null ? "error" : "ready", error: r.error },
-        });
-      }));
-    },
+    loadUpdates: () => loadFeed("updates"),
     async markSeen(cardIds) {
       const before = snap.updates;
       const ids = cardIds && new Set(cardIds);
@@ -652,20 +671,7 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
       return { ok: true, value: undefined };
     },
 
-    loadChangelog() {
-      if (changelogRun) return changelogRun;
-      const c0 = snap.changelog;
-      set({ changelog: { ...c0, phase: c0.loadedAt === null ? "loading" : c0.phase } });
-      return (changelogRun = call<ChangelogResult>("GET", "/changelog").then((r) => {
-        changelogRun = undefined;
-        const c = snap.changelog;
-        set({
-          changelog: r.ok
-            ? { phase: "ready", entries: r.value.entries, stale: r.value.stale, error: null, loadedAt: Date.now() }
-            : { ...c, phase: c.loadedAt === null ? "error" : "ready", error: r.error },
-        });
-      }));
-    },
+    loadChangelog: () => loadFeed("changelog"),
 
     operator: {
       hide: (id, on = true) => mutate(id, "operator", "POST", `/cards/${id}/hide`, { on }),
@@ -687,7 +693,8 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
           (x.author === "team" || (x.shareable !== false && (mode === "public" || (mode === "resolved" && x.stage === "done"))));
         return { ok: true, value: r.value.cards.filter((x) => x.id !== id && !x.mergedInto && shown(x)) };
       },
-      createTeamCard: ({ kind, title, body }) => post(kind, body === undefined ? { kind, title, locale, asTeam: true } : { kind, title, body, locale, asTeam: true }),
+      // JSON.stringify leaves out an undefined body.
+      createTeamCard: ({ kind, title, body }) => post(kind, { kind, title, body, locale, asTeam: true }),
     },
 
     hydrate,

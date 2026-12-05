@@ -9,6 +9,20 @@ import { captured } from "./errors-capture.js";
 import type { CardContext, CardKind } from "./types.js";
 
 /**
+ * An error line without what can identify a person or a session: URLs lose
+ * their query string and hash, email addresses become [email], and
+ * token-like strings (JWT-like a.b.c, 24+ base64 characters with a digit and
+ * a letter, or 24+ hex characters) become [token]. `recentErrors` runs it on
+ * every line it reads from the buffer, so the bug form, the card and the
+ * tracker only ever see the scrubbed line.
+ */
+export const scrub = (line: string) =>
+  line
+    .replace(/(\/[^\s?#]*)[?#][^\s'"`)\]]*/g, "$1")
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)*\.[a-z]{2,}/gi, "[email]")
+    .replace(/[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}|(?=[\w+-]*\d)(?=[\w+-]*[a-z])[\w+-]{24,}=*|[\da-f]{24,}/gi, "[token]");
+
+/**
  * Up to three captured errors younger than 10 minutes, newest first, as
  * `error1`..`error3`: "TypeError: x is undefined at app.js:12, 8s before".
  */
@@ -18,7 +32,7 @@ export function recentErrors(now = Date.now()): CardContext {
     .filter(([, at]) => now - at < 6e5)
     .slice(-3)
     .reverse()
-    .forEach(([m, at], i) => (out[`error${i + 1}`] = `${m}, ${Math.round((now - at) / 1e3)}s before`));
+    .forEach(([m, at], i) => (out[`error${i + 1}`] = `${scrub(m)}, ${Math.round((now - at) / 1e3)}s before`));
   return out;
 }
 
