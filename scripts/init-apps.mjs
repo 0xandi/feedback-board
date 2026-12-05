@@ -313,9 +313,10 @@ async function checkPrismaMigrations(url, migrationsDir, when) {
  * Prisma's development loop on a database that has the board: migrate dev
  * after a model change, migrate dev again (nothing to do), migrate reset
  * --force. Prisma resets only the "public" schema and replays every migration,
- * the board's included, onto a feedback_board schema that survived.
+ * the board's included, onto a feedback_board schema that survived: `cards`
+ * is the number of board cards the database has before, and after, the reset.
  */
-async function prismaReplay(url, { modelFile, migrationsDir, extra = {} }) {
+async function prismaReplay(url, { modelFile, migrationsDir, cards, extra = {} }) {
   write(modelFile, read(modelFile).replace(/(model User \{[^}]*)\}/, "$1  bio   String?\n}"));
   const dev = runLogged(bin("prisma"), ["migrate", "dev", "--name", "add_bio"], { DATABASE_URL: url, ...extra });
   const added = readdirSync(join(dir, migrationsDir)).find((name) => name.endsWith("_add_bio"));
@@ -327,13 +328,27 @@ async function prismaReplay(url, { modelFile, migrationsDir, extra = {} }) {
   check(/already in sync/i.test(again), "prisma migrate dev again: already in sync");
   await checkPrismaMigrations(url, migrationsDir, "after migrate dev");
 
-  runLogged(bin("prisma"), ["migrate", "reset", "--force"], { DATABASE_URL: url, ...extra });
+  // Prisma resets only "public": the board's schema and its rows survive (README, Prisma).
+  // Its migrations rows keep their applied_at, so the replay ran onto the surviving schema.
+  const board = "SELECT (SELECT count(*)::int FROM feedback_board.cards) AS cards, (SELECT json_agg(m ORDER BY version) FROM feedback_board.migrations m) AS migrations";
+  const [before] = await query(url, board);
+  check(before.cards === cards, `before migrate reset: the board has ${cards} card(s) (got ${before.cards})`);
+  console.log("$ prisma migrate reset --force");
+  const reset = spawnSync(bin("prisma"), ["migrate", "reset", "--force"], { cwd: dir, env: { ...env, DATABASE_URL: url, ...extra }, encoding: "utf8" });
+  process.stdout.write(reset.stdout ?? "");
+  process.stderr.write(reset.stderr ?? "");
+  if (reset.status !== 0 && !process.env.CI && `${reset.stdout}${reset.stderr}`.includes("Prisma Migrate detected that it was invoked by")) {
+    // Prisma refuses a reset when an AI agent runs it. CI (CI set) never skips.
+    console.log("skip  prisma migrate reset: Prisma refuses it under an AI agent; CI runs it");
+    return;
+  }
+  if (reset.status !== 0) throw new Error(`prisma migrate reset --force exited ${reset.status ?? reset.signal}`);
   check(true, "prisma migrate reset --force replayed every migration, the board's included");
   await checkPrismaMigrations(url, migrationsDir, "after migrate reset");
   await checkBoardVersion(url, "after migrate reset");
-  // Prisma resets only "public": the board's schema and its rows survive (README, Prisma).
-  const [{ n }] = await query(url, "SELECT count(*)::int AS n FROM feedback_board.cards");
-  console.log(`info  after migrate reset: ${n} board card(s) kept in feedback_board`);
+  const [after] = await query(url, board);
+  check(after.cards === cards, `after migrate reset: the board's ${cards} card(s) survive (got ${after.cards})`);
+  check(JSON.stringify(after.migrations) === JSON.stringify(before.migrations), "after migrate reset: feedback_board.migrations is unchanged, the replay ran onto the surviving schema");
   run(process.execPath, [cli, "migration", "--check"]);
   check(true, "feedback-board migration --check after the replay");
 }
@@ -489,7 +504,7 @@ export default defineConfig({
     check(status.getUser === "ok" && status.migration === "ok" && status.database === "ok", `feedback-board doctor: getUser ${status.getUser}, migration ${status.migration}, database ${status.database}`);
   }, { AUTH_SECRET: secret, AUTH_TRUST_HOST: "true" });
 
-  await prismaReplay(url, { modelFile: "prisma/schema.prisma", migrationsDir: "prisma/migrations" });
+  await prismaReplay(url, { modelFile: "prisma/schema.prisma", migrationsDir: "prisma/migrations", cards: 1 });
 }
 
 /** The Prisma schema split in prisma/schema/ (path in prisma.config.ts), a "~/" alias, Auth.js in src/server/auth/index.ts. */
@@ -576,7 +591,7 @@ export default defineConfig({
   run(bin("prisma"), ["migrate", "deploy"], { DATABASE_URL: url, ...shadow });
   await checkPrismaMigrations(url, "prisma/schema/migrations", "prisma migrate deploy");
   await checkBoardVersion(url, "prisma migrate deploy");
-  await prismaReplay(url, { modelFile: "prisma/schema/user.prisma", migrationsDir: "prisma/schema/migrations", extra: shadow });
+  await prismaReplay(url, { modelFile: "prisma/schema/user.prisma", migrationsDir: "prisma/schema/migrations", cards: 0, extra: shadow });
 }
 
 /** An existing app/api/feedback/[id] route: Next.js refuses [...path] next to it, so init stops. */

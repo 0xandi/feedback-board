@@ -800,7 +800,9 @@ npx changeset      # describe a change that ships (see .changeset/README.md)
 npm run migrations:lock  # after adding a migration; rules in docs/agents/migrations.md
 npm pack --pack-destination pack && TEST_DATABASE_URL=... node scripts/init-apps.mjs pack/feedback-board-*.tgz
                    # init in a fresh Next.js app per client (without TEST_DATABASE_URL: up to next build)
-                   # add variants to pick: prisma-nuro-like prisma-schema-folder route-conflict
+                   # or name the variants to run (this replaces the default list): pg postgres prisma
+                   # prisma-nuro-like prisma-schema-folder route-conflict. Prisma refuses the Prisma ones'
+                   # `prisma migrate reset` inside an AI agent session: the script skips it there, CI runs it.
 ```
 
 Tests run on PGlite by default. To run the same tests on a real Postgres, set one variable (each test gets its own schema, dropped afterwards):

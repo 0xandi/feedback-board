@@ -196,9 +196,11 @@ jobs:
         env:
           TARBALL: ${{ steps.pack.outputs.tarball }}
 
-  # Not required by branch protection (yet): the same script on apps shaped like real ones.
+  # Not required by branch protection (yet): the same script on apps shaped like real ones
+  # (src/, [locale], Auth.js, Prisma schema folder, route conflict). GitHub cuts check names
+  # at 100 characters, so the variants stay here and out of the name.
   init-realistic:
-    name: init in realistic Next.js apps (src/, [locale], Auth.js, Prisma schema folder, route conflict) on Postgres 17
+    name: init in realistic Next.js apps on Postgres 17
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     services:
       postgres:
