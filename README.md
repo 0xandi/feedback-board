@@ -237,6 +237,15 @@ export const transaction: Transaction = (fn) =>
 
 Prisma runs `transaction` as an interactive transaction, so its `timeout` (default 5 seconds) applies to each board transaction.
 
+**Slow or cold databases with Prisma.** When the database is slow to answer (a serverless Postgres waking up, a database in another region, a busy server), a board transaction can pass the 5 seconds and fail with Prisma error `P2028`; the request answers 500. Raise the limits in the recipe's `transaction`:
+
+```ts
+export const transaction: Transaction = (fn) =>
+  prisma.$transaction((tx) => fn((t, p) => tx.$queryRawUnsafe<Rows>(t, ...p)), { maxWait: 5_000, timeout: 15_000 });
+```
+
+`timeout` is how long one transaction may run, `maxWait` (default 2 seconds) how long Prisma waits to start it. Raise them when `P2028` shows up in your logs. Other cases that need more time: `forgetUser` for a user with many votes, a large `importCards` (all rows in one transaction), and bursts of new cards (each new card waits for a lock that the cards before it hold). Keep them as low as works: a transaction holds its locks until it ends.
+
 PGlite:
 
 ```ts
@@ -318,6 +327,15 @@ npx feedback-board merge 3f2a1b4c --into 9d8e7f6a   # the card follows 9d8e7f6a;
 `GET /cards/:id` takes the same prefixes for operators (404 for none, 409 for several). `--expires 90d` rounds up to the next 00:00 UTC, so a key works at least that many full days. When the key expires within 14 days, the CLI prints a warning on stderr after the command's output; with `--json` it adds a `warning` field to the JSON instead and prints nothing else. Global options such as `--json` may come before or after the command.
 
 User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Team cards (`author: "team"`) are the team's own text: printed without a block (the notice still comes first), and with `--json` in the same `untrustedTitle` and `untrustedBody` fields as every card, so `author` tells them apart. Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key), 3 not found, conflict or not allowed (a valid key that cannot do this, such as a read-only key writing or a stage the tracker decides; for `migration --check`: a board migration is missing), 4 rate limited, 5 network or server.
+
+**Expiry and rotation.** Every key expires (`--expires`, default 90 days, at most one year; `createBoard` refuses a later date). An expired key gets 401 and the CLI exits with 2; `onOperatorRequest` still reports its name with status 401, so you can alert on it. Every answer to a valid key carries `x-feedback-board-key-expires`, and the CLI warns on stderr (with `--json`, in a `warning` field) when its key expires within 14 days; an agent that runs the CLI rarely may miss that, so keep a reminder of the dates as well. To replace a key with no gap, as several keys can be valid at once:
+
+1. `npx feedback-board key create --name agent-2 --expires 90d`. Names must be unique, so use a new one.
+2. Add its entry to `FEEDBACK_BOARD_KEYS` next to the old one and deploy. Both keys work now.
+3. Give the new key to the CLI or agent (`FEEDBACK_BOARD_KEY`).
+4. When `onOperatorRequest` shows no more requests with the old name, remove its entry and deploy.
+
+For a leaked key, skip the wait: remove its entry and deploy. Requests with it then show up with `key: null`.
 
 ### Updates
 
@@ -529,6 +547,32 @@ createBoardClient({ baseUrl: "/api/feedback", locale: "de", messages: de });
 
 `createBoard` checks the config at startup and throws a `feedback-board: ...` error for missing or unknown keys and bad values.
 
+### Limits and abuse
+
+The board trusts `getUser`: every id it returns is a user, with their own `cardsPerDay` and `openCardsPerUser`. `limits.cardsPerSpacePerDay` (default 500) is different: one count for everyone in the space, team cards included. In an app with one space (`getUser` returns no `space`), one person with many accounts can use it up. Then nobody, the team included, can add a card (`limit`, `detail.limit: "cardsPerSpacePerDay"`) until enough of those cards are older than 24 hours.
+
+- Stop mass accounts where they start: in your signup (email verification, a captcha, rate limits per IP). `getUser` may also return `null` for accounts you do not trust yet; the board answers them 401.
+- Set `limits.cardsPerDay` and `limits.cardsPerSpacePerDay` to what your app really gets, with room for a busy day.
+- With several spaces, `settings(space)` can return `limits: { cardsPerSpacePerDay }` for one space, e.g. more for a large customer. It is the only limit that can differ per space.
+- Clean up as an operator. Hiding works one card at a time (the Hide button, `feedback-board hide <id>`, `POST /cards/:id/hide`); there is no bulk hide, and hidden cards still count toward the space's 24 hours. `api.forgetUser(id)` on a spam account deletes all its unpublished cards and its votes at once, and deleted cards no longer count. Block the account in your app first (ban it, or let `getUser` return `null` so the board answers 401): `forgetUser` also deletes its rate limit rows, so an account that can still sign in gets a fresh `cardsPerDay` at once. Hiding a spammer's cards frees their `openCardsPerUser` slots as well. To find the accounts behind a flood: `SELECT author_id, count(*) FROM feedback_board.cards WHERE space = 'default' AND created_at > now() - interval '1 day' GROUP BY 1 ORDER BY 2 DESC`.
+
+### Error reporting
+
+Sync, tracker withdrawals, the changelog source and your hooks (`onCardCreated`, `onUpdate`, `onOperatorRequest`) run after the response or in the background. Their failures never fail a request, so nobody notices them: by default they only go to `console.error`. Send them to your error tracker with `onError`. Sentry or GlitchTip (same SDK API) with `@sentry/nextjs`:
+
+```ts
+import * as Sentry from "@sentry/nextjs";
+
+createBoard({
+  // ...
+  onError: (error, { where, cardId }) => {
+    Sentry.captureException(error, { tags: { "feedback-board": where, ...(cardId ? { "feedback-board.card": cardId } : {}) } });
+  },
+});
+```
+
+`where` names the source: `sync`, `sync.file`, `sync.read`, `sync.weights`, `sync.withdraw`, `sync.housekeeping`, `withdraw`, `changelog`, `onCardCreated`, `onUpdate`, `onOperatorRequest`, `waitUntil` or `getUser` (once per board: a `getUser` result without an id, or one whose `operator` is not a boolean; see [Server](#server)). `cardId` is set when one card is concerned, such as a card sync stopped as "outcome unknown" (see "Filing failures"). A throwing `onError` is ignored. Errors inside a request, such as a database error while creating a card, do not go to `onError`: your framework gets them, answers 500 and reports them as usual. In the browser, `createBoardClient({ onError })` gets the failures of the context hook (`where: "context"`).
+
 ## Stages
 
 Six stages: `received`, `reviewing`, `planned`, `in_progress`, `done`, `closed`. A merged card shows the stage of the card it was merged into; its own stage comes back when it is unmerged (operators see it as `ownStage`).
@@ -560,6 +604,54 @@ createBoard({
 Per run: at most 4 cards are filed, each at least 5 minutes after it was created (the author's edit window); hidden cards are never filed (see "Filing failures"). Stages are read for up to 500 cards, least recently read first; cards done or closed for over 30 days are read once a day. A stage change writes one card event. Weight snapshots carry absolute `voters` and `weight` per card and are pushed only after a change (Exponential stores the voter count per insight; weight stays in the board for now). A card with merges sends the distinct count of the people behind it; a merged card sends 0, so the tracker never counts a person twice. A tracker duplicate link (GitHub's "closed as duplicate") shows the card as merged into the other card, unless an operator merged it elsewhere or unmerged it (an operator's unmerge stays until an operator merges the card again); a link to a card other users do not see is ignored, and a receiving card that stops being shown (unpublished, or out of done in a `resolved` kind) releases its merged cards. Segments count the same distinct people as `voters`. An operator's publish or unpublish overrides the tracker's publication and sync never changes it; text an operator rewrote with publish is never replaced by tracker text. Team cards are filed like any card, with "Written by the team on the feedback board." in place of the user-input notice, and keep their board publication and text whatever the tracker says. A duplicate in Exponential shows on the board with the canonical's stage and stays unpublished unless it was published itself; it is merged into the canonical's card only when Exponential names the canonical (`canonicalRef` on the status row; Exponential does not send it today, see ADR-0005). Published text replaces the card text without the user-input notice, the trailer and the "[Bug] " prefix, so a published insight whose text the team did not rewrite shows exactly what the author wrote. Refs never leave the server.
 
 **Filing failures.** An adapter throws `TrackerRejectedError` when the tracker clearly did not file the card: a 4xx answer or `ok: false` (bad input, form not found, token refused), or a server that could not be reached at all (connection refused, DNS failure, no route, connect timeout). Sync files such a card again after 1, 5, 30, 120 and 720 minutes, so it recovers from an outage on its own; after the sixth failure it stops and keeps the last error in `cards.sync_error`. Any other error (a timeout, a 5xx, an unreadable answer, Exponential's "no insightRef returned") may come after the tracker created the card, and the intake has no dedupe, so sync never retries it: the card keeps `sync_error = 'outcome unknown'` and `onError` gets one report with `where: "sync.file"` and the card id. The same happens when a sync run dies while filing a card (for example a serverless function killed during the tracker call): the next run after the 5-minute filing lease stops that card as 'outcome unknown' instead of sending it again. For such a card, check the tracker first (Exponential: the form's insights; GitHub: search for the `feedback-board:card:<id>` marker); if it is not there, call `api.refile(cardId)`. Find stopped cards with `SELECT id, sync_error FROM feedback_board.cards WHERE tracker_ref IS NULL AND sync_error IS NOT NULL`. If Exponential answers "no insightRef returned", switch on "Let the submitter follow the insight's status" (exposeStatus) on the form first: every insight was created, so do not refile those cards.
+
+**Sync when nobody opens the board.** Lazy sync needs a board read. On a board few people open, new cards reach the tracker late, stages come back late, and card events stay past 180 days (sync deletes them, with or without a tracker). Call `POST /sync` from a scheduler. Set `syncSecret` to a random string of at least 16 characters (`createBoard` refuses a shorter one), e.g. from `openssl rand -base64 32`. Every 5 to 15 minutes is enough: a call within 60 seconds of the last sync answers `{ ran: false, reason: "recent" }`.
+
+A systemd timer, with the secret in a root-only environment file (mode 600) that holds `FEEDBACK_BOARD_SYNC_SECRET=...`:
+
+```ini
+# /etc/systemd/system/feedback-board-sync.service
+[Unit]
+Description=feedback-board sync
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/my-app/feedback-board.env
+# The header goes in through stdin (-H @-), so the secret is not in the process list. $$ is a plain $ for systemd.
+ExecStart=/bin/sh -c 'echo "Authorization: Bearer $$FEEDBACK_BOARD_SYNC_SECRET" | curl -fsS --max-time 300 -X POST -H @- https://app.example.com/api/feedback/sync'
+
+# /etc/systemd/system/feedback-board-sync.timer
+[Unit]
+Description=feedback-board sync every 10 minutes
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Then `systemctl daemon-reload && systemctl enable --now feedback-board-sync.timer`. `journalctl -u feedback-board-sync` shows each answer; with `-f`, curl fails the unit on a 401 (wrong secret) or 404 (no `syncSecret` set). A run can take a little over 2 minutes (see below), so a proxy in front of the app needs a longer read timeout for `/sync` (nginx: `proxy_read_timeout 300s`); otherwise curl gets a 504 and the unit fails, while the sync still finishes on the server.
+
+Vercel Cron calls a path with GET, and sends `Authorization: Bearer <CRON_SECRET>` when the project has a `CRON_SECRET` environment variable. `/sync` takes POST only, so add a route that calls `api.sync()`:
+
+```ts
+// app/api/cron/feedback-sync/route.ts
+import { createHash, timingSafeEqual } from "node:crypto";
+import { board } from "@/lib/feedback-board";
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest();
+
+export async function GET(request: Request) {
+  const secret = process.env.CRON_SECRET;
+  const given = request.headers.get("authorization") ?? "";
+  if (!secret || !timingSafeEqual(sha256(given), sha256(`Bearer ${secret}`))) return new Response(null, { status: 401 });
+  return Response.json(await board.api.sync());
+}
+```
+
+and schedule it in `vercel.json`: `{ "crons": [{ "path": "/api/cron/feedback-sync", "schedule": "*/10 * * * *" }] }`. Your plan limits how often cron runs and how long a function may run; set the route's `maxDuration` as high as it allows (a run starts no new step after 2 minutes, but finishes the one it is in). A function stopped during a tracker call leaves that card as "outcome unknown" (see "Filing failures"). Lazy sync still covers the time between cron runs.
 
 ### GitHub Issues
 
@@ -624,6 +716,48 @@ createBoard({ /* ... */ changelog: fromJson(changelog) });
 **A failing source never breaks the board.** Each board instance caches the changelog in memory: a good read is reused for the source's `ttl`; after that the cached copy is served at once while one background read refreshes it (through `waitUntil`); concurrent calls share one read; a read is cut off after 10 s. When a read fails, the last good copy is served with `stale: true` (or no entries, `stale: true`, still HTTP 200), the failure goes to `onError` with `where: "changelog"` (feed errors name the host only, never the full URL), and the source is not read again for 60 seconds. The other routes do not touch the changelog.
 
 Without a `changelog` source, `GET /changelog` answers `404 not_found`, `api.changelog()` returns `{ entries: [], fetchedAt: null, stale: false }`, and `info.tabs` of the list response leaves out `"changelog"`.
+
+## Your users' data
+
+### For your privacy policy
+
+The board keeps its data in its own schema of your database (`feedback_board` by default). It stores your user ids, not names (`resolveNames` looks names up when a list is read). If your ids are emails, the board stores emails, so prefer opaque ids; your `context` hook's values are stored as given. It sets no cookies and writes nothing to browser storage.
+
+| Table | Holds | Kept |
+|---|---|---|
+| `cards` | space, the author's user id, kind, title, body, locale, context, time spent filling in the form, stage, sharing and publication state, tracker ref | until the author deletes the card (only while editable) or `forgetUser`; no expiry |
+| `votes` | user id, card, time | until the vote is withdrawn, the card is deleted or `forgetUser` |
+| `follows` | user id, card, when the user last marked its updates seen | as long as the vote or the card, or until `forgetUser` |
+| `card_events` | stage changes, merges and unmerges per card, no user id | 180 days; sync deletes older ones |
+| `rate_limits` | user id (or `key:<name>`), action, count, start of the window | one row per user and action, overwritten; `forgetUser` deletes it |
+| `withdrawals` | tracker refs of deleted cards | until the tracker confirms the withdrawal |
+
+**Bug context.** Bug reports carry the page path (never the query string or hash), the app version, the browser's user agent, the viewport size, the browser language and up to three recent error messages with file and line (scrubbed: query strings, email addresses and token-like strings are removed, see [Bug context](#bug-context)). Feature requests carry the page and app version. Your `context` hook adds its own values to both. The element's bug form lists all of it as "Technical details" before sending, and the user can remove any line. Operators and the tracker see the context; other users never do. See [Bug context](#bug-context).
+
+**The tracker** is a separate processor (Exponential, GitHub or your own), with its own location and terms: name it in your policy. Per card it gets the title, body, kind, the author's sharing choice, the locale and every context line (in a trailer below the body). GitHub also gets the card id in a hidden marker, Exponential the time spent filling in the form; your own adapter gets both (`OutgoingCard.key` and `fillMs`). Sync later sends voter counts. It never gets user ids, names or spaces.
+
+**Access and erasure.** `api.exportUser(userId)` answers an access request: the user's cards (with context), votes and follows as JSON. It leaves out the fill time and the short-lived rate limit counters. `api.forgetUser(userId)` answers an erasure request; call it from your account deletion. It deletes the user's votes, follows, rate limit rows and unpublished cards, and keeps their published cards without author, context, locale and fill time, so other voters keep the request ([ADR 0011](docs/adr/0011-forget-and-export-users.md)). Filed cards it deletes are withdrawn from the tracker (Exponential deletes the insight unless it is published there; GitHub: see [GitHub Issues](#github-issues)). A published card keeps the text and trailer it was filed with in the tracker; remove that there if needed. Neither call has a route.
+
+**Retention.** Apart from card events after 180 days, the board deletes nothing on a timer. Errors go where `onError` sends them, and your hooks (`onCardCreated`, `onUpdate`) get user ids and context: cover those in your policy too.
+
+### User ids
+
+The board keeps your user ids as plain text (`cards.author_id`, `votes.user_id`, `follows.user_id`, `rate_limits.user_id`), with no foreign key to your users, and never learns when an account changes.
+
+- **Deleted account:** call `api.forgetUser(id)` from your account deletion. Without it the rows stay under the old id. If ids can come back (a reset sequence, an email used as id), a new account with that id gets the old cards as its own.
+- **New id for the same person** (a move to another auth provider, say): update the four columns in one transaction, at a time the old id cannot sign in. Counts stay right as long as the new id has no rows in the board yet.
+
+  ```sql
+  BEGIN;
+  UPDATE feedback_board.cards SET author_id = 'new-id' WHERE author_id = 'old-id';
+  UPDATE feedback_board.votes SET user_id = 'new-id' WHERE user_id = 'old-id';
+  UPDATE feedback_board.follows SET user_id = 'new-id' WHERE user_id = 'old-id';
+  UPDATE feedback_board.rate_limits SET user_id = 'new-id' WHERE user_id = 'old-id';
+  COMMIT;
+  ```
+
+- **Merged accounts** (two ids that both used the board): the board has no merge. Moving all rows as above fails on a vote or follow both ids have. Keep one id, move the other id's cards to it (`UPDATE feedback_board.cards SET author_id = 'kept-id' WHERE author_id = 'other-id'`; cards have no key that can conflict), then call `forgetUser` on the other id: that drops its votes, follows and rate limit rows. A vote of the kept id on a moved card becomes a vote on the person's own card. Without the move, `forgetUser` deletes the other id's unpublished cards, filed ones included, and withdraws them from the tracker.
+- **Changed space:** cards stay in the space they were created in. A user whose `space` changes no longer sees their cards of the old space; `forgetUser` still covers every space.
 
 ## Development
 
