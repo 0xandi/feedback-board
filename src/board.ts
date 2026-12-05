@@ -248,13 +248,33 @@ export function createBoard(input: BoardConfig): Board {
     onError: config.onError,
   });
   let ready = false;
+  let warnedAhead = false;
+
+  /**
+   * A schema newer than this release (an app rolled back to an older board
+   * release) keeps working, since board migrations only add (FB-0002); it is
+   * reported to onError once per board.
+   */
+  function warnIfAhead(version: number) {
+    if (version <= SCHEMA_VERSION || warnedAhead) return;
+    warnedAhead = true;
+    const message =
+      `feedback-board: database schema is at version ${version}, newer than this release (${SCHEMA_VERSION}); ` +
+      `the board keeps working, since board migrations only add. Update feedback-board to match.`;
+    safeReport(config.onError, new Error(message), "schema");
+  }
 
   async function ensureReady() {
     if (ready) return;
     const version = await readVersion(sql, s);
     if (version < SCHEMA_VERSION) {
-      throw new Error(`feedback-board: database schema is at version ${version}, this release needs ${SCHEMA_VERSION}; run migrate()`);
+      throw new Error(
+        `feedback-board: database schema is at version ${version}, this release needs ${SCHEMA_VERSION}; ` +
+          `run migrate() (board.api.migrate() or npx feedback-board migrate), or with Prisma migrations: ` +
+          `npx feedback-board migration, then npx prisma migrate deploy`,
+      );
     }
+    warnIfAhead(version);
     ready = true;
   }
 
@@ -831,6 +851,7 @@ export function createBoard(input: BoardConfig): Board {
 
     async migrate() {
       const result = await migrateTo(raw.transaction, s);
+      warnIfAhead(result.to);
       ready = true;
       return result;
     },
