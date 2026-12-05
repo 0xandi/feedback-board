@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
+  checkForwardOnly,
   checkLock,
+  FORWARD_ONLY_FROM,
   hashMigration,
   loadMigrations,
   updateLock,
@@ -80,5 +82,63 @@ describe("check-migrations-lock", () => {
     expect(checkLock({ lock: { ...locked, releases: { "0.3.0": "0009" } }, migrations: [one, two] })).toEqual([
       expect.stringMatching(/release 0\.3\.0 names migration 0009/),
     ]);
+  });
+
+  describe("forward only", () => {
+    const next = (sql: string) => m(FORWARD_ONLY_FROM, sql);
+
+    it("the shipped migrations pass (version 8 renames a column, before the rule)", async () => {
+      expect(FORWARD_ONLY_FROM).toBeGreaterThan(Math.max(...MIGRATIONS.map((x) => x.version)));
+      expect(checkForwardOnly(await loadMigrations())).toEqual([]);
+      expect(checkForwardOnly([m(8, "ALTER TABLE $S.cards RENAME COLUMN a TO b")])).toEqual([]);
+    });
+
+    it.each([
+      ["DROP TABLE", "DROP TABLE $S.votes"],
+      ["DROP TABLE", "drop table if exists $S.votes"],
+      ["DROP COLUMN", "ALTER TABLE $S.cards DROP COLUMN shareable"],
+      ["DROP COLUMN", "ALTER TABLE $S.cards DROP shareable"],
+      ["DROP COLUMN", "ALTER TABLE $S.cards DROP IF EXISTS shareable"],
+      ["RENAME", "ALTER TABLE $S.cards RENAME COLUMN title TO name"],
+      ["RENAME", "ALTER TABLE $S.cards RENAME TO tickets"],
+      ["ALTER COLUMN ... TYPE", "ALTER TABLE $S.cards ALTER COLUMN fill_ms TYPE bigint"],
+      ["ALTER COLUMN ... TYPE", "ALTER TABLE $S.cards ALTER COLUMN fill_ms SET DATA TYPE bigint"],
+      ["ALTER COLUMN ... TYPE", "ALTER TABLE $S.cards ALTER fill_ms TYPE bigint"],
+    ])("fails a new migration with %s: %s", (what, sql) => {
+      expect(checkForwardOnly([one, next(sql)])).toEqual([
+        expect.stringContaining(`migration 00${FORWARD_ONLY_FROM} statement 1 uses ${what}; board migrations only add`),
+      ]);
+    });
+
+    it("passes what only adds or loosens", () => {
+      for (const sql of [
+        "ALTER TABLE $S.cards ADD COLUMN type text",
+        "ALTER TABLE $S.card_events ALTER COLUMN type SET DEFAULT 'stage'",
+        "ALTER TABLE $S.cards ALTER COLUMN title DROP NOT NULL",
+        "ALTER TABLE $S.cards ALTER COLUMN title DROP DEFAULT",
+        "ALTER TABLE $S.rate_limits DROP CONSTRAINT rate_limits_action_check",
+        "DROP INDEX $S.cards_unfiled_idx",
+        "CREATE TABLE $S.labels (id int) -- not a DROP TABLE",
+      ]) {
+        expect(checkForwardOnly([next(sql)]), sql).toEqual([]);
+      }
+    });
+
+    it("a statement with the marker and a reason passes; a marker without a reason does not", () => {
+      const allowed = next("-- allow-destructive: the table was never read by any release\nDROP TABLE $S.votes");
+      expect(checkForwardOnly([allowed])).toEqual([]);
+      expect(checkForwardOnly([next("-- allow-destructive: ok\nDROP TABLE $S.votes")])).toHaveLength(1);
+      // The marker covers its own statement only.
+      const two = { version: FORWARD_ONLY_FROM, name: "x", up: (s: string) => [`-- allow-destructive: never read by any release\nDROP TABLE ${s}.a`, `DROP TABLE ${s}.b`] };
+      expect(checkForwardOnly([two])).toEqual([expect.stringContaining("statement 2 uses DROP TABLE")]);
+    });
+
+    it("checkLock reports it too", () => {
+      const ms = [next("DROP TABLE $S.votes")];
+      expect(checkLock({ lock: updateLock({}, ms), migrations: ms })).toEqual([
+        expect.stringMatching(/^migration 0010 statement 1 uses DROP TABLE/),
+        expect.stringMatching(/without gaps/),
+      ]);
+    });
   });
 });
