@@ -67,7 +67,7 @@ init writes code only where what it finds is unambiguous; otherwise it leaves a 
 
 Then follow the steps it prints:
 
-1. Set `DATABASE_URL` (Prisma: the variable your datasource reads). Prisma: `npx prisma migrate dev` (production: `npx prisma migrate deploy`); Prisma 7 also needs `npm install @prisma/adapter-pg`. pg and postgres.js: nothing to run, the tables are created on the next server start. Next.js 14: set `experimental: { instrumentationHook: true }` in `next.config`.
+1. Set `DATABASE_URL` (Prisma: the variable your datasource reads). Prisma: `npx prisma migrate dev` (production: `npx prisma migrate deploy`), and after each feedback-board update `npx feedback-board migration` writes the board's next migration (see below); Prisma 7 also needs `npm install @prisma/adapter-pg`. pg and postgres.js: nothing to run, the tables are created on the next server start. Next.js 14: set `experimental: { instrumentationHook: true }` in `next.config`.
 2. Check or fill in `getUser` in `lib/feedback-board.ts`: it returns `{ id, space?, operator? }` of the signed-in user or `null`. The stub has the lines for Auth.js / NextAuth, Clerk and Better Auth in a comment; they import the auth module inside `getUser`, which keeps `npx feedback-board migrate` working. For the people who triage in the board UI, either return `operator: true` from `getUser` when the session knows the role, or set `isOperator`.
 3. Put `<FeedbackBoard />` on any page. init suggests `app/feedback/page.tsx`, or `app/[locale]/feedback/page.tsx` when your app has one top-level dynamic segment with a layout; route groups and your own login gate decide where it really belongs. The component it writes:
 

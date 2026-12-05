@@ -91,13 +91,14 @@ describe("doctor: config and getUser", () => {
   });
 
   it("init's getUser stub fails; a config that does not load in plain Node is a warning that skips the database", async () => {
-    const dir = project("init/next-pg");
+    // No auth library: init writes the stub (with Clerk, as in next-pg, it writes getUser in).
+    const dir = project("init/next-postgres");
     expect((await run(dir, ["init"], {}, NOW)).code).toBe(0);
-    // The fixture has no node_modules: "pg" and "feedback-board" do not resolve, as a
+    // The fixture has no node_modules: "postgres" and "feedback-board" do not resolve, as a
     // Prisma 7 generated client or a path alias would not.
     const result = await run(dir, ["doctor", "--json"]);
     expect(result.code).toBe(3);
-    expect(check(result, "config")).toMatchObject({ status: "ok", message: "Board config: lib/feedback-board.ts" });
+    expect(check(result, "config")).toMatchObject({ status: "ok", message: "Board config: src/lib/feedback-board.ts" });
     expect(check(result, "getUser")).toMatchObject({ status: "fail", message: expect.stringContaining("still the stub") });
     expect(check(result, "load")).toMatchObject({ status: "warn", message: expect.stringContaining("database checks are skipped") });
     expect(check(result, "database")).toBeUndefined();

@@ -71,7 +71,9 @@ describe("init for Next.js + Prisma", () => {
 
     const migration = read(dir, "prisma/migrations/20261202101112_feedback_board/migration.sql");
     for (const statement of schemaSql()) expect(migration).toContain(statement);
-    expect(migration).toContain(`schemaSql("feedback_board", ${SCHEMA_VERSION})`);
+    // Later upgrades go through feedback-board migration, which finds this file by its header.
+    expect(migration).toMatch(new RegExp(`^-- Written by \`feedback-board init\`[\\s\\S]*at board schema version ${SCHEMA_VERSION}\\. After updating feedback-board, run npx feedback-board migration`));
+    expect(migration).not.toContain("schemaSql(");
     expect(existsSync(join(dir, "instrumentation.ts"))).toBe(false);
 
     expect(read(dir, ".env.example")).toMatch(/^FEEDBACK_BOARD_KEYS=$/m);
@@ -79,6 +81,8 @@ describe("init for Next.js + Prisma", () => {
 
     expect(out).toContain("wrote     lib/feedback-board.ts");
     expect(out).toContain("npx prisma migrate dev");
+    expect(out).toContain("After each feedback-board update, run npx feedback-board migration");
+    expect(out).not.toContain("schemaSql");
     expect(out).toContain("you use Auth.js / NextAuth");
     expect(out).toContain("init did not write it in: it found no file that exports auth from NextAuth()");
     expect(read(dir, "components/feedback-board.tsx")).toBe(componentFile());
@@ -607,6 +611,21 @@ describe("init writes getUser when exactly one auth setup is found", () => {
     expect(text).toContain("isOperator: () => false,");
     expect(out).toContain("uses Clerk: check that it returns your users' ids");
     expect((await run(project("next-pg"), ["init", "--json"])).json().getUser).toBe("written");
+  });
+
+  it("doctor's getUser check fails exactly when init wrote the stub", async () => {
+    const getUserCheck = async (dir: string) => {
+      const { json } = await run(dir, ["doctor", "--json"]);
+      return (json().checks as { name: string; status: string }[]).find((c) => c.name === "getUser")?.status;
+    };
+    const written = project("next-pg");
+    await run(written, ["init"]);
+    expect(config(written)).not.toContain(GET_USER_STUB);
+    expect(await getUserCheck(written)).toBe("ok");
+    const stub = project("next-prisma7");
+    await run(stub, ["init"]);
+    expect(config(stub)).toContain(GET_USER_STUB);
+    expect(await getUserCheck(stub)).toBe("fail");
   });
 
   it("Auth.js v5 (a beta): the one auth.ts, imported through the tsconfig alias inside getUser", async () => {

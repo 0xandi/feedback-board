@@ -677,8 +677,8 @@ export function migratesBoard(text: string): boolean {
 
 function migrationFile(): string {
   return `-- Written by \`feedback-board init\`: the feedback board's tables in their own schema,
--- at board schema version ${SCHEMA_VERSION}. After updating feedback-board, add a new migration
--- with the output of schemaSql("feedback_board", ${SCHEMA_VERSION}) (the versions after this one).
+-- at board schema version ${SCHEMA_VERSION}. After updating feedback-board, run npx feedback-board migration:
+-- it writes the next migration with the versions after this one, then run npx prisma migrate dev.
 ${schemaSql().join(";\n\n")};
 `;
 }
@@ -826,7 +826,7 @@ function steps(project: Project, configPath: string, componentPath: string, page
   const db = `Set ${project.dbEnv} to your Postgres URL (the config reads it).`;
   if (project.db === "prisma") {
     if (project.prisma!.major >= 7 && !project.prisma!.adapterInstalled) out.push("Install the Prisma Postgres adapter: npm install @prisma/adapter-pg");
-    out.push(`${db} Create the board's tables: npx prisma migrate dev (production: npx prisma migrate deploy).`);
+    out.push(`${db} Create the board's tables: npx prisma migrate dev (production: npx prisma migrate deploy). After each feedback-board update, run npx feedback-board migration: it writes the board's next Prisma migration (npx feedback-board migration --check in CI fails while one is missing).`);
   } else {
     out.push(`${db} instrumentation.ts creates and updates the board's tables on every server start; to migrate in a deploy step instead, run npx feedback-board migrate.`);
     if (project.nextMajor !== null && project.nextMajor < 15) {

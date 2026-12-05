@@ -10,3 +10,4 @@
 - init writes a `FeedbackBoard` client component (`components/feedback-board.tsx`) and suggests a page for it (under `app/[locale]/` when the app has one top-level dynamic segment with a layout). In `--json` output, `page` is now that suggested page, and `component`, `notes` and `getUser` are new.
 - `feedback-board migration` looks for board migrations in the same folder init writes to, so it also finds them next to a schema folder or a schema outside `prisma/`.
 - With exactly one existing PrismaClient in `lib/db.ts` and similar files, the config's comment names it.
+- For Prisma apps, init's migration header and printed steps point at `npx feedback-board migration` for later upgrades instead of pasting `schemaSql()` output by hand.
