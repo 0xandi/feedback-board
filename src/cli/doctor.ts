@@ -35,10 +35,34 @@ export interface DoctorOptions {
 export const DOCTOR_FAILED = 3;
 
 const errorText = (error: unknown): string => {
-  const message = error instanceof Error ? error.message : String(error);
-  const cause = error instanceof Error && error.cause instanceof Error ? error.cause.message : "";
+  if (!(error instanceof Error)) return String(error);
+  let message = error.message;
+  if (!message) {
+    // net.connect to "localhost" tries ::1 and 127.0.0.1 and rejects with an
+    // AggregateError whose message is empty: the reasons are in .errors.
+    const code = (error as { code?: unknown }).code;
+    const inner = error instanceof AggregateError
+      ? (error.errors as unknown[]).map((e) => (e instanceof Error ? e.message : String(e))).filter(Boolean)
+      : [];
+    message = `${typeof code === "string" ? code : error.name}${inner.length > 0 ? ` (${inner.join("; ")})` : ""}`;
+  }
+  const cause = error.cause instanceof Error ? error.cause.message : "";
   return cause && !message.includes(cause) ? `${message} (${cause})` : message;
 };
+
+/**
+ * Errors from importing the config that only mean plain Node.js cannot resolve
+ * it the way the app's bundler does (a Prisma 7 generated client, an
+ * extensionless import, TypeScript syntax Node does not strip).
+ */
+const PLAIN_NODE_LIMITS = new Set([
+  "ERR_MODULE_NOT_FOUND",
+  "ERR_UNKNOWN_FILE_EXTENSION",
+  "ERR_UNSUPPORTED_DIR_IMPORT",
+  "ERR_REQUIRE_ESM",
+  "ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING",
+  "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
+]);
 
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -48,14 +72,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+/** A Prisma app as init sees it: a Prisma dependency and a Prisma schema (else init set the board up with pg or postgres). */
 function usesPrisma(root: string): boolean {
   try {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, Record<string, string> | undefined>;
     const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-    return Boolean(deps["@prisma/client"] || deps.prisma);
+    if (!deps["@prisma/client"] && !deps.prisma) return false;
   } catch {
     return false;
   }
+  return ["prisma/schema.prisma", "prisma/schema", "prisma.config.ts"].some((p) => existsSync(join(root, p)));
 }
 
 /** (b) Prisma hosts: what `feedback-board migration --check` says, offline. */
@@ -99,11 +125,22 @@ async function databaseChecks(root: string, file: string, prisma: boolean, optio
     if (error instanceof UsageError && /must export the board/.test(error.message)) {
       return [{ name: "load", status: "fail", message: error.message }];
     }
+    // loadBoard's other UsageErrors are an old Node.js or a top-level path alias.
+    const code = (error as { code?: unknown }).code;
+    if (error instanceof UsageError || (typeof code === "string" && PLAIN_NODE_LIMITS.has(code))) {
+      return [{
+        name: "load",
+        status: "warn",
+        message: `${file} does not load in plain Node.js, so the database checks are skipped: ${errorText(error)}. ` +
+          "Your app may still work (a Prisma 7 generated client or path aliases need its bundler); check the routes with --url.",
+      }];
+    }
+    // Anything else is thrown by the config itself (createBoard, parseOperatorKeys,
+    // the host's own code): the app's import throws the same way.
     return [{
       name: "load",
-      status: "warn",
-      message: `${file} does not load in plain Node.js, so the database checks are skipped: ${errorText(error)}. ` +
-        "Your app may still work (a Prisma 7 generated client or path aliases need its bundler); check the routes with --url.",
+      status: "fail",
+      message: `${file} throws when it loads: ${errorText(error)}. The app fails the same way when it imports the board config.`,
     }];
   }
   if (typeof board.api.schemaStatus !== "function") {

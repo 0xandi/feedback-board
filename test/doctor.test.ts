@@ -4,7 +4,7 @@
  * config of the board-app fixture exports the board a test puts on globalThis;
  * the routes check asks a local HTTP server.
  */
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { GET_USER_STUB } from "../src/cli/init.js";
 import { main } from "../src/cli/main.js";
 import { SCHEMA_VERSION } from "../src/index.js";
 import { migrateTo } from "../src/migrations.js";
@@ -110,6 +111,22 @@ describe("doctor: config and getUser", () => {
     expect(check(result, "load")).toMatchObject({ status: "fail", message: expect.stringContaining("must export the board") });
   });
 
+  it("a config that throws when it loads fails: the app throws the same way", async () => {
+    const dir = withBoard(undefined);
+    writeFileSync(join(dir, "lib", "feedback-board.ts"), [
+      `import { createBoard, parseOperatorKeys } from ${JSON.stringify(join(import.meta.dirname, "..", "src", "index.ts"))};`,
+      "export const board = createBoard({",
+      "  sql: async () => [], transaction: async (fn) => fn(async () => []), getUser: () => null,",
+      '  operatorKeys: parseOperatorKeys("garbage"),',
+      "});",
+      "",
+    ].join("\n"));
+    const result = await run(dir, ["doctor", "--json"]);
+    expect(result.code).toBe(3);
+    expect(check(result, "load")).toMatchObject({ status: "fail", message: expect.stringContaining("throws when it loads: feedback-board: operator key entry 1") });
+    expect(check(result, "database")).toBeUndefined();
+  });
+
   it("takes --config like migrate", async () => {
     const dir = withBoard(make());
     expect((await run(dir, ["doctor", "--config", "nope.ts"])).err).toContain("No such config file: nope.ts");
@@ -131,12 +148,24 @@ describe("doctor: database", () => {
     expect(result.out).toContain("Add --url <base>");
   });
 
-  it("reads .env.local and .env like migrate", async () => {
-    const dir = withBoard(make());
-    writeFileSync(join(dir, ".env"), "FB_DOCTOR=env\n");
-    const env: Record<string, string | undefined> = {};
-    await run(dir, ["doctor"], env);
-    expect(env.FB_DOCTOR).toBe("env");
+  it("reads .env.local and .env like migrate, before it imports the config; .env.local wins", async () => {
+    const dir = withBoard(undefined);
+    // The config reads the variable when it is imported, as createBoard({ sql: pool(process.env.DATABASE_URL) }) does.
+    writeFileSync(join(dir, "lib", "feedback-board.ts"), [
+      "const seen = process.env.FB_DOCTOR_ENV;",
+      "export const board = { api: { schemaStatus: () => Promise.reject(new Error(`FB_DOCTOR_ENV=${seen}`)) } };",
+      "",
+    ].join("\n"));
+    writeFileSync(join(dir, ".env"), "FB_DOCTOR_ENV=env\nFB_DOCTOR_ONLY_ENV=env\n");
+    writeFileSync(join(dir, ".env.local"), "FB_DOCTOR_ENV=local\n");
+    try {
+      const result = await run(dir, ["doctor", "--json"], process.env);
+      expect(check(result, "database")!.message).toContain("FB_DOCTOR_ENV=local");
+      expect(process.env.FB_DOCTOR_ONLY_ENV).toBe("env");
+    } finally {
+      delete process.env.FB_DOCTOR_ENV;
+      delete process.env.FB_DOCTOR_ONLY_ENV;
+    }
   });
 
   it("no board tables, or an older schema, fails and names the fix", async () => {
@@ -171,6 +200,19 @@ describe("doctor: database", () => {
     expect(check(result, "database")).toMatchObject({ status: "fail", message: expect.stringContaining("ECONNREFUSED") });
   });
 
+  it("an unreachable localhost names the reasons inside the driver's AggregateError", async () => {
+    // net.connect to localhost tries ::1 and 127.0.0.1; its AggregateError has an empty message.
+    const refused = Object.assign(
+      new AggregateError([new Error("connect ECONNREFUSED ::1:5432"), new Error("connect ECONNREFUSED 127.0.0.1:5432")], ""),
+      { code: "ECONNREFUSED" },
+    );
+    const result = await run(withBoard({ api: { schemaStatus: () => Promise.reject(refused) } }), ["doctor", "--json"]);
+    expect(check(result, "database")).toMatchObject({
+      status: "fail",
+      message: expect.stringMatching(/: ECONNREFUSED \(connect ECONNREFUSED ::1:5432; connect ECONNREFUSED 127\.0\.0\.1:5432\)$/),
+    });
+  });
+
   it("a board without schemaStatus() is a warning that skips the database", async () => {
     const result = await run(withBoard({ api: { migrate: () => Promise.resolve({ from: 0, to: 0 }) } }), ["doctor", "--json"]);
     expect(result.code).toBe(0);
@@ -198,6 +240,25 @@ describe("doctor: Prisma migrations", () => {
     const result = await run(dir, ["doctor", "--json"]);
     expect(result.code).toBe(3);
     expect(check(result, "migration")).toMatchObject({ status: "fail", message: expect.stringContaining("Run npx feedback-board migration") });
+  });
+
+  it("board migrations newer than this feedback-board are a warning", async () => {
+    const dir = await prismaApp();
+    const file = join(dir, "prisma/migrations/20261202101112_feedback_board/migration.sql");
+    writeFileSync(file, `-- Written by \`feedback-board init\`: the feedback board's tables in their own schema,\n-- at board schema version ${SCHEMA_VERSION + 1}.\nSELECT 1;\n`);
+    const config = join(dir, "lib/feedback-board.ts");
+    writeFileSync(config, readFileSync(config, "utf8").replace(GET_USER_STUB, "return null;"));
+    const result = await run(dir, ["doctor", "--json"]);
+    expect(check(result, "migration")).toMatchObject({ status: "warn", message: expect.stringContaining("newer than this feedback-board") });
+    expect(result.code).toBe(0);
+  });
+
+  it("a Prisma dependency without a Prisma schema is not a Prisma app (init set the board up with pg)", async () => {
+    const dir = withBoard(make());
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { next: "15.5.0", pg: "^8.0.0", prisma: "^7.0.0" } }));
+    const result = await run(dir, ["doctor", "--json"]);
+    expect(check(result, "migration")).toBeUndefined();
+    expect(check(result, "database")!.message).toContain("npx feedback-board migrate");
   });
 
   it("no board migration in Prisma's folder is a warning (the board may migrate itself)", async () => {
@@ -277,7 +338,6 @@ describe("doctor --url: the mounted routes", () => {
 });
 
 it("the README documents doctor's exit code with the others", async () => {
-  const { readFileSync } = await import("node:fs");
   const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
   expect(readme).toMatch(/Exit codes:[^\n]*doctor/);
 });
