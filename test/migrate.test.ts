@@ -150,4 +150,102 @@ describe("migrate", () => {
     await b.api.migrate();
     await expect(b.api.list({ id: "a" }, { kind: "feature" })).resolves.toBeDefined();
   });
+
+  it("the error names both paths: migrate(), or for Prisma the migration command and migrate deploy", async () => {
+    await migrateTo(transaction, S, SCHEMA_VERSION - 1);
+    const error = await make().api.list({ id: "a" }, { kind: "feature" }).catch((e: Error) => e);
+    expect((error as Error).message).toMatch(
+      new RegExp(`version ${SCHEMA_VERSION - 1}, this release needs ${SCHEMA_VERSION}; run migrate\\(\\).*npx feedback-board migrate\\b.*Prisma.*npx feedback-board migration, then npx prisma migrate deploy`),
+    );
+  });
+
+  it("a schema newer than this release keeps working and is reported to onError once per board", async () => {
+    await board();
+    await sql(`INSERT INTO ${S}.migrations (version, name) VALUES ($1, 'from a newer release')`, [SCHEMA_VERSION + 1]);
+    const reports: { error: unknown; where: string }[] = [];
+    const b = make({ onError: (error, { where }) => void reports.push({ error, where }) });
+    await Promise.all([b.api.list({ id: "a" }, { kind: "feature" }), b.api.list({ id: "b" }, { kind: "bug" })]);
+    await b.api.list({ id: "a" }, { kind: "feature" });
+    expect(reports).toHaveLength(1);
+    expect(reports[0]!.where).toBe("schema");
+    expect(String((reports[0]!.error as Error).message)).toMatch(
+      new RegExp(`version ${SCHEMA_VERSION + 1}, newer than this release \\(${SCHEMA_VERSION}\\); the board keeps working`),
+    );
+    // migrate() on such a database changes nothing and reports the same way.
+    const viaMigrate: string[] = [];
+    const m = make({ onError: (_error, { where }) => void viaMigrate.push(where) });
+    expect(await m.api.migrate()).toEqual({ from: SCHEMA_VERSION + 1, to: SCHEMA_VERSION + 1 });
+    await m.api.list({ id: "a" }, { kind: "feature" });
+    expect(viaMigrate).toEqual(["schema"]);
+  });
+});
+
+describe("schemaSql() runs again safely (Prisma replays migrations onto a surviving board schema)", () => {
+  const apply = async (statements: string[]) => {
+    for (const statement of statements) await sql(statement, []);
+  };
+
+  it("each version after the prelude is one DO block guarded by its row in migrations", () => {
+    const [schema, table, ...versions] = schemaSql(S);
+    expect(schema).toBe(`CREATE SCHEMA IF NOT EXISTS ${S}`);
+    expect(table).toMatch(new RegExp(`^CREATE TABLE IF NOT EXISTS ${S}\\.migrations`));
+    expect(versions).toHaveLength(MIGRATIONS.length);
+    versions.forEach((block, i) => {
+      expect(block).toMatch(/^DO \$fb\$\nBEGIN\n/);
+      expect(block).toContain(`IF NOT EXISTS (SELECT 1 FROM ${S}.migrations WHERE version = ${MIGRATIONS[i]!.version}) THEN`);
+      for (const statement of MIGRATIONS[i]!.up(S)) expect(block).toContain(`EXECUTE $q$${statement}$q$;`);
+    });
+  });
+
+  it("applying the whole output twice changes nothing and keeps the data", async () => {
+    await apply(schemaSql(S));
+    const first = { columns: await columns(), versions: await versions() };
+    await sql(`INSERT INTO ${S}.cards (author_id, kind, title) VALUES ('alice', 'feature', 'Kept')`, []);
+    await apply(schemaSql(S));
+    expect({ columns: await columns(), versions: await versions() }).toEqual(first);
+    expect(await sql(`SELECT title FROM ${S}.cards`, [])).toEqual([{ title: "Kept" }]);
+  });
+
+  it("the whole output on a schema migrate() built is a no-op", async () => {
+    await board();
+    const migrated = { columns: await columns(), versions: await versions() };
+    await apply(schemaSql(S));
+    expect({ columns: await columns(), versions: await versions() }).toEqual(migrated);
+  });
+
+  it.each(MIGRATIONS.map((m) => m.version).filter((v) => v < SCHEMA_VERSION))(
+    "output from version %i on top of a schema at that version gives the fresh schema, twice",
+    async (version) => {
+      await board();
+      const fresh = { columns: await columns(), versions: await versions() };
+      await sql(`DROP SCHEMA ${S} CASCADE`, []);
+      await migrateTo(transaction, S, version);
+      await apply(schemaSql(S, version));
+      await apply(schemaSql(S, version));
+      expect({ columns: await columns(), versions: (await versions()).map((r) => r.version) }).toEqual({
+        columns: fresh.columns,
+        versions: fresh.versions.map((r) => r.version),
+      });
+      expect(await make().api.migrate()).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
+    },
+  );
+
+  it("the unguarded output of 0.1.x, then the guarded output from its version, then both again", async () => {
+    // What init wrote before: plain statements and the version inserts.
+    const unguarded = (from: number, to: number) => [
+      `CREATE SCHEMA IF NOT EXISTS ${S}`,
+      `CREATE TABLE IF NOT EXISTS ${S}.migrations (version int PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`,
+      ...MIGRATIONS.filter((m) => m.version > from && m.version <= to).flatMap((m) => [
+        ...m.up(S),
+        `INSERT INTO ${S}.migrations (version, name) VALUES (${m.version}, '${m.name}') ON CONFLICT DO NOTHING`,
+      ]),
+    ];
+    await apply(unguarded(0, 5));
+    await apply(schemaSql(S, 5));
+    expect((await versions()).map((r) => r.version)).toEqual(MIGRATIONS.map((m) => m.version));
+    // A replay: the plain file fails on its first CREATE TABLE, as Prisma reports it (42P07).
+    await expect(apply(unguarded(0, 5))).rejects.toThrow(/already exists/);
+    await apply(schemaSql(S, 5));
+    expect(await make().api.migrate()).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
+  });
 });
