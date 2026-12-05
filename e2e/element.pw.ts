@@ -56,7 +56,7 @@ async function open(page: Page, options: { dark?: boolean; user?: string; tracke
   await board.api.create({ id: user }, { kind: "feature", title: "My own idea" });
 
   const colors = options.dark ? "background:#111418;color:#f4f6f8;color-scheme:dark" : "background:#fff;color:#16191d";
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Host</title>
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Host</title>
 <style>body{font-family:system-ui,sans-serif;${colors}}</style><style id="extra"></style>
 <script type="module" src="/element.js"></script></head>
 <body><main><h1>Host app</h1><feedback-board base-url="/api/feedback"></feedback-board></main></body></html>`;
@@ -227,4 +227,91 @@ test("every ::part and every --fb-* token has an effect", async ({ page }) => {
     return out;
   }, probes);
   expect(dead).toEqual([]);
+});
+
+test.describe("phone width (375x740)", () => {
+  test.use({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
+
+  /**
+   * What sticks out sideways: the page's horizontal overflow, whether the board
+   * fits the viewport, and every element of the board that leaves the board's
+   * box without a scrolling or clipping ancestor inside the board.
+   */
+  async function sideways(page: Page) {
+    return page.evaluate(() => {
+      const doc = document.documentElement;
+      const host = document.querySelector("feedback-board")!;
+      const box = host.getBoundingClientRect();
+      const clipped = (node: Element) => {
+        for (let p = node.parentElement; p; p = p.parentElement) {
+          if (getComputedStyle(p).overflowX !== "visible") return true;
+        }
+        return false;
+      };
+      const out = [...host.shadowRoot!.querySelectorAll("*")]
+        .filter((node) => {
+          const r = node.getBoundingClientRect();
+          return (r.width > 0 || r.height > 0) && (r.left < box.left - 0.5 || r.right > box.right + 0.5) && !clipped(node);
+        })
+        .map((node) => `${node.localName}[part=${node.getAttribute("part") ?? ""}]`);
+      return { page: doc.scrollWidth - doc.clientWidth, fits: box.right <= doc.clientWidth + 0.5, out };
+    });
+  }
+
+  test("no horizontal overflow; columns stacked; vote and compose work", async ({ page }) => {
+    const el = await open(page);
+    expect(await sideways(page)).toEqual({ page: 0, fits: true, out: [] });
+
+    // Every shown stage column (the other tab's panel is not rendered) is wide enough to read and lies inside the board.
+    const columns = await el.evaluate((host) => {
+      const box = host.getBoundingClientRect();
+      return [...host.shadowRoot!.querySelectorAll("[part~=column]")]
+        .map((c) => c.getBoundingClientRect())
+        .filter((r) => r.width > 0)
+        .map((r) => ({ width: Math.round(r.width), inside: r.left >= box.left - 0.5 && r.right <= box.right + 0.5 }));
+    });
+    expect(columns.length).toBeGreaterThanOrEqual(4);
+    for (const column of columns) expect(column).toEqual({ width: expect.any(Number), inside: true });
+    expect(Math.min(...columns.map((c) => c.width))).toBeGreaterThanOrEqual(200);
+
+    // A card further down is reachable and its vote button works by touch.
+    const vote = el.getByRole("article", { name: "Export to CSV" }).getByRole("button", { name: /I want this/ });
+    await vote.tap();
+    await expect(vote).toHaveAttribute("aria-pressed", "true");
+
+    // The compose form opens, fits, and sends.
+    await el.getByRole("button", { name: "Request a feature" }).tap();
+    await el.getByLabel("Title").fill("Phone layout");
+    await el.getByLabel("Details (optional)").fill("Typed on a small screen.");
+    expect(await sideways(page)).toEqual({ page: 0, fits: true, out: [] });
+    const send = el.getByRole("button", { name: "Send" });
+    await send.scrollIntoViewIfNeeded();
+    await expect(send).toBeInViewport();
+    await send.tap();
+    await expect(el.getByRole("heading", { name: "Phone layout" })).toBeVisible();
+    expect(await sideways(page)).toEqual({ page: 0, fits: true, out: [] });
+  });
+
+  test("bug form with technical details and the changelog fit the width", async ({ page }) => {
+    const el = await open(page);
+    await page.evaluate(() => {
+      setTimeout(() => {
+        throw new TypeError(`a long error message without spaces ${"x".repeat(150)}`);
+      });
+    });
+    await el.getByRole("tab", { name: "Bug reports" }).tap();
+    await el.getByRole("button", { name: "Report a bug" }).tap();
+    await el.getByText("Technical details", { exact: true }).tap();
+    await expect(el.getByText("Recent error 1", { exact: true })).toBeVisible();
+    expect(await sideways(page)).toEqual({ page: 0, fits: true, out: [] });
+    await el.getByLabel("Title").fill("Crash on a phone");
+    const send = el.getByRole("button", { name: "Send" });
+    await send.scrollIntoViewIfNeeded();
+    await expect(send).toBeInViewport();
+    await send.tap();
+    await expect(el.getByRole("heading", { name: "Crash on a phone" })).toBeVisible();
+    await el.getByRole("tab", { name: "Changelog" }).tap();
+    await expect(el.getByRole("link", { name: "Read more" })).toBeVisible();
+    expect(await sideways(page)).toEqual({ page: 0, fits: true, out: [] });
+  });
 });
