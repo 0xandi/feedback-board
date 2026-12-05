@@ -311,6 +311,27 @@ describe("client store: errors", () => {
     expect(client.getSnapshot().lists.feature.creating).toBe(false);
   });
 
+  it("a non-JSON answer keeps its code and catalogue message, and warns the developer with the status and likely causes", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { client, sent } = setup();
+    const causes = "not JSON: a login redirect or middleware on the board's base URL, a wrong base-url, or a server crash";
+    // A login page that middleware served instead of the route (after a followed redirect).
+    let p = client.create({ kind: "feature", title: "Hello" });
+    (await sent()).reply(200, "<!doctype html><title>Sign in</title>", { "content-type": "text/html" });
+    expect(await p).toEqual({ ok: false, error: { code: "server", message: "Something went wrong. Please try again." } });
+    expect(warn).toHaveBeenLastCalledWith(`feedback-board: /api/feedback/cards: HTTP 200, ${causes}`);
+    p = client.create({ kind: "feature", title: "Hello" });
+    (await sent()).reply(401, "<html>Unauthorized</html>");
+    expect(await p).toEqual({ ok: false, error: { code: "unauthorized", message: "Please sign in to use the board." } });
+    expect(warn).toHaveBeenLastCalledWith(`feedback-board: /api/feedback/cards: HTTP 401, ${causes}`);
+    // A JSON answer without a known code is the plain server message, without a warning.
+    p = client.create({ kind: "feature", title: "Hello" });
+    (await sent()).reply(500, { error: { code: "weird" } });
+    expect(await p).toEqual({ ok: false, error: { code: "server", message: "Something went wrong. Please try again." } });
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
   it("localises errors with a locale module, partial overrides and setLocale", async () => {
     const { client, sent } = setup({ locale: "pt", messages: pt });
     const p = client.create({ kind: "feature", title: "Olá" });

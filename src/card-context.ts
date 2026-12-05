@@ -9,16 +9,32 @@ import { captured } from "./errors-capture.js";
 import type { CardContext, CardKind } from "./types.js";
 
 /**
+ * An error message without what can identify a person or a session: query
+ * strings and a path's hash go, email addresses become [email], and
+ * token-like strings become [token]: JWTs (eyJ...), runs of 24+ letters,
+ * digits and "+" with a letter after a digit, and 24+ hex characters. "-",
+ * "_", "." and "/" end a run, so chunk names such as
+ * "framework-2c79e2a64abdb08b" and identifiers stay readable.
+ */
+export const scrub = (line: string) =>
+  line
+    .replace(/(\/[^\s?#]*)#[^\s'"`)\]]*|\?[^\s'"`)\]]+/g, "$1")
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)*\.[a-z]{2,}/gi, "[email]")
+    .replace(/eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}|(?=[a-z\d+]*\d[a-z\d+]*[a-z])[a-z\d+]{24,}=*|[\da-f]{24,}/gi, "[token]");
+
+/**
  * Up to three captured errors younger than 10 minutes, newest first, as
  * `error1`..`error3`: "TypeError: x is undefined at app.js:12, 8s before".
+ * The message is scrubbed before it is cut to 200 characters; the file name
+ * is a build tool's, so it is kept as is.
  */
 export function recentErrors(now = Date.now()): CardContext {
   const out: CardContext = {};
   captured
-    .filter(([, at]) => now - at < 6e5)
+    .filter(([, , at]) => now - at < 6e5)
     .slice(-3)
     .reverse()
-    .forEach(([m, at], i) => (out[`error${i + 1}`] = `${m}, ${Math.round((now - at) / 1e3)}s before`));
+    .forEach(([m, f, at], i) => (out[`error${i + 1}`] = `${scrub(m).slice(0, 200)}${f}, ${Math.round((now - at) / 1e3)}s before`));
   return out;
 }
 

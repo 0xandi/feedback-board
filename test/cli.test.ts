@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { main, type Io } from "../src/cli/main.js";
 import { NOTICE } from "../src/cli/output.js";
 import { parseOperatorKeys, type BoardConfig, type Tracker } from "../src/index.js";
-import { alice, bob, board, carol, op, operatorKey, published, S, sql } from "./helpers.js";
+import { alice, bob, board, carol, inDays, op, operatorKey, published, S, sql } from "./helpers.js";
 
 const URL_ = "http://localhost/api/feedback";
 
@@ -490,6 +490,38 @@ describe("cli exit codes and connection", () => {
     expect(down.err).toMatch(/Could not reach the board/);
     const broken = await run(["new"], {}, { fetch: (async () => new Response("oops", { status: 502 })) as never });
     expect(broken.code).toBe(5);
+  });
+
+  it("warns on stderr when the key expires within 14 days; with --json in a warning field only", async () => {
+    const now = new Date();
+    const soon = await setup({}, { expires: inDays(6) });
+    const human = await soon.run(["new"], {}, { now: () => now });
+    expect(human.code).toBe(0);
+    expect(human.out).not.toMatch(/expires/);
+    expect(human.err).toBe(
+      `feedback-board: warning: The operator key expires on ${inDays(6)} (in 6 days). Create a new one with feedback-board key create and add its hash to the board's keys.\n`,
+    );
+    const json = await soon.run(["new", "--json"], {}, { now: () => now });
+    expect(json.err).toBe("");
+    expect(json.json()).toEqual({ notice: NOTICE, cards: [], warning: expect.stringContaining(`expires on ${inDays(6)} (in 6 days)`) });
+    // Errors carry it too: the key is valid, the card is not there.
+    const missing = await soon.run(["show", "00000000", "--json"], {}, { now: () => now });
+    expect(missing.code).toBe(3);
+    expect(missing.json()).toMatchObject({ error: { code: "not_found" }, warning: expect.stringContaining("expires on") });
+
+    const later = await setup({}, { expires: inDays(15) });
+    const quiet = await later.run(["new"], {}, { now: () => now });
+    expect(quiet.err).toBe("");
+    expect(Object.keys((await later.run(["new", "--json"], {}, { now: () => now })).json())).toEqual(["notice", "cards"]);
+  });
+
+  it("keyWarning counts whole days to 00:00 UTC of the expiry date", async () => {
+    const { keyWarning } = await import("../src/cli/commands.js");
+    const at = (iso: string) => new Date(iso);
+    expect(keyWarning(undefined, at("2026-12-01T00:00:00Z"))).toBeUndefined();
+    expect(keyWarning("2026-12-16", at("2026-12-01T00:00:00Z"))).toBeUndefined();
+    expect(keyWarning("2026-12-15", at("2026-12-01T00:00:00Z"))).toMatch(/\(in 14 days\)/);
+    expect(keyWarning("2026-12-02", at("2026-12-01T10:00:00Z"))).toMatch(/\(within a day\)/);
   });
 
   it("sends the space header and the key only in Authorization", async () => {

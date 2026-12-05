@@ -93,6 +93,28 @@ describe("handler with operator keys", () => {
     expect((await request(b, "GET", "/triage", bearer(valid.key))).status).toBe(200);
   });
 
+  it("every answer to a valid key carries its expiry date; invalid keys and cookie users get none", async () => {
+    const { key, entry } = await newKey("agent", { readOnly: true });
+    const late = await newKey("late", { expires: `${inDays(5)}T22:30:00-02:00` });
+    const b = await board({ operatorKeys: [entry, late.entry] });
+    const ok = await request(b, "GET", "/triage", bearer(key));
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("x-feedback-board-key-expires")).toBe(entry.expires);
+    // Errors too: a read-only key writing, an unknown card.
+    const refused = await request(b, "POST", "/cards", { ...bearer(key), body: { kind: "feature", title: "Dark mode", asTeam: true } });
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get("x-feedback-board-key-expires")).toBe(entry.expires);
+    const missing = await request(b, "GET", "/cards/00000000-0000-0000-0000-000000000000", bearer(key));
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("x-feedback-board-key-expires")).toBe(entry.expires);
+    // A date-time expiry gives the UTC date it stops working.
+    const res = await request(b, "GET", "/triage", bearer(late.key));
+    expect(res.headers.get("x-feedback-board-key-expires")).toBe(inDays(6));
+
+    expect((await request(b, "GET", "/triage", bearer(createKey()))).headers.get("x-feedback-board-key-expires")).toBeNull();
+    expect((await request(b, "GET", "/triage", { user: op })).headers.get("x-feedback-board-key-expires")).toBeNull();
+  });
+
   it("a host user whose id looks like a key user is not an operator", async () => {
     const { entry } = await newKey("agent");
     const b = await board({ operatorKeys: [entry] });

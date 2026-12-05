@@ -13,7 +13,9 @@
  * GET routes only; no key reaches a delete route or /sync. Keys do not vote
  * and write only team cards (`asTeam: true`, FB-0014), so an agent cannot
  * raise the voter counts `top` ranks by or add cards that look user-written.
+ * Every answer to a valid key carries `x-feedback-board-key-expires`.
  */
+import { safeReport } from "./background.js";
 import type { BoardApi, KeyAccess } from "./board.js";
 import type { ResolvedConfig } from "./config.js";
 import { BoardError, STATUS } from "./errors.js";
@@ -209,6 +211,10 @@ async function readBody(request: Request): Promise<Body> {
 
 const KEY_SCHEME = "Bearer fbk_";
 const SPACE_HEADER = "x-feedback-board-space";
+/** On every answer to a valid key: the UTC date the key stops working, so the CLI can warn before it does. */
+export const KEY_EXPIRES_HEADER = "x-feedback-board-key-expires";
+const NO_ID = "feedback-board: getUser returned a user without an id; with Auth.js, set session.user.id in the session callback";
+const BAD_OPERATOR = "feedback-board: getUser returned an operator value that is not a boolean; only operator: true makes the user an operator";
 /** One answer for a missing, unknown, malformed or expired key, so none can be told apart. */
 const badKey = () => json(401, { error: { code: "unauthorized", message: "The operator key is not valid" } });
 
@@ -217,6 +223,9 @@ export function createHandler({ api, config, keys }: { api: BoardApi; config: Re
   const secret = config.raw.syncSecret;
   const operatorKeys = config.operatorKeys;
   const onOperatorRequest = config.raw.onOperatorRequest;
+  /** `getUser` returned a user without an id, or a non-boolean `operator`: each reported once per board. */
+  let reportedNoId = false;
+  let reportedOperator = false;
 
   /** The configured key with this hash, comparing against every key in constant time. */
   async function keyOf(token: string): Promise<OperatorKey | null> {
@@ -284,6 +293,7 @@ export function createHandler({ api, config, keys }: { api: BoardApi; config: Re
       const space = request.headers.get(SPACE_HEADER) ?? "default";
       const user = keys.asOperator({ id: `key:${key.name}`, space });
       const result = await dispatch(request, url, segments, method, user, key);
+      result.response.headers.set(KEY_EXPIRES_HEADER, new Date(Date.parse(key.expires)).toISOString().slice(0, 10));
       status = result.response.status;
       cardId = result.cardId;
       return result.response;
@@ -316,7 +326,24 @@ export function createHandler({ api, config, keys }: { api: BoardApi; config: Re
     const signedIn = async (): Promise<BoardUser> => {
       const raw = await config.raw.getUser(request);
       if (!raw) throw new BoardError("unauthorized", "Sign in to use the board");
-      return { id: raw.id, ...(raw.space === undefined ? {} : { space: raw.space }) };
+      // A user without an id is a host bug (an Auth.js session without user.id), not a signed-out user.
+      if (typeof raw !== "object" || typeof raw.id !== "string" || raw.id === "") {
+        if (!reportedNoId) {
+          reportedNoId = true;
+          safeReport(config.onError, new Error(NO_ID), "getUser");
+        }
+        throw new BoardError("unauthorized", "getUser returned no user id");
+      }
+      // A role claim such as operator: "true" would otherwise fail silently.
+      if (raw.operator !== undefined && typeof raw.operator !== "boolean" && !reportedOperator) {
+        reportedOperator = true;
+        safeReport(config.onError, new Error(BAD_OPERATOR), "getUser");
+      }
+      return {
+        id: raw.id,
+        ...(raw.space === undefined ? {} : { space: raw.space }),
+        ...(raw.operator === true ? { operator: true } : {}),
+      };
     };
     return (await dispatch(request, url, segments, method, signedIn)).response;
   };

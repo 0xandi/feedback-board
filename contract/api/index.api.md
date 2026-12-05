@@ -131,6 +131,7 @@ export interface BoardErrorDetail {
 
 export interface BoardUser {
     id: string;
+    operator?: boolean;
     space?: string;
 }
 

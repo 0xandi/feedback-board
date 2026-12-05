@@ -28,6 +28,12 @@ export interface BoardUser {
   id: string;
   /** The user's space. Default "default". Never read from the request. */
   space?: string;
+  /**
+   * True makes the user an operator of their own space for this request, as
+   * if `isOperator` said so (either one is enough). Never stored; the API
+   * shows it only as `info.operator`.
+   */
+  operator?: boolean;
 }
 
 export type CardKind = "feature" | "bug";
@@ -360,7 +366,10 @@ export interface BoardConfig {
   sql: Sql;
   transaction: Transaction;
   getUser: (request: Request) => BoardUser | null | Promise<BoardUser | null>;
-  /** Default: nobody is an operator. */
+  /**
+   * Default: nobody is an operator, unless `getUser` returns `operator: true`.
+   * Gets the user with the space being read or changed (no `operator` flag).
+   */
   isOperator?: (user: BoardUser) => boolean | Promise<boolean>;
   /** Postgres schema for the board's tables. Default "feedback_board". */
   schema?: string;
