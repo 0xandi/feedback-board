@@ -429,6 +429,27 @@ function existingPrismaClient(root: string): string | undefined {
   return found.length === 1 ? found[0] : undefined;
 }
 
+/** migrations.path from the Prisma config, else next to the file with the datasource block, where Prisma keeps them. */
+function prismaMigrationsDirOf(schema: PrismaSchema): string {
+  const datasourceFile = schema.files.find((f) => /datasource\s+\w+\s*\{/.test(f.text));
+  return schema.migrationsPath ?? posix(join(dirname((datasourceFile ?? schema.files[0]!).path), "migrations"));
+}
+
+/**
+ * The Prisma migrations folder init writes to, relative to `root`, so that
+ * `feedback-board migration` finds init's migration there. undefined when init
+ * finds no Prisma schema.
+ */
+export function prismaMigrationsDir(root: string): string | undefined {
+  const pkg = readJson(join(root, "package.json")) ?? {};
+  const deps: Record<string, string> = {
+    ...(pkg.dependencies as Record<string, string> | undefined),
+    ...(pkg.devDependencies as Record<string, string> | undefined),
+  };
+  const schema = prismaSchema(root, pkg, majorOf(root, "@prisma/client", deps["@prisma/client"] ?? deps.prisma) ?? 7);
+  return typeof schema === "string" ? undefined : prismaMigrationsDirOf(schema);
+}
+
 /** The project as init sees it, or the reason it cannot set it up (printed as manual steps). */
 export function detect(root: string): { project: Project } | { manual: string } {
   const pkg = readJson(join(root, "package.json"));
@@ -459,8 +480,7 @@ export function detect(root: string): { project: Project } | { manual: string } 
     const dbEnv = /env\(\s*["']([A-Za-z0-9_]+)["']\s*\)/.exec(datasource)?.[1]
       ?? /env\(\s*["']([A-Za-z0-9_]+)["']\s*\)/.exec(schema.config)?.[1]
       ?? "DATABASE_URL";
-    // Prisma keeps migrations next to the file with the datasource block.
-    const migrationsDir = schema.migrationsPath ?? posix(join(dirname((datasourceFile ?? schema.files[0]!).path), "migrations"));
+    const migrationsDir = prismaMigrationsDirOf(schema);
     const existingClient = existingPrismaClient(root);
     return {
       project: {

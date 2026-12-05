@@ -8,4 +8,5 @@
 - getUser is written in for Clerk, for Auth.js / NextAuth v5 with exactly one `auth.ts` exporting `auth` from `NextAuth()`, and for Better Auth with exactly one file creating `betterAuth()`, imported through the tsconfig path alias. Otherwise the stub stays, with a NextAuth v4 recipe when next-auth 4 is installed.
 - A dynamic folder other than `[...path]` in `app/api/feedback/` stops init; an existing `app/api/feedback/route.ts`, or a folder named like a board route (`cards`, `updates` and so on), gets a note.
 - init writes a `FeedbackBoard` client component (`components/feedback-board.tsx`) and suggests a page for it (under `app/[locale]/` when the app has one top-level dynamic segment with a layout). In `--json` output, `page` is now that suggested page, and `component`, `notes` and `getUser` are new.
+- `feedback-board migration` looks for board migrations in the same folder init writes to, so it also finds them next to a schema folder or a schema outside `prisma/`.
 - With exactly one existing PrismaClient in `lib/db.ts` and similar files, the config's comment names it.

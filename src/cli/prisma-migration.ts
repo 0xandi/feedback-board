@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join } from "node:path";
 
 import { schemaSql, SCHEMA_VERSION } from "../migrations.js";
-import type { InitResult } from "./init.js";
+import { prismaMigrationsDir, type InitResult } from "./init.js";
 import { UsageError } from "./keys.js";
 
 export interface BoardMigration {
@@ -34,8 +34,14 @@ const isDir = (path: string) => existsSync(path) && statSync(path).isDirectory()
 const stamp = (now: Date) => now.toISOString().replace(/\D/g, "").slice(0, 14);
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
-/** The migrations folder, relative to `root`: `migrations.path` of prisma.config, else prisma/migrations. */
+/**
+ * The migrations folder, relative to `root`: where init puts its migration
+ * (`migrations.path` of prisma.config, else next to the schema), else
+ * `migrations.path` as a plain string, else prisma/migrations.
+ */
 export function migrationsDir(root: string): string {
+  const fromInit = prismaMigrationsDir(root);
+  if (fromInit) return fromInit;
   const config = CONFIG_FILES.find((name) => existsSync(join(root, name)));
   const text = config ? readFileSync(join(root, config), "utf8") : "";
   const path = /\bmigrations\s*:\s*\{[^}]*?\bpath\s*:\s*["'`]([^"'`]+)["'`]/.exec(text)?.[1];
