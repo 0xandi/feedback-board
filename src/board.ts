@@ -472,7 +472,8 @@ export function createBoard(input: BoardConfig): Board {
             max: limits.openCardsPerUser,
           });
         }
-        if ((await storage.cardsTodayIn(q, u.space)) >= sc.cardsPerSpacePerDay) {
+        // Team cards neither count toward nor hit the space cap, so the team can still write when users fill it.
+        if (!asTeam && (await storage.cardsTodayIn(q, u.space)) >= sc.cardsPerSpacePerDay) {
           throw new BoardError("limit", "This board received many cards today. Please try again tomorrow.", {
             limit: "cardsPerSpacePerDay",
             max: sc.cardsPerSpacePerDay,

@@ -37,14 +37,16 @@ describe("team cards", () => {
     ]);
   });
 
-  it("are for operators only and skip the per-user limits, not the space limit", async () => {
-    const b = await board({ limits: { openCardsPerUser: 1, cardsPerDay: 1, cardsPerSpacePerDay: 3 } });
+  it("are for operators only and skip the per-user limits and the space limit", async () => {
+    const b = await board({ limits: { openCardsPerUser: 1, cardsPerDay: 1, cardsPerSpacePerDay: 1 } });
     await expect(b.api.create(alice, { kind: "feature", title: "Not a team", asTeam: true })).rejects.toMatchObject({ code: "forbidden" });
     await expect(b.api.create(op, { kind: "feature", title: "Bad flag", asTeam: "yes" as never })).rejects.toMatchObject({ code: "invalid" });
     await b.api.create(op, { kind: "feature", title: "Team one", asTeam: true });
     await b.api.create(op, { kind: "feature", title: "Team two", asTeam: true });
     await b.api.create(op, { kind: "feature", title: "Own card" });
-    await expect(b.api.create(op, { kind: "feature", title: "Team three", asTeam: true })).rejects.toMatchObject({
+    await b.api.create(op, { kind: "feature", title: "Team three", asTeam: true });
+    // An operator's own card is a user card and counts toward the space limit.
+    await expect(b.api.create(bob, { kind: "feature", title: "Bob's card" })).rejects.toMatchObject({
       code: "limit",
       detail: { limit: "cardsPerSpacePerDay" },
     });
