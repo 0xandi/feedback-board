@@ -62,7 +62,8 @@ export const USAGE = `Usage: feedback-board <command> [options]
 
 Setup (in your app's folder):
   init [--dry-run]              Sets up a Next.js App Router app with Prisma, pg or
-                                postgres.js: route, config, schema, .env.example.
+                                postgres.js: route, config, schema, a FeedbackBoard
+                                component, .env.example.
                                 Never overwrites a file.
   migrate [--config <file>]     Brings the board's tables up to date through your
                                 board config (default lib/feedback-board.ts), e.g.

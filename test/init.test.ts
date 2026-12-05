@@ -9,8 +9,9 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { componentFile, exportedNames, GET_USER_STUB, migratesBoard } from "../src/cli/init.js";
+import { BOARD_SEGMENTS, componentFile, exportedNames, GET_USER_STUB, migratesBoard } from "../src/cli/init.js";
 import { main } from "../src/cli/main.js";
+import { routes } from "../src/contract.js";
 import { schemaSql, SCHEMA_VERSION } from "../src/index.js";
 import { make, S, sql } from "./helpers.js";
 
@@ -493,16 +494,35 @@ describe("init finds the Prisma schema", () => {
     expect(existsSync(join(dir, "instrumentation.ts"))).toBe(false);
   });
 
-  it("a schema path that is no plain string, or that does not exist, gets manual steps", async () => {
+  it("a schema path from path.join() or resolve() of plain strings", async () => {
     const dir = project("next-prisma7");
-    put(dir, "prisma.config.ts", 'import path from "node:path";\nexport default { schema: path.join("prisma", "schema.prisma") };\n');
+    put(dir, "prisma.config.ts", 'import path from "node:path";\nexport default { schema: path.join("prisma", "schema.prisma"), migrations: { path: resolve("db", "migrations") } };\n');
+    expect((await run(dir, ["init"])).code).toBe(0);
+    expect(read(dir, "lib/feedback-board.ts")).toContain('import { PrismaClient } from "../generated/prisma/client";');
+    expect(existsSync(join(dir, "db/migrations/20261202101112_feedback_board/migration.sql"))).toBe(true);
+  });
+
+  it("a schema path that is computed otherwise, or that does not exist, gets manual steps", async () => {
+    const dir = project("next-prisma7");
+    put(dir, "prisma.config.ts", 'import path from "node:path";\nexport default { schema: path.join(__dirname, "prisma", "schema.prisma") };\n');
     const computed = await run(dir, ["init"]);
-    expect(computed.out).toContain("prisma.config.ts sets schema to something other than a plain string");
+    expect(computed.out).toContain("prisma.config.ts sets schema to something other than a plain string or path.join() of plain strings");
     expect(computed.out).toContain("No files written.");
 
     put(dir, "prisma.config.ts", 'export default { schema: "db/missing.prisma" };\n');
     expect((await run(dir, ["init"])).out).toContain("prisma.config.ts names its schema db/missing.prisma, which does not exist");
     expect(existsSync(join(dir, "lib"))).toBe(false);
+  });
+
+  it("package.json \"prisma.schema\" counts only without a Prisma config file, as in Prisma", async () => {
+    const dir = project("next-prisma6");
+    put(dir, "db/x.prisma", 'generator client {\n  provider = "prisma-client-js"\n}\n' + DATASOURCE);
+    const pkg = JSON.parse(read(dir, "package.json"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ ...pkg, prisma: { schema: "db/x.prisma" } }));
+    put(dir, "prisma.config.ts", 'export default { migrations: { path: "prisma/migrations" } };\n');
+    const { out } = await run(dir, ["init"]);
+    expect(out).toContain("Set POSTGRES_PRISMA_URL");
+    expect(existsSync(join(dir, "prisma/migrations/20261202101112_feedback_board/migration.sql"))).toBe(true);
   });
 
   it("names the app's one existing PrismaClient in the config comment, and only when there is one", async () => {
@@ -517,6 +537,12 @@ describe("init finds the Prisma schema", () => {
     put(two, "src/server/db.ts", "export const db = new PrismaClient();\n");
     await run(two, ["init"]);
     expect(read(two, "lib/feedback-board.ts")).toContain("If your app already has a PrismaClient, use it here instead.");
+
+    // A client the file builds but does not export is no client to use.
+    const hidden = project("next-prisma7");
+    put(hidden, "lib/db.ts", "function make() { return new PrismaClient(); }\nexport type X = 1;\nexport type { Y } from './y';\n");
+    await run(hidden, ["init"]);
+    expect(read(hidden, "lib/feedback-board.ts")).toContain("If your app already has a PrismaClient, use it here instead.");
   });
 });
 
@@ -547,6 +573,21 @@ describe("init and existing routes under /api/feedback", () => {
     expect(out).toContain("note      app/api/feedback/route.ts stays: it keeps serving /api/feedback itself");
     expect(existsSync(join(dir, ROUTE))).toBe(true);
     expect((await run(project("next-pg"), ["init", "--json"])).json().notes).toEqual([]);
+  });
+
+  it("a static folder named like a board route gets a note, other folders none", async () => {
+    const dir = project("next-pg");
+    put(dir, "app/api/feedback/updates/route.ts", "export const GET = () => new Response();\n");
+    put(dir, "app/api/feedback/health/route.ts", "export const GET = () => new Response();\n");
+    const { code, json } = await run(dir, ["init", "--json", "--dry-run"]);
+    expect(code).toBe(0);
+    expect(json().notes).toEqual([
+      "app/api/feedback/updates stays, but Next.js serves it before [...path]: it can hide the board's routes under /api/feedback/updates.",
+    ]);
+  });
+
+  it("knows the first segment of every board route", () => {
+    expect([...new Set(routes.map((r) => r.path.split("/")[1]))].sort()).toEqual(BOARD_SEGMENTS);
   });
 });
 
@@ -636,6 +677,17 @@ describe("init writes getUser when exactly one auth setup is found", () => {
     expect(out).toContain("you use NextAuth v4");
   });
 
+  it("NextAuth v4 next to another auth library: the stub with the v4 recipe, not the v5 one", async () => {
+    const dir = project("next-pg");
+    deps(dir, { pg: "^8.0.0", "next-auth": "^4.24.0", "@clerk/nextjs": "^6.0.0" });
+    const { out } = await run(dir, ["init"]);
+    const text = config(dir);
+    expect(text).toContain(GET_USER_STUB);
+    expect(text).toContain("getServerSession(authOptions)");
+    expect(text).not.toContain("NextAuth v5:");
+    expect(out).toContain("you use NextAuth v4 and Clerk");
+  });
+
   it("Better Auth: the one file creating betterAuth() and exporting auth, written in", async () => {
     const dir = project("next-pg");
     deps(dir, { pg: "^8.0.0", "better-auth": "^1.3.0" });
@@ -648,12 +700,22 @@ describe("init writes getUser when exactly one auth setup is found", () => {
     expect(text).not.toContain(GET_USER_STUB);
   });
 
+  it("a .js auth file, imported through the jsconfig.json alias", async () => {
+    const dir = project("next-pg");
+    deps(dir, { pg: "^8.0.0", "better-auth": "^1.3.0" });
+    put(dir, "lib/auth.js", 'import { betterAuth } from "better-auth";\nexport const auth = betterAuth({});\n');
+    put(dir, "jsconfig.json", '{ "compilerOptions": { "paths": { "@/*": ["./*"] } } }');
+    await run(dir, ["init"]);
+    expect(config(dir)).toContain('const { auth } = await import("@/lib/auth");');
+    expect(config(dir)).not.toContain(GET_USER_STUB);
+  });
+
   it("Better Auth without its file, or two auth libraries: the stub", async () => {
     const none = project("next-pg");
     deps(none, { pg: "^8.0.0", "better-auth": "^1.3.0" });
     const { out } = await run(none, ["init"]);
     expect(config(none)).toContain(GET_USER_STUB);
-    expect(out).toContain("it found no file that creates betterAuth() and exports auth");
+    expect(out).toContain("it found no file that creates betterAuth() and exports auth (auth.ts or auth.js in the root, src/, lib/, src/lib/, utils/, src/utils/, server/, src/server/, or src/server/auth/index.ts)");
 
     const both = project("next-pg");
     deps(both, { pg: "^8.0.0", "@clerk/nextjs": "^6.0.0", "better-auth": "^1.3.0" });

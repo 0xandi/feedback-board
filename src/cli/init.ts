@@ -91,14 +91,17 @@ const AUTH_PACKAGES: [pkg: string, label: string][] = [
   ["better-auth", "Better Auth"],
 ];
 
-/** Where apps keep the file that sets up Auth.js or Better Auth. */
-const AUTH_FILES = [
-  "auth", "src/auth", "lib/auth", "src/lib/auth", "utils/auth", "src/utils/auth",
-  "server/auth", "src/server/auth", "src/server/auth/index",
-].flatMap((p) => [`${p}.ts`, `${p}.js`]);
+/** Folders where apps keep auth.ts (or .js), the file that sets up Auth.js or Better Auth. */
+const AUTH_DIRS = ["", "src/", "lib/", "src/lib/", "utils/", "src/utils/", "server/", "src/server/"];
+const AUTH_FILES = [...AUTH_DIRS.map((dir) => `${dir}auth`), "src/server/auth/index"].flatMap((p) => [`${p}.ts`, `${p}.js`]);
+/** AUTH_FILES in words, for the reasons init prints. */
+const AUTH_PLACES = `auth.ts or auth.js in the root, ${AUTH_DIRS.slice(1).join(", ")}, or src/server/auth/index.ts`;
 
 /** Where apps keep their PrismaClient. */
 const PRISMA_CLIENT_FILES = ["lib/db.ts", "lib/prisma.ts", "src/lib/db.ts", "src/lib/prisma.ts", "src/server/db.ts", "server/db.ts"];
+
+/** First path segments of the board's routes (contract/routes.txt; a test keeps them in step). */
+export const BOARD_SEGMENTS = ["cards", "changelog", "similar", "sync", "triage", "updates"];
 
 const PRISMA_CONFIGS = ["prisma.config.ts", "prisma.config.mts", "prisma.config.cts", "prisma.config.js", "prisma.config.mjs", "prisma.config.cjs"];
 
@@ -195,7 +198,7 @@ export function exportedNames(code: string): Set<string> {
   for (const m of code.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
     for (const part of m[1]!.split(",")) {
       const name = part.split(/\s+as\s+/).pop()!.trim();
-      if (name) names.add(name);
+      if (/^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
     }
   }
   return names;
@@ -278,17 +281,20 @@ const listed = (files: string[]) => files.join(", ");
 function detectAuth(root: string, deps: Record<string, string>, configDir: string): AuthSetup {
   const found = AUTH_PACKAGES.filter(([name]) => deps[name]);
   if (found.length === 0) return { label: null };
+  // next-auth 4 gets its own recipe in the stub's comment, also next to another library.
+  const nextAuthV4 = deps["next-auth"] !== undefined && majorOf(root, "next-auth", deps["next-auth"]) === 4;
+  const labels = found.map(([name, l]) => (name === "next-auth" && nextAuthV4 ? "NextAuth v4" : l));
   if (found.length > 1) {
-    const label = found.map(([, l]) => l).join(" and ");
-    return { label, reason: `init writes getUser only when the app has one auth library, this one has ${label}` };
+    const label = labels.join(" and ");
+    return { label, reason: `init writes getUser only when the app has one auth library, this one has ${label}`, ...(nextAuthV4 ? { nextAuthV4 } : {}) };
   }
   const [name, label] = found[0]!;
   if (name === "@clerk/nextjs") return { label, getUser: CLERK_GET_USER };
 
   if (name === "next-auth") {
     const major = majorOf(root, "next-auth", deps["next-auth"]);
-    if (major === 4) {
-      return { label: "NextAuth v4", nextAuthV4: true, reason: "NextAuth v4 reads the session with getServerSession(authOptions), and init does not know where your authOptions are" };
+    if (nextAuthV4) {
+      return { label: labels[0]!, nextAuthV4, reason: "NextAuth v4 reads the session with getServerSession(authOptions), and init does not know where your authOptions are" };
     }
     if (major !== 5) return { label, reason: `init could not tell the next-auth version from "${deps["next-auth"]}"` };
     const files = authFiles(root, /\bNextAuth\s*\(/);
@@ -296,7 +302,7 @@ function detectAuth(root: string, deps: Record<string, string>, configDir: strin
       return {
         label,
         reason: files.length === 0
-          ? "it found no file that exports auth from NextAuth() (auth.ts in the root, src/, lib/ or src/lib/, or src/server/auth.ts)"
+          ? `it found no file that exports auth from NextAuth() (${AUTH_PLACES})`
           : `several files export auth from NextAuth(): ${listed(files)}`,
       };
     }
@@ -314,7 +320,7 @@ function detectAuth(root: string, deps: Record<string, string>, configDir: strin
     return {
       label,
       reason: files.length === 0
-        ? "it found no file that creates betterAuth() and exports auth (auth.ts in the root, src/, lib/, src/lib/ or utils/)"
+        ? `it found no file that creates betterAuth() and exports auth (${AUTH_PLACES})`
         : `several files create betterAuth() and export auth: ${listed(files)}`,
     };
   }
@@ -339,27 +345,44 @@ interface PrismaSchema {
   migrationsPath?: string;
 }
 
-const literal = (value: string) => new RegExp(`\\b${value}\\s*:\\s*(["'\`])([^"'\`$]+)\\1`);
+const STRING = `(["'\`])([^"'\`$]+)\\1`;
+
+/**
+ * The path a Prisma config sets for `key`: a plain string, or path.join(...) /
+ * path.resolve(...) (also without "path.") of plain strings only. Anything else
+ * is no answer: init does not evaluate the config.
+ */
+function prismaConfigPath(key: string, text: string): string | undefined {
+  const plain = new RegExp(`\\b${key}\\s*:\\s*${STRING}`).exec(text);
+  if (plain) return plain[2];
+  const call = new RegExp(`\\b${key}\\s*:\\s*(?:path\\s*\\.\\s*)?(?:join|resolve)\\s*\\(([^()]*)\\)`).exec(text);
+  const args = call ? topLevelParts(call[1]!) : [];
+  const parts = args.map((arg) => new RegExp(`^${STRING}$`).exec(arg)?.[2]);
+  return args.length > 0 && parts.every((part) => part !== undefined) ? join(...parts as string[]) : undefined;
+}
 
 /**
  * The Prisma schema as Prisma finds it: the path in prisma.config.ts or
  * package.json "prisma.schema", else prisma/schema.prisma, schema.prisma or a
  * prisma/schema folder. A string naming why it found none.
  */
-function prismaSchema(root: string, pkg: Record<string, unknown>): PrismaSchema | string {
+function prismaSchema(root: string, pkg: Record<string, unknown>, prismaMajor: number): PrismaSchema | string {
   const configName = PRISMA_CONFIGS.find((name) => isFile(join(root, name)));
   const config = configName ? stripComments(readFileSync(join(root, configName), "utf8")) : "";
   let path: string | undefined;
   let source = "";
   if (/\bschema\s*:/.test(config)) {
-    path = literal("schema").exec(config)?.[2];
-    if (!path) return `${configName} sets schema to something other than a plain string`;
+    path = prismaConfigPath("schema", config);
+    if (!path) return `${configName} sets schema to something other than a plain string or path.join() of plain strings`;
     source = `${configName} names its schema ${path}`;
-  } else {
+  } else if (!configName && prismaMajor < 7) {
+    // Prisma reads package.json "prisma.schema" only without a config file, and Prisma 7 never.
     const fromPkg = (pkg.prisma as { schema?: unknown } | undefined)?.schema;
     if (typeof fromPkg === "string") [path, source] = [fromPkg, `package.json "prisma.schema" is ${fromPkg}`];
   }
   if (path === undefined) {
+    // Prisma 7 tries schema.prisma before prisma/schema.prisma; init keeps the order
+    // of 0.1 (and of older Prisma). An app with both files is rare.
     path = ["prisma/schema.prisma", "schema.prisma", "prisma/schema"].find((p) => existsSync(join(root, p)));
     if (!path) return "init found Prisma in package.json but no schema (prisma/schema.prisma, schema.prisma, a prisma/schema/ folder, or the path in prisma.config.ts or package.json \"prisma.schema\")";
   }
@@ -369,8 +392,8 @@ function prismaSchema(root: string, pkg: Record<string, unknown>): PrismaSchema 
   let migrationsPath: string | undefined;
   const migrations = /\bmigrations\s*:\s*\{([^}]*)\}/.exec(config)?.[1];
   if (migrations && /\bpath\s*:/.test(migrations)) {
-    migrationsPath = literal("path").exec(migrations)?.[2];
-    if (!migrationsPath) return `${configName} sets migrations.path to something other than a plain string`;
+    migrationsPath = prismaConfigPath("path", migrations);
+    if (!migrationsPath) return `${configName} sets migrations.path to something other than a plain string or path.join() of plain strings`;
   }
 
   const paths = isDir(join(root, path)) ? prismaFilesIn(root, path) : [path];
@@ -400,7 +423,8 @@ function existingPrismaClient(root: string): string | undefined {
   const found = PRISMA_CLIENT_FILES.filter((file) => {
     if (!isFile(join(root, file))) return false;
     const code = stripComments(readFileSync(join(root, file), "utf8"));
-    return /\bnew\s+PrismaClient\b/.test(code) && /\bexport\b/.test(code);
+    // A value export: export const db = ..., export { db }, export default; export type does not count.
+    return /\bnew\s+PrismaClient\b/.test(code) && (exportedNames(code).size > 0 || /\bexport\s+default\b/.test(code));
   });
   return found.length === 1 ? found[0] : undefined;
 }
@@ -423,7 +447,8 @@ export function detect(root: string): { project: Project } | { manual: string } 
   const common = { base, appDir, nextMajor, auth };
 
   if (deps["@prisma/client"] || deps.prisma) {
-    const schema = prismaSchema(root, pkg);
+    const major = majorOf(root, "@prisma/client", deps["@prisma/client"] ?? deps.prisma) ?? 7;
+    const schema = prismaSchema(root, pkg, major);
     if (typeof schema === "string") {
       // No fallback to pg or postgres.js: their instrumentation.ts would create the
       // board's tables outside Prisma's migrations.
@@ -434,7 +459,6 @@ export function detect(root: string): { project: Project } | { manual: string } 
     const dbEnv = /env\(\s*["']([A-Za-z0-9_]+)["']\s*\)/.exec(datasource)?.[1]
       ?? /env\(\s*["']([A-Za-z0-9_]+)["']\s*\)/.exec(schema.config)?.[1]
       ?? "DATABASE_URL";
-    const major = majorOf(root, "@prisma/client", deps["@prisma/client"] ?? deps.prisma) ?? 7;
     // Prisma keeps migrations next to the file with the datasource block.
     const migrationsDir = schema.migrationsPath ?? posix(join(dirname((datasourceFile ?? schema.files[0]!).path), "migrations"));
     const existingClient = existingPrismaClient(root);
@@ -720,11 +744,14 @@ export function plan(root: string, project: Project, now: Date): InitPlan {
   let instrumentationLines: string | undefined;
 
   // Next.js refuses two different slug names at one level, e.g. [id] next to [...path].
-  const routeConflicts = isDir(join(root, feedbackDir))
-    ? readdirSync(join(root, feedbackDir), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && /^\[.*\]$/.test(entry.name) && entry.name !== "[...path]")
-      .map((entry) => `${feedbackDir}/${entry.name}`)
+  const folders = isDir(join(root, feedbackDir))
+    ? readdirSync(join(root, feedbackDir), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
     : [];
+  const routeConflicts = folders.filter((name) => /^\[.*\]$/.test(name) && name !== "[...path]").map((name) => `${feedbackDir}/${name}`);
+  // A static folder wins over [...path] in Next.js: one named like a board route can shadow it.
+  for (const name of folders.filter((f) => BOARD_SEGMENTS.includes(f))) {
+    notes.push(`${feedbackDir}/${name} stays, but Next.js serves it before [...path]: it can hide the board's routes under /api/feedback/${name}.`);
+  }
   const ownRoute = ["route.ts", "route.js"].find((name) => isFile(join(root, feedbackDir, name)));
   if (ownRoute) {
     notes.push(`${feedbackDir}/${ownRoute} stays: it keeps serving /api/feedback itself, the board's routes go below it (/api/feedback/cards and so on).`);
