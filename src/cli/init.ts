@@ -103,7 +103,7 @@ const PRISMA_CLIENT_FILES = ["lib/db.ts", "lib/prisma.ts", "src/lib/db.ts", "src
 /** First path segments of the board's routes (contract/routes.txt; a test keeps them in step). */
 export const BOARD_SEGMENTS = ["cards", "changelog", "similar", "sync", "triage", "updates"];
 
-const PRISMA_CONFIGS = ["prisma.config.ts", "prisma.config.mts", "prisma.config.cts", "prisma.config.js", "prisma.config.mjs", "prisma.config.cjs"];
+export const PRISMA_CONFIGS = ["prisma.config.ts", "prisma.config.mts", "prisma.config.cts", "prisma.config.js", "prisma.config.mjs", "prisma.config.cjs"];
 
 const posix = (path: string) => path.split(sep).join("/");
 const isDir = (path: string) => existsSync(path) && statSync(path).isDirectory();

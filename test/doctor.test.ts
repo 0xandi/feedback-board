@@ -4,7 +4,7 @@
  * config of the board-app fixture exports the board a test puts on globalThis;
  * the routes check asks a local HTTP server.
  */
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -252,6 +252,57 @@ describe("doctor: Prisma migrations", () => {
     const result = await run(dir, ["doctor", "--json"]);
     expect(check(result, "migration")).toMatchObject({ status: "warn", message: expect.stringContaining("newer than this feedback-board") });
     expect(result.code).toBe(0);
+  });
+
+  // Layouts init sets up with Prisma besides prisma/schema.prisma: doctor finds the same schema and migrations folder.
+  it.each([
+    {
+      layout: "a schema.prisma at the root, no Prisma config",
+      fixture: "init/next-prisma7",
+      dir: "migrations",
+      reshape: (dir: string) => {
+        rmSync(join(dir, "prisma.config.ts"));
+        writeFileSync(join(dir, "schema.prisma"), readFileSync(join(dir, "prisma/schema.prisma"), "utf8").replace("../generated/prisma", "./generated/prisma"));
+        rmSync(join(dir, "prisma"), { recursive: true });
+      },
+    },
+    {
+      layout: "prisma.config.mts naming db/schema.prisma",
+      fixture: "init/next-prisma7",
+      dir: "db/migrations",
+      reshape: (dir: string) => {
+        mkdirSync(join(dir, "db"));
+        renameSync(join(dir, "prisma/schema.prisma"), join(dir, "db/schema.prisma"));
+        writeFileSync(join(dir, "prisma.config.mts"), readFileSync(join(dir, "prisma.config.ts"), "utf8").replace("prisma/schema.prisma", "db/schema.prisma"));
+        rmSync(join(dir, "prisma.config.ts"));
+      },
+    },
+    {
+      layout: "Prisma 6 with package.json \"prisma.schema\"",
+      fixture: "init/next-prisma6",
+      dir: "db/migrations",
+      reshape: (dir: string) => {
+        mkdirSync(join(dir, "db"));
+        renameSync(join(dir, "prisma/schema.prisma"), join(dir, "db/schema.prisma"));
+        const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as Record<string, unknown>;
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ ...pkg, prisma: { schema: "db/schema.prisma" } }));
+      },
+    },
+  ])("$layout: the migration check looks where init wrote ($dir)", async ({ fixture, dir: migrations, reshape }) => {
+    const dir = project(fixture);
+    reshape(dir);
+    const init = await run(dir, ["init", "--json"], {}, NOW);
+    expect(init.code).toBe(0);
+    expect(JSON.parse(init.out)).toMatchObject({ db: "prisma" });
+    const result = await run(dir, ["doctor", "--json"]);
+    expect(check(result, "migration")).toMatchObject({ status: "ok", message: expect.stringContaining(`The board migrations in ${migrations} cover`) });
+  });
+
+  it("a Prisma config init cannot read still makes a Prisma app", async () => {
+    const dir = project("init/next-prisma7");
+    writeFileSync(join(dir, "prisma.config.ts"), `import { defineConfig } from "prisma/config";\nexport default defineConfig({ schema: process.env.SCHEMA });\n`);
+    const result = await run(dir, ["doctor", "--json"]);
+    expect(check(result, "migration")).toMatchObject({ status: "warn" });
   });
 
   it("a Prisma dependency without a Prisma schema is not a Prisma app (init set the board up with pg)", async () => {

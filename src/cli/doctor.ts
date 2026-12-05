@@ -7,7 +7,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { findConfig, GET_USER_STUB, loadBoard, loadEnvFiles, type InitResult } from "./init.js";
+import { findConfig, GET_USER_STUB, loadBoard, loadEnvFiles, PRISMA_CONFIGS, prismaMigrationsDir, type InitResult } from "./init.js";
 import { UsageError } from "./keys.js";
 import { runMigration } from "./prisma-migration.js";
 
@@ -72,7 +72,12 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** A Prisma app as init sees it: a Prisma dependency and a Prisma schema (else init set the board up with pg or postgres). */
+/**
+ * A Prisma app: a Prisma dependency and either a schema where init finds one
+ * (the same lookup, so the migration check looks where init wrote) or a Prisma
+ * config file init cannot read. A Prisma dependency alone is not one: init
+ * stops there, and an app set up by hand with pg or postgres.js keeps its advice.
+ */
 function usesPrisma(root: string): boolean {
   try {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, Record<string, string> | undefined>;
@@ -81,7 +86,7 @@ function usesPrisma(root: string): boolean {
   } catch {
     return false;
   }
-  return ["prisma/schema.prisma", "prisma/schema", "prisma.config.ts"].some((p) => existsSync(join(root, p)));
+  return prismaMigrationsDir(root) !== undefined || PRISMA_CONFIGS.some((name) => existsSync(join(root, name)));
 }
 
 /** (b) Prisma hosts: what `feedback-board migration --check` says, offline. */

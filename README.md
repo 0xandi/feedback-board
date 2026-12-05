@@ -105,7 +105,7 @@ npx feedback-board doctor --url http://localhost:3000/api/feedback   # also the 
 | Check | What it looks at |
 |---|---|
 | `config`, `getUser` | the board config (the same lookup as `migrate`, or `--config <file>`) and whether `getUser` is still init's stub, which answers 401 to everyone |
-| `migration` | Prisma apps: what `npx feedback-board migration --check` says, offline. No board migration in Prisma's folder is a warning, since the board may migrate itself |
+| `migration` | Prisma apps (a Prisma schema where init finds one, or a `prisma.config` file): what `npx feedback-board migration --check` says, offline, in the folder init writes to. No board migration in Prisma's folder is a warning, since the board may migrate itself |
 | `load`, `database` | loads the config in plain Node.js (with `.env.local` and `.env`, like `migrate`) and asks the database for its schema version through `board.api.schemaStatus()`: unreachable, no tables or an older version fail, a newer one is a warning. A config that plain Node.js cannot resolve (a Prisma 7 generated client, path aliases at the top) is a warning, and the database checks are skipped; a config that throws when it loads (such as a bad `FEEDBACK_BOARD_KEYS`) fails |
 | `routes` | with `--url`: `GET <base>/cards?kind=feature` without credentials must get the board's own 401 (`error.code` `unauthorized`). A redirect or HTML means a login redirect or middleware covers the route; 404 means the routes are not mounted there; 200 means `getUser` returns a user for a request without a session |
 
