@@ -2,7 +2,8 @@
 // `feedback-board init` in a fresh Next.js App Router app (test/init-app), once
 // per Postgres client: pg, postgres.js and Prisma 7. For each it runs init from
 // the packed tarball, follows the printed steps (getUser filled in like the
-// recipes, importing through the "@/" alias inside getUser; the page added;
+// recipes, importing through the "@/" alias inside getUser; the suggested page
+// that shows init's FeedbackBoard component added;
 // Prisma: prisma migrate deploy), type-checks the project with tsc, and
 // runs `next build` with no database reachable and checks its log for a
 // migrate() attempt, which proves nothing migrates at build time. With
@@ -113,7 +114,7 @@ try {
 
   for (const variant of variants) {
     console.log(`\n== ${variant} ==`);
-    for (const p of ["lib", "app/api", "app/feedback", "instrumentation.ts", "prisma", "prisma.config.ts", "generated", ".next", ".env.example", "next-env.d.ts", "tsconfig.tsbuildinfo"]) {
+    for (const p of ["lib", "components", "app/api", "app/feedback", "instrumentation.ts", "prisma", "prisma.config.ts", "generated", ".next", ".env.example", "next-env.d.ts", "tsconfig.tsbuildinfo"]) {
       rmSync(join(dir, p), { recursive: true, force: true });
     }
     // The app as a host with only this client: init reads package.json.
@@ -132,11 +133,12 @@ try {
     check(existsSync(join(dir, "instrumentation.ts")) === (variant !== "prisma"), "instrumentation.ts only for pg and postgres.js");
 
     // The printed steps: fill in getUser as the recipes do (the auth module
-    // imported inside getUser through the "@/" alias), add the page.
+    // imported inside getUser through the "@/" alias), add the suggested page.
     const configPath = join(dir, "lib", "feedback-board.ts");
     const config = readFileSync(configPath, "utf8");
     const stub = /return null; \/\/ TODO\(feedback-board\)[^\n]*/;
     check(stub.test(config), "the config has the getUser stub");
+    check(result.getUser === "stub" && result.component.path === "components/feedback-board.tsx", "the app has no auth library: getUser is the stub; the component is written");
     check(/await import\("@\/auth"\)/.test(config), "the Auth.js recipe imports inside getUser");
     writeFileSync(join(dir, "lib", "test-auth.ts"), 'export const testUser = (request: Request) => request.headers.get("x-test-user");\n');
     writeFileSync(configPath, config.replace(stub, 'const { testUser } = await import("@/lib/test-auth");\n    const id = testUser(request);\n    return id ? { id } : null;'));

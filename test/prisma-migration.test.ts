@@ -177,6 +177,21 @@ describe("feedback-board migration", () => {
     expect(out).toContain(`wrote  db/migrations/20261220080910_feedback_board_v${SCHEMA_VERSION}/migration.sql`);
   });
 
+  it("finds init's migration next to a schema folder, where init writes it", async () => {
+    const dir = await initialised();
+    olderInit(dir, 3);
+    mkdirSync(join(dir, "prisma/schema"));
+    cpSync(join(dir, "prisma/schema.prisma"), join(dir, "prisma/schema/schema.prisma"));
+    rmSync(join(dir, "prisma/schema.prisma"));
+    writeFileSync(join(dir, "prisma.config.ts"), readFileSync(join(dir, "prisma.config.ts"), "utf8").replace('"prisma/schema.prisma"', '"prisma/schema"'));
+    cpSync(join(dir, MIGRATIONS_DIR), join(dir, "prisma/schema/migrations"), { recursive: true });
+    rmSync(join(dir, MIGRATIONS_DIR), { recursive: true });
+    expect(migrationsDir(dir)).toBe("prisma/schema/migrations");
+    const { code, out } = await run(dir, ["migration"]);
+    expect(code).toBe(0);
+    expect(out).toContain(`wrote  prisma/schema/migrations/20261220080910_feedback_board_v${SCHEMA_VERSION}/migration.sql`);
+  });
+
   it("no migrations folder, or no board migration in it: a usage error that says what to do", async () => {
     const dir = await initialised();
     rmSync(join(dir, MIGRATIONS_DIR, INIT_FOLDER), { recursive: true });
