@@ -554,7 +554,7 @@ The board trusts `getUser`: every id it returns is a user, with their own `cards
 - Stop mass accounts where they start: in your signup (email verification, a captcha, rate limits per IP). `getUser` may also return `null` for accounts you do not trust yet; the board answers them 401.
 - Set `limits.cardsPerDay` and `limits.cardsPerSpacePerDay` to what your app really gets, with room for a busy day.
 - With several spaces, `settings(space)` can return `limits: { cardsPerSpacePerDay }` for one space, e.g. more for a large customer. It is the only limit that can differ per space.
-- Clean up as an operator. Hiding works one card at a time (the Hide button, `feedback-board hide <id>`, `POST /cards/:id/hide`); there is no bulk hide, and hidden cards still count toward the space's 24 hours. `api.forgetUser(id)` on a spam account deletes all its unpublished cards and its votes at once, and deleted cards no longer count. To find the accounts behind a flood: `SELECT author_id, count(*) FROM feedback_board.cards WHERE space = 'default' AND created_at > now() - interval '1 day' GROUP BY 1 ORDER BY 2 DESC`.
+- Clean up as an operator. Hiding works one card at a time (the Hide button, `feedback-board hide <id>`, `POST /cards/:id/hide`); there is no bulk hide, and hidden cards still count toward the space's 24 hours. `api.forgetUser(id)` on a spam account deletes all its unpublished cards and its votes at once, and deleted cards no longer count. Block the account in your app first (ban it, or let `getUser` return `null` so the board answers 401): `forgetUser` also deletes its rate limit rows, so an account that can still sign in gets a fresh `cardsPerDay` at once. Hiding a spammer's cards frees their `openCardsPerUser` slots as well. To find the accounts behind a flood: `SELECT author_id, count(*) FROM feedback_board.cards WHERE space = 'default' AND created_at > now() - interval '1 day' GROUP BY 1 ORDER BY 2 DESC`.
 
 ### Error reporting
 
@@ -632,17 +632,21 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-Then `systemctl daemon-reload && systemctl enable --now feedback-board-sync.timer`. `journalctl -u feedback-board-sync` shows each answer; with `-f`, curl fails the unit on a 401 (wrong secret) or 404 (no `syncSecret` set).
+Then `systemctl daemon-reload && systemctl enable --now feedback-board-sync.timer`. `journalctl -u feedback-board-sync` shows each answer; with `-f`, curl fails the unit on a 401 (wrong secret) or 404 (no `syncSecret` set). A run can take a little over 2 minutes (see below), so a proxy in front of the app needs a longer read timeout for `/sync` (nginx: `proxy_read_timeout 300s`); otherwise curl gets a 504 and the unit fails, while the sync still finishes on the server.
 
 Vercel Cron calls a path with GET, and sends `Authorization: Bearer <CRON_SECRET>` when the project has a `CRON_SECRET` environment variable. `/sync` takes POST only, so add a route that calls `api.sync()`:
 
 ```ts
 // app/api/cron/feedback-sync/route.ts
+import { createHash, timingSafeEqual } from "node:crypto";
 import { board } from "@/lib/feedback-board";
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest();
 
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
-  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) return new Response(null, { status: 401 });
+  const given = request.headers.get("authorization") ?? "";
+  if (!secret || !timingSafeEqual(sha256(given), sha256(`Bearer ${secret}`))) return new Response(null, { status: 401 });
   return Response.json(await board.api.sync());
 }
 ```
@@ -717,7 +721,7 @@ Without a `changelog` source, `GET /changelog` answers `404 not_found`, `api.cha
 
 ### For your privacy policy
 
-The board keeps its data in its own schema of your database (`feedback_board` by default). It stores no names or emails (`resolveNames` looks names up when a list is read), sets no cookies and writes nothing to browser storage.
+The board keeps its data in its own schema of your database (`feedback_board` by default). It stores your user ids, not names (`resolveNames` looks names up when a list is read). If your ids are emails, the board stores emails, so prefer opaque ids; your `context` hook's values are stored as given. It sets no cookies and writes nothing to browser storage.
 
 | Table | Holds | Kept |
 |---|---|---|
@@ -730,9 +734,9 @@ The board keeps its data in its own schema of your database (`feedback_board` by
 
 **Bug context.** Bug reports carry the page path (never the query string or hash), the app version, the browser's user agent, the viewport size, the browser language and up to three recent error messages with file and line. Feature requests carry the page and app version. Your `context` hook adds its own values to both. The element's bug form lists all of it as "Technical details" before sending, and the user can remove any line. Operators and the tracker see the context; other users never do. See [Bug context](#bug-context).
 
-**The tracker** is a separate processor (Exponential, GitHub or your own), with its own location and terms: name it in your policy. Per card it gets the title, body, kind, the author's sharing choice, the locale and every context line (in a trailer below the body). GitHub also gets the card id in a hidden marker, Exponential the time spent filling in the form. Sync later sends voter counts. It never gets user ids, names or spaces.
+**The tracker** is a separate processor (Exponential, GitHub or your own), with its own location and terms: name it in your policy. Per card it gets the title, body, kind, the author's sharing choice, the locale and every context line (in a trailer below the body). GitHub also gets the card id in a hidden marker, Exponential the time spent filling in the form; your own adapter gets both (`OutgoingCard.key` and `fillMs`). Sync later sends voter counts. It never gets user ids, names or spaces.
 
-**Access and erasure.** `api.exportUser(userId)` answers an access request: the user's cards (with context), votes and follows as JSON. `api.forgetUser(userId)` answers an erasure request; call it from your account deletion. It deletes the user's votes, follows, rate limit rows and unpublished cards, and keeps their published cards without author, context, locale and fill time, so other voters keep the request ([ADR 0011](docs/adr/0011-forget-and-export-users.md)). Filed cards it deletes are withdrawn from the tracker (Exponential deletes the insight unless it is published there; GitHub: see [GitHub Issues](#github-issues)). A published card keeps the text and trailer it was filed with in the tracker; remove that there if needed. Neither call has a route.
+**Access and erasure.** `api.exportUser(userId)` answers an access request: the user's cards (with context), votes and follows as JSON. It leaves out the fill time and the short-lived rate limit counters. `api.forgetUser(userId)` answers an erasure request; call it from your account deletion. It deletes the user's votes, follows, rate limit rows and unpublished cards, and keeps their published cards without author, context, locale and fill time, so other voters keep the request ([ADR 0011](docs/adr/0011-forget-and-export-users.md)). Filed cards it deletes are withdrawn from the tracker (Exponential deletes the insight unless it is published there; GitHub: see [GitHub Issues](#github-issues)). A published card keeps the text and trailer it was filed with in the tracker; remove that there if needed. Neither call has a route.
 
 **Retention.** Apart from card events after 180 days, the board deletes nothing on a timer. Errors go where `onError` sends them, and your hooks (`onCardCreated`, `onUpdate`) get user ids and context: cover those in your policy too.
 
@@ -752,7 +756,7 @@ The board keeps your user ids as plain text (`cards.author_id`, `votes.user_id`,
   COMMIT;
   ```
 
-- **Merged accounts** (two ids that both used the board): the board has no merge. Moving rows as above fails on a vote or follow both ids have, and can leave a vote on the person's own card. Keep one id and call `forgetUser` on the other: its votes and unpublished cards go, its published cards stay without author.
+- **Merged accounts** (two ids that both used the board): the board has no merge. Moving all rows as above fails on a vote or follow both ids have. Keep one id, move the other id's cards to it (`UPDATE feedback_board.cards SET author_id = 'kept-id' WHERE author_id = 'other-id'`; cards have no key that can conflict), then call `forgetUser` on the other id: that drops its votes, follows and rate limit rows. A vote of the kept id on a moved card becomes a vote on the person's own card. Without the move, `forgetUser` deletes the other id's unpublished cards, filed ones included, and withdraws them from the tracker.
 - **Changed space:** cards stay in the space they were created in. A user whose `space` changes no longer sees their cards of the old space; `forgetUser` still covers every space.
 
 ## Development
