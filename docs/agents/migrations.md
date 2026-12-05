@@ -11,8 +11,8 @@ Every migration in `MIGRATIONS` is hashed in `migrations.lock.json`. `npm run ch
 Hosts roll back their app without rolling back the database. Prisma hosts cannot roll back the board's schema at all. So older board code must keep working on a newer schema, and from version 10 on a migration may only add:
 
 - Allowed: new tables, new columns that are nullable or have a default, new indexes, wider CHECK constraints, data backfills.
-- Not allowed: `DROP TABLE`, `DROP COLUMN` (also `ALTER TABLE t DROP c`), `RENAME` (tables, columns, constraints, indexes), `ALTER COLUMN ... TYPE`.
-- Also avoid, though the check cannot see it: a new NOT NULL column without a default, or a narrower constraint. Older code inserts rows without the new value.
+- Not allowed: `DROP SCHEMA`, `DROP TABLE`, `DROP COLUMN` (also `ALTER TABLE t DROP c`), `TRUNCATE`, `RENAME` (tables, columns, constraints, indexes), `ALTER COLUMN ... TYPE`.
+- Also avoid, though the check cannot see it: a new NOT NULL column without a default, or a narrower constraint (older code inserts rows without the new value). Dropping a unique or primary key constraint or index that older code relies on: `ON CONFLICT (...)` needs it (for example `rate_limits (user_id, action)` in `src/storage.ts`) and fails without it. The check lets `DROP CONSTRAINT` and `DROP INDEX` through so CHECK constraints can be widened, so the reviewer looks at those by hand.
 
 Instead of renaming or retyping a column, add a new one and stop reading the old one. The old one stays.
 

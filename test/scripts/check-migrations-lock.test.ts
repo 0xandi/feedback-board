@@ -88,7 +88,9 @@ describe("check-migrations-lock", () => {
     const next = (sql: string) => m(FORWARD_ONLY_FROM, sql);
 
     it("the shipped migrations pass (version 8 renames a column, before the rule)", async () => {
-      expect(FORWARD_ONLY_FROM).toBeGreaterThan(Math.max(...MIGRATIONS.map((x) => x.version)));
+      // The rule covers every migration no release shipped yet.
+      const releases = Object.values(JSON.parse(readFileSync("migrations.lock.json", "utf8")).releases as Record<string, string>);
+      expect(FORWARD_ONLY_FROM).toBeGreaterThan(Math.max(...releases.map(Number)));
       expect(checkForwardOnly(await loadMigrations())).toEqual([]);
       expect(checkForwardOnly([m(8, "ALTER TABLE $S.cards RENAME COLUMN a TO b")])).toEqual([]);
     });
@@ -104,6 +106,9 @@ describe("check-migrations-lock", () => {
       ["ALTER COLUMN ... TYPE", "ALTER TABLE $S.cards ALTER COLUMN fill_ms TYPE bigint"],
       ["ALTER COLUMN ... TYPE", "ALTER TABLE $S.cards ALTER COLUMN fill_ms SET DATA TYPE bigint"],
       ["ALTER COLUMN ... TYPE", "ALTER TABLE $S.cards ALTER fill_ms TYPE bigint"],
+      ["DROP SCHEMA", "DROP SCHEMA $S CASCADE"],
+      ["TRUNCATE", "TRUNCATE $S.cards"],
+      ["TRUNCATE", "truncate table $S.cards, $S.votes"],
     ])("fails a new migration with %s: %s", (what, sql) => {
       expect(checkForwardOnly([one, next(sql)])).toEqual([
         expect.stringContaining(`migration 00${FORWARD_ONLY_FROM} statement 1 uses ${what}; board migrations only add`),

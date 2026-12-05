@@ -96,7 +96,7 @@ npx feedback-board migration   # writes prisma/migrations/<timestamp>_feedback_b
 npx prisma migrate deploy      # development: npx prisma migrate dev
 ```
 
-`migration` finds your board migrations (the ones that record versions in `feedback_board.migrations`, init's first one included) and writes the versions after the highest of them, from `schemaSql("feedback_board", <that version>)`. When they are up to date it writes nothing and says so. It reads `migrations.path` from `prisma.config.ts`, else uses `prisma/migrations`. `--dry-run` shows what it would write, `--json` prints the result as JSON. `npx feedback-board migration --check` writes nothing and exits 3 when a board migration is missing: run it in CI or a `prebuild` script, so a deploy fails before it reaches users.
+`migration` finds your board migrations (the ones that record versions in `feedback_board.migrations`, init's first one included) and writes the versions after the highest of them, from `schemaSql("feedback_board", <that version>)`. When they are up to date it writes nothing and says so. It reads `migrations.path` from `prisma.config.ts`, else uses `prisma/migrations`. `--dry-run` shows what it would write, `--json` prints the result as JSON. `npx feedback-board migration --check` writes nothing and exits 3 when a board migration is missing: run it in CI or a `prebuild` script, so a deploy fails before it reaches users. Several boards in their own schemas (the `schema` option): each schema is compared on its own, and one new migration covers every schema that is behind.
 
 Each version in that SQL runs only when `feedback_board.migrations` does not record it yet, so Prisma may apply it again where the board's schema survived: `prisma migrate reset` and Prisma's shadow databases reset only the `public` schema. So a reset keeps the board's cards and votes (run `DROP SCHEMA feedback_board CASCADE` for a clean slate), and Prisma's drift checks never see the board's tables, which is expected. The migration init of 0.1.x wrote is plain SQL that fails when it runs again ("relation \"cards\" already exists", with a `shadowDatabaseUrl` or after a reset): drop the `feedback_board` schema of that database first.
 
@@ -121,6 +121,8 @@ const board = createBoard({
 
 await board.api.migrate(); // on startup; or paste schemaSql() into your migration tool (safe to run again)
 ```
+
+`schemaSql()` returns one string per statement, and each schema version is one `DO` block with `;` inside it. Run each string as it is; do not join them and split on `;`.
 
 Mount the handler under any path. Next.js, `app/api/feedback/[...path]/route.ts`:
 

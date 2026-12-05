@@ -8,8 +8,8 @@
 //     1, 2, 3, ... with no gap; every migration in src/migrations.ts is locked;
 //     with --base, no entry of the base branch's lock was changed or removed
 //     (so editing a migration and its lock line together still fails);
-//     from version FORWARD_ONLY_FROM on, no statement drops a table or column,
-//     renames anything or changes a column's type, unless it carries
+//     from version FORWARD_ONLY_FROM on, no statement drops a schema, table or
+//     column, truncates, renames anything or changes a column's type, unless it carries
 //     "-- allow-destructive: <why>" (docs/agents/migrations.md).
 //
 //   node scripts/check-migrations-lock.mjs --update [--release]
@@ -59,6 +59,8 @@ const DESTRUCTIVE = [
   ["DROP COLUMN", /\bALTER\s+TABLE\b[\s\S]*\bDROP\s+(?!COLUMN\b|CONSTRAINT\b|DEFAULT\b|NOT\s+NULL\b|EXPRESSION\b|IDENTITY\b)[\w"]/i],
   ["RENAME", /\bRENAME\b/i],
   ["ALTER COLUMN ... TYPE", /\bALTER\s+(?:COLUMN\s+)?(?!TABLE\b|COLUMN\b)[\w"]+\s+(?:SET\s+DATA\s+)?TYPE\b/i],
+  ["DROP SCHEMA", /\bDROP\s+SCHEMA\b/i],
+  ["TRUNCATE", /\bTRUNCATE\b/i],
 ];
 
 /** The marker that allows one destructive statement; the reason needs at least 10 characters. */

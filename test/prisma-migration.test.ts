@@ -79,13 +79,23 @@ describe("feedback-board migration", () => {
     expect((await run(dir, ["migration", "--check"])).code).toBe(0);
     expect((await run(dir, ["migration", "--json"])).json()).toEqual({
       dir: MIGRATIONS_DIR,
-      schema: "feedback_board",
-      migrations: [{ folder: INIT_FOLDER, version: SCHEMA_VERSION }],
-      covered: SCHEMA_VERSION,
+      schemas: [{ schema: "feedback_board", covered: SCHEMA_VERSION, upToDate: true, migrations: [{ folder: INIT_FOLDER, version: SCHEMA_VERSION }] }],
       current: SCHEMA_VERSION,
       upToDate: true,
       written: false,
     });
+  });
+
+  it("board migrations newer than this feedback-board (a rolled-back package): writes nothing, --check passes", async () => {
+    const dir = await initialised();
+    const file = join(dir, MIGRATIONS_DIR, INIT_FOLDER, "migration.sql");
+    writeFileSync(file, `${readFileSync(file, "utf8")}\nINSERT INTO feedback_board.migrations (version, name) VALUES (${SCHEMA_VERSION + 1}, 'x');\n`);
+    for (const argv of [["migration"], ["migration", "--check"]]) {
+      const { code, out } = await run(dir, argv);
+      expect(code, argv.join(" ")).toBe(0);
+      expect(out).toContain(`cover board schema version ${SCHEMA_VERSION + 1}, newer than this feedback-board (${SCHEMA_VERSION}): nothing to write`);
+    }
+    expect(readdirSync(join(dir, MIGRATIONS_DIR))).toEqual([INIT_FOLDER]);
   });
 
   it("behind: writes schemaSql(schema, covered) under a timestamped folder, then is up to date", async () => {
@@ -120,11 +130,11 @@ describe("feedback-board migration", () => {
     const { code, err, out } = await run(dir, ["migration", "--check"]);
     expect(code).toBe(3);
     expect(out).toBe("");
-    expect(err).toContain(`cover board schema version 7; this feedback-board needs ${SCHEMA_VERSION}. Run npx feedback-board migration`);
+    expect(err).toBe(`The board migrations in ${MIGRATIONS_DIR} cover board schema version 7; this feedback-board needs ${SCHEMA_VERSION}.\nRun npx feedback-board migration and commit the new migration.\n`);
     expect(readdirSync(join(dir, MIGRATIONS_DIR))).toEqual([INIT_FOLDER]);
     const json = await run(dir, ["migration", "--check", "--json"]);
     expect(json.code).toBe(3);
-    expect(json.json()).toMatchObject({ error: { code: "migration_missing" }, covered: 7, current: SCHEMA_VERSION, upToDate: false, written: false });
+    expect(json.json()).toMatchObject({ error: { code: "migration_missing" }, schemas: [{ covered: 7, upToDate: false }], current: SCHEMA_VERSION, upToDate: false, written: false });
   });
 
   it("--dry-run: says what it would write and writes nothing", async () => {
@@ -180,13 +190,27 @@ describe("feedback-board migration", () => {
     expect(missing.json().error).toMatchObject({ code: "usage", message: expect.stringContaining(`No Prisma migrations folder (${MIGRATIONS_DIR})`) });
   });
 
-  it("several board schemas: refuses to guess", async () => {
+  it("several board schemas: compares each on its own, one migration for the ones behind", async () => {
     const dir = await initialised();
-    mkdirSync(join(dir, MIGRATIONS_DIR, "20261203000000_other_board"));
-    writeFileSync(join(dir, MIGRATIONS_DIR, "20261203000000_other_board", "migration.sql"), `${schemaSql("other_board").join(";\n\n")};\n`);
-    const { code, err } = await run(dir, ["migration"]);
-    expect(code).toBe(1);
-    expect(err).toContain("use several schemas (feedback_board, other_board)");
+    const other = join(dir, MIGRATIONS_DIR, "20261203000000_other_board");
+    mkdirSync(other);
+    writeFileSync(join(other, "migration.sql"), `${schemaSql("other_board").join(";\n\n")};\n`);
+    const current = await run(dir, ["migration", "--check"]);
+    expect(current.code).toBe(0);
+    expect(current.out).toContain(`for schema feedback_board cover board schema version ${SCHEMA_VERSION}, the version`);
+    expect(current.out).toContain(`for schema other_board cover board schema version ${SCHEMA_VERSION}, the version`);
+
+    writeFileSync(join(other, "migration.sql"), `${schemaSql("other_board").slice(0, 6).join(";\n\n")};\n`);
+    const check = await run(dir, ["migration", "--check"]);
+    expect(check.code).toBe(3);
+    expect(check.err).toContain(`for schema other_board cover board schema version 4; this feedback-board needs ${SCHEMA_VERSION}`);
+    expect(check.err).not.toContain("for schema feedback_board");
+
+    expect((await run(dir, ["migration"])).code).toBe(0);
+    const written = readFileSync(join(dir, NEW_PATH), "utf8");
+    expect(written).toContain(`${schemaSql("other_board", 4).join(";\n\n")};\n`);
+    expect(written).not.toContain("feedback_board.");
+    expect((await run(dir, ["migration", "--check"])).code).toBe(0);
   });
 
   it("the target folder exists: exits 3 and writes nothing", async () => {
