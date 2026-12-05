@@ -1,7 +1,7 @@
 {
   "name": "feedback-board-init-app",
   "private": true,
-  "description": "A fresh Next.js App Router app that scripts/init-apps.mjs runs `feedback-board init` in, once per Postgres client. Never shipped.",
+  "description": "A fresh Next.js App Router app that scripts/init-apps.mjs runs `feedback-board init` in, once per Postgres client, and reshaped like real apps (next-auth is kept only there). Never shipped.",
   "scripts": {
     "build": "next build",
     "start": "next start"
@@ -10,6 +10,7 @@
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "next": "16.4.6",
+    "next-auth": "5.0.0-beta.32",
     "pg": "8.23.1",
     "postgres": "3.4.9",
     "react": "19.3.1",
