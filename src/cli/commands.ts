@@ -2,6 +2,8 @@
  * Commands that talk to a running board over its HTTP routes with an operator
  * key (FB-0013). Never the database.
  */
+import { KEY_EXPIRES_HEADER } from "../handler.js";
+import { isCalendarDate } from "../keys.js";
 import { STAGES, type Card, type CardKind, type Stage } from "../types.js";
 import { cardsOutput, type CliCard, type Merged } from "./output.js";
 import { UsageError } from "./keys.js";
@@ -27,6 +29,8 @@ export interface Connection {
   key: string;
   space?: string;
   fetch: typeof fetch;
+  /** Set by each answer: the UTC date the key stops working (`x-feedback-board-key-expires`). */
+  keyExpires?: string;
 }
 
 /** Checks `--url`/FEEDBACK_BOARD_URL: https, or http on localhost only. */
@@ -59,6 +63,8 @@ async function call<T>(conn: Connection, method: string, path: string, body?: un
   } catch (error) {
     throw new RequestError("network", `Could not reach the board: ${error instanceof Error ? error.message : String(error)}`, 0);
   }
+  const expires = response.headers.get(KEY_EXPIRES_HEADER);
+  if (expires && isCalendarDate(expires)) conn.keyExpires = expires;
   const text = await response.text();
   let data: unknown;
   try {
@@ -75,6 +81,18 @@ async function call<T>(conn: Connection, method: string, path: string, body?: un
   }
   if (data === null || typeof data !== "object") throw new RequestError("server", "The board did not answer with JSON", response.status);
   return data as T;
+}
+
+/** Warn this many days before the key stops working. */
+export const KEY_WARN_DAYS = 14;
+
+/** A warning when the key stops working within KEY_WARN_DAYS of `now`, else undefined. */
+export function keyWarning(expires: string | undefined, now: Date): string | undefined {
+  if (!expires) return undefined;
+  const days = Math.ceil((Date.parse(`${expires}T00:00:00Z`) - now.getTime()) / 86_400_000);
+  if (days > KEY_WARN_DAYS) return undefined;
+  const when = days <= 1 ? "within a day" : `in ${days} days`;
+  return `The operator key expires on ${expires} (${when}). Create a new one with feedback-board key create and add its hash to the board's keys.`;
 }
 
 export function kindOf(value: string | undefined): CardKind | undefined {

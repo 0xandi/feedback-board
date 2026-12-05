@@ -271,11 +271,13 @@ export function createBoard(input: BoardConfig): Board {
 
   /**
    * Whether `user` operates `user.space`, the space being read or changed.
-   * `original` is the object the caller passed (a key user, operator of its
-   * own space only), `user` the normalised one for the host.
+   * `original` is the object the caller passed (a key user, or a user with
+   * `operator: true` from getUser: operator of its own space, OR-ed with
+   * `isOperator`), `user` the normalised one for the host.
    */
   async function isOperator(user: BoardUser & { space: string }, original: BoardUser = user): Promise<boolean> {
     if (keyUsers.has(original)) return user.space === spaceOf(original.space);
+    if (original.operator === true && user.space === spaceOf(original.space)) return true;
     return raw.isOperator ? (await raw.isOperator(user)) === true : false;
   }
 

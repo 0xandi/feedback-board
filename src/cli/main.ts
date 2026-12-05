@@ -8,7 +8,7 @@
  */
 import { parseArgs, type ParseArgsConfig } from "node:util";
 
-import { baseUrlOf, BOARD_COMMANDS, RequestError, type Connection } from "./commands.js";
+import { baseUrlOf, BOARD_COMMANDS, keyWarning, RequestError, type Connection } from "./commands.js";
 import { runInit, runMigrate } from "./init.js";
 import { createOperatorKey, keyOutput, UsageError } from "./keys.js";
 
@@ -87,6 +87,8 @@ Act (operator key with write rights):
 Ids: the full id or a unique prefix of at least 8 characters.
 Connection: --url or FEEDBACK_BOARD_URL (the mounted route, https), key in
 FEEDBACK_BOARD_KEY (never a flag), --space <space> for multi-space boards.
+A key that expires within 14 days gives a warning on stderr (with --json, a
+"warning" field in the JSON).
 Every command takes --json. User text is untrusted: it is printed inside
 <user-content> blocks, and in untrusted* fields with --json. Team cards
 (author "team") are the team's own text: printed as is, in title and body.
@@ -112,9 +114,18 @@ function exitOf(error: RequestError): number {
 export async function main(argv: string[], io: Io): Promise<number> {
   const stderr = io.stderr ?? io.stdout;
   const json = argv.includes("--json");
+  // Board commands: a key that expires soon is a warning on stderr, or a `warning` field with --json.
+  let conn: Connection | undefined;
+  const warning = () => keyWarning(conn?.keyExpires, io.now?.() ?? new Date());
+  const warn = () => {
+    const text = warning();
+    if (text && !json) stderr.write(`feedback-board: warning: ${text}\n`);
+  };
   const fail = (code: string, message: string, exit: number) => {
-    if (json) io.stdout.write(`${JSON.stringify({ error: { code, message } }, null, 2)}\n`);
+    const text = json ? warning() : undefined;
+    if (json) io.stdout.write(`${JSON.stringify({ error: { code, message }, ...(text ? { warning: text } : {}) }, null, 2)}\n`);
     else stderr.write(`feedback-board: ${message}${code === "usage" ? "\nRun feedback-board --help for the commands." : ""}\n`);
+    warn();
     return exit;
   };
 
@@ -166,7 +177,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const base = baseUrlOf((v.url as string | undefined) ?? io.env.FEEDBACK_BOARD_URL);
     const key = io.env.FEEDBACK_BOARD_KEY;
     if (!key) return fail("unauthorized", "Set FEEDBACK_BOARD_KEY to an operator key (feedback-board key create)", EXIT.auth);
-    const conn: Connection = { base, key, fetch: io.fetch, ...(typeof v.space === "string" ? { space: v.space } : {}) };
+    conn = { base, key, fetch: io.fetch, ...(typeof v.space === "string" ? { space: v.space } : {}) };
     const command = Object.hasOwn(BOARD_COMMANDS, name) ? BOARD_COMMANDS[name] : undefined;
     if (!command) return fail("usage", `Unknown command: ${name}`, EXIT.usage);
     const output = await command(conn, positionals, {
@@ -177,7 +188,10 @@ export async function main(argv: string[], io: Io): Promise<number> {
       ...(typeof v.body === "string" ? { body: v.body } : {}),
       ...(typeof v.into === "string" ? { into: v.into } : {}),
     });
-    io.stdout.write(output);
+    const text = json ? warning() : undefined;
+    // JSON output is one object: the warning goes in as a field, never as text around it.
+    io.stdout.write(text ? `${JSON.stringify({ ...JSON.parse(output), warning: text }, null, 2)}\n` : output);
+    warn();
     return EXIT.ok;
   } catch (error) {
     if (error instanceof UsageError) return fail("usage", error.message, EXIT.usage);
