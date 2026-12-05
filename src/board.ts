@@ -106,6 +106,12 @@ export interface BoardApi {
   changelog(): Promise<ChangelogResult>;
   /** Brings the schema to the latest version. Safe to call on every start. */
   migrate(): Promise<{ from: number; to: number }>;
+  /**
+   * Server only: the schema version the database records (`current`, 0 when
+   * the board has no tables yet) and the one this release needs (`required`).
+   * Reads only; `npx feedback-board doctor` calls it.
+   */
+  schemaStatus(): Promise<{ current: number; required: number }>;
 }
 
 export interface Board {
@@ -854,6 +860,10 @@ export function createBoard(input: BoardConfig): Board {
       warnIfAhead(result.to);
       ready = true;
       return result;
+    },
+
+    async schemaStatus() {
+      return { current: await readVersion(sql, s), required: SCHEMA_VERSION };
     },
   };
 

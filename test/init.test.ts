@@ -59,6 +59,9 @@ describe("init for Next.js + Prisma", () => {
     expect(config).toContain(GET_USER_STUB);
     // Recipes for the common auth libraries, as comments.
     for (const name of ["Auth.js", "Clerk", "Better Auth"]) expect(config).toContain(name);
+    // getUser may return operator; the isOperator comment names both ways.
+    expect(config).toContain('operator: session.user.role === "admin"');
+    expect(config).toMatch(/Two ways, either one is enough: getUser returns operator: true[\s\S]*or isOperator decides here/);
     expect(config).not.toMatch(/migrate\(/);
 
     const route = read(dir, ROUTE);
@@ -271,6 +274,8 @@ describe("init --dry-run, --json and other stacks", () => {
       page: { path: "src/app/feedback/page.tsx", content: expect.stringContaining('import "feedback-board/element";') },
     });
     expect(json().steps.length).toBeGreaterThanOrEqual(3);
+    // The last step is the setup check.
+    expect(json().steps.at(-1)).toMatch(/^Run npx feedback-board doctor/);
   });
 
   it("a project without Next.js gets manual steps and no files", async () => {

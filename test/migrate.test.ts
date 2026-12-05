@@ -18,6 +18,16 @@ describe("migrate", () => {
     expect((await versions()).map((r) => r.version)).toEqual(MIGRATIONS.map((m) => m.version));
   });
 
+  it("schemaStatus() reports the recorded and the required version, and only reads", async () => {
+    const b = make();
+    expect(await b.api.schemaStatus()).toEqual({ current: 0, required: SCHEMA_VERSION });
+    expect(await sql(`SELECT to_regclass($1) AS t`, [`${S}.migrations`])).toEqual([{ t: null }]);
+    await migrateTo(transaction, S, 2);
+    expect(await b.api.schemaStatus()).toEqual({ current: 2, required: SCHEMA_VERSION });
+    await b.api.migrate();
+    expect(await b.api.schemaStatus()).toEqual({ current: SCHEMA_VERSION, required: SCHEMA_VERSION });
+  });
+
   it("applies each migration once under parallel runs", async () => {
     const b = make();
     await Promise.all([b.api.migrate(), b.api.migrate(), make().api.migrate()]);

@@ -8,8 +8,9 @@
 // migrate() attempt, which proves nothing migrates at build time. With
 // TEST_DATABASE_URL it then serves the app against a fresh database per client
 // and uses the board over HTTP: instrumentation.ts (pg, postgres.js) or the
-// Prisma migration created the tables, and `feedback-board migrate` runs
-// through the generated config.
+// Prisma migration created the tables, `feedback-board migrate` runs
+// through the generated config, and `feedback-board doctor --url` finds no
+// failing check.
 //
 // Usage: node scripts/init-apps.mjs <tarball.tgz> [pg|postgres|prisma ...]
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -162,7 +163,20 @@ try {
       const out = run(process.execPath, [cli, "migrate"], { DATABASE_URL: url });
       check(/Migrated the board's schema from version 0 to \d+/.test(out), `feedback-board migrate on an empty database: ${out.trim()}`);
     }
-    await serve(url, useBoard);
+    await serve(url, async (base) => {
+      await useBoard(base);
+      // doctor against the running app: no check fails, the routes answer the board's 401,
+      // and pg and postgres.js load the config in plain Node.js and reach the database.
+      console.log(`$ ${cli} doctor --json --url ${base}/api/feedback`);
+      const r = spawnSync(process.execPath, [cli, "doctor", "--json", "--url", `${base}/api/feedback`], { cwd: dir, env: { ...env, DATABASE_URL: url }, encoding: "utf8" });
+      process.stdout.write(r.stdout ?? "");
+      process.stderr.write(r.stderr ?? "");
+      const report = JSON.parse(r.stdout);
+      const status = Object.fromEntries(report.checks.map((c) => [c.name, c.status]));
+      check(r.status === 0 && report.ok, `feedback-board doctor: no check failed (${report.checks.map((c) => `${c.name} ${c.status}`).join(", ")})`);
+      check(status.routes === "ok", "feedback-board doctor: the routes answer the board's 401");
+      if (variant !== "prisma") check(status.database === "ok", "feedback-board doctor: the database is at this release's schema version");
+    });
     if (variant !== "prisma") {
       const out = runLogged(process.execPath, [cli, "migrate"], { DATABASE_URL: url });
       check(out.includes("nothing to do"), `feedback-board migrate after the server start: ${out.trim()}`);
