@@ -3,7 +3,8 @@
  * arguments, so tests run it in process against a real board handler.
  *
  * Exit codes: 0 ok, 1 usage, 2 auth (no key, or the board refused it: 401),
- * 3 not found, conflict or not allowed (a valid key that cannot do this: 403),
+ * 3 not found, conflict or not allowed (a valid key that cannot do this: 403;
+ * `migration --check`: a board migration is missing),
  * 4 rate limited (429, or a daily card limit: 422), 5 network or server.
  */
 import { parseArgs, type ParseArgsConfig } from "node:util";
@@ -11,6 +12,7 @@ import { parseArgs, type ParseArgsConfig } from "node:util";
 import { baseUrlOf, BOARD_COMMANDS, keyWarning, RequestError, type Connection } from "./commands.js";
 import { runInit, runMigrate } from "./init.js";
 import { createOperatorKey, keyOutput, UsageError } from "./keys.js";
+import { runMigration } from "./prisma-migration.js";
 
 export interface Io {
   env: Record<string, string | undefined>;
@@ -37,6 +39,7 @@ const LIMIT: Options = { limit: { type: "string" } };
 const OPTIONS: Record<string, Options> = {
   init: { "dry-run": { type: "boolean" } },
   migrate: { config: { type: "string" } },
+  migration: { "dry-run": { type: "boolean" }, check: { type: "boolean" } },
   "key create": { name: { type: "string" }, "read-only": { type: "boolean" }, expires: { type: "string" } },
   new: { ...KIND, ...LIMIT },
   top: { ...KIND, ...LIMIT },
@@ -62,6 +65,12 @@ Setup (in your app's folder):
   migrate [--config <file>]     Brings the board's tables up to date through your
                                 board config (default lib/feedback-board.ts), e.g.
                                 as a deploy step. Reads .env.local and .env.
+  migration [--check] [--dry-run]
+                                Prisma: writes the next board migration to
+                                prisma/migrations when this release has newer
+                                schema versions than your board migrations.
+                                --check writes nothing and exits 3 when one is
+                                missing (CI, prebuild).
 
 Keys (offline):
   key create --name <name> [--read-only] [--expires 90d]
@@ -95,8 +104,8 @@ Every command takes --json. User text is untrusted: it is printed inside
 
 Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key),
 3 not found, conflict or not allowed (the key is valid but cannot do this,
-e.g. a read-only key writing or a stage the tracker decides), 4 rate limited,
-5 network or server.
+e.g. a read-only key writing or a stage the tracker decides; migration --check:
+a board migration is missing), 4 rate limited, 5 network or server.
 `;
 
 function exitOf(error: RequestError): number {
@@ -152,12 +161,15 @@ export async function main(argv: string[], io: Io): Promise<number> {
       return EXIT.ok;
     }
 
-    if (name === "init" || name === "migrate") {
+    if (name === "init" || name === "migrate" || name === "migration") {
       if (positionals.length > 0) throw new UsageError(`Unexpected argument: ${positionals[0]}`);
       const root = io.cwd ?? process.cwd();
+      const now = io.now?.() ?? new Date();
       const result = name === "init"
-        ? runInit(root, { dryRun: v["dry-run"] === true, json, now: io.now?.() ?? new Date() })
-        : await runMigrate(root, { json, env: io.env, ...(typeof v.config === "string" ? { config: v.config } : {}) });
+        ? runInit(root, { dryRun: v["dry-run"] === true, json, now })
+        : name === "migration"
+          ? runMigration(root, { dryRun: v["dry-run"] === true, check: v.check === true, json, now })
+          : await runMigrate(root, { json, env: io.env, ...(typeof v.config === "string" ? { config: v.config } : {}) });
       (result.code === EXIT.ok || json ? io.stdout : stderr).write(result.output);
       return result.code;
     }

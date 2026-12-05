@@ -4,6 +4,12 @@
  * `schemaSql()` into your own migration tool. A released migration is never
  * edited; a change is a new version. Every statement must be valid inside a
  * transaction.
+ *
+ * From version 10 on, a migration only adds: no DROP TABLE, DROP COLUMN, RENAME
+ * or ALTER COLUMN ... TYPE, so an app rolled back to an older board release
+ * keeps working on the newer schema. scripts/check-migrations-lock.mjs fails
+ * on them unless the statement carries `-- allow-destructive: <why>`
+ * (docs/agents/migrations.md).
  */
 import type { Sql, Transaction } from "./types.js";
 
@@ -229,19 +235,37 @@ function prelude(s: string): string[] {
 /** Text form of `"name"`, quoted for SQL. Names are code constants, never input. */
 const literal = (text: string) => `'${text.replace(/'/g, "''")}'`;
 
+/** A dollar-quote tag `$name$` (or `$name1$`, ...) that `text` does not contain. */
+function dollarTag(name: string, text: string): string {
+  for (let i = 0; ; i++) {
+    const tag = `$${name}${i || ""}$`;
+    if (!text.includes(tag)) return tag;
+  }
+}
+
 /**
- * Every statement `migrate()` runs after `fromVersion`, in order, each
- * migration followed by the insert that records it. For hosts with their own
- * migration tool: paste the output of each board release into a new migration.
+ * The statements `migrate()` runs after `fromVersion`, for hosts with their own
+ * migration tool: paste the output of each board release into a new migration
+ * (Prisma: `npx feedback-board migration` writes it). After the prelude, each
+ * version is one `DO` block that runs that migration's statements and records
+ * the version, only when `<schema>.migrations` does not record it yet. So the
+ * output may run again on a database where the board's schema survived, e.g.
+ * after `prisma migrate reset`, which resets only the `public` schema.
  */
 export function schemaSql(schema = "feedback_board", fromVersion = 0): string[] {
   const s = assertSchemaName(schema);
   const statements = prelude(s);
   for (const m of MIGRATIONS) {
     if (m.version <= fromVersion) continue;
+    const up = m.up(s);
+    const q = dollarTag("q", up.join("\n"));
+    const body = [
+      ...up.map((statement) => `    EXECUTE ${q}${statement}${q};`),
+      `    INSERT INTO ${s}.migrations (version, name) VALUES (${m.version}, ${literal(m.name)}) ON CONFLICT DO NOTHING;`,
+    ].join("\n");
+    const fb = dollarTag("fb", body);
     statements.push(
-      ...m.up(s),
-      `INSERT INTO ${s}.migrations (version, name) VALUES (${m.version}, ${literal(m.name)}) ON CONFLICT DO NOTHING`,
+      `DO ${fb}\nBEGIN\n  IF NOT EXISTS (SELECT 1 FROM ${s}.migrations WHERE version = ${m.version}) THEN\n${body}\n  END IF;\nEND\n${fb}`,
     );
   }
   return statements;

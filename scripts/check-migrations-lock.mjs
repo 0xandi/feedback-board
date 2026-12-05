@@ -7,7 +7,10 @@
 //     every locked migration still exists and hashes the same; versions run
 //     1, 2, 3, ... with no gap; every migration in src/migrations.ts is locked;
 //     with --base, no entry of the base branch's lock was changed or removed
-//     (so editing a migration and its lock line together still fails).
+//     (so editing a migration and its lock line together still fails);
+//     from version FORWARD_ONLY_FROM on, no statement drops a schema, table or
+//     column, truncates, renames anything or changes a column's type, unless it carries
+//     "-- allow-destructive: <why>" (docs/agents/migrations.md).
 //
 //   node scripts/check-migrations-lock.mjs --update [--release]
 //     adds the hash of every migration not locked yet (never rewrites one);
@@ -41,9 +44,51 @@ export async function loadMigrations(entry = "src/migrations.ts") {
   return (await import(url)).MIGRATIONS;
 }
 
+/**
+ * From this version on a migration only adds, so an app rolled back to an
+ * older board release keeps working on the newer schema. Versions 1 to 9
+ * shipped before the rule (8 renames a column).
+ */
+export const FORWARD_ONLY_FROM = 10;
+
+/** What older board code cannot survive. Matched on the statement without its -- comments. */
+const DESTRUCTIVE = [
+  ["DROP TABLE", /\bDROP\s+TABLE\b/i],
+  ["DROP COLUMN", /\bDROP\s+COLUMN\b/i],
+  // ALTER TABLE t DROP c: COLUMN is optional in Postgres.
+  ["DROP COLUMN", /\bALTER\s+TABLE\b[\s\S]*\bDROP\s+(?!COLUMN\b|CONSTRAINT\b|DEFAULT\b|NOT\s+NULL\b|EXPRESSION\b|IDENTITY\b)[\w"]/i],
+  ["RENAME", /\bRENAME\b/i],
+  ["ALTER COLUMN ... TYPE", /\bALTER\s+(?:COLUMN\s+)?(?!TABLE\b|COLUMN\b)[\w"]+\s+(?:SET\s+DATA\s+)?TYPE\b/i],
+  ["DROP SCHEMA", /\bDROP\s+SCHEMA\b/i],
+  ["TRUNCATE", /\bTRUNCATE\b/i],
+];
+
+/** The marker that allows one destructive statement; the reason needs at least 10 characters. */
+export const ALLOW_DESTRUCTIVE = /--\s*allow-destructive:\s*\S.{9,}/;
+
+/** Destructive statements in migrations from FORWARD_ONLY_FROM on that lack the marker. */
+export function checkForwardOnly(migrations, from = FORWARD_ONLY_FROM) {
+  const problems = [];
+  for (const m of migrations) {
+    if (m.version < from) continue;
+    m.up(SCHEMA).forEach((statement, i) => {
+      if (ALLOW_DESTRUCTIVE.test(statement)) return;
+      const code = statement.replace(/--.*$/gm, "");
+      const hit = DESTRUCTIVE.find(([, pattern]) => pattern.test(code));
+      if (hit) {
+        problems.push(
+          `migration ${key(m.version)} statement ${i + 1} uses ${hit[0]}; board migrations only add, so an app rolled back to an older ` +
+            `board release keeps working (docs/agents/migrations.md). If it cannot be avoided, add "-- allow-destructive: <why>" to the statement`,
+        );
+      }
+    });
+  }
+  return problems;
+}
+
 /** Problems with `lock` against the migrations in code and, if given, the base branch's lock. */
 export function checkLock({ lock, migrations, baseLock }) {
-  const problems = [];
+  const problems = checkForwardOnly(migrations);
   const hashes = new Map(migrations.map((m) => [key(m.version), hashMigration(m)]));
   migrations.forEach((m, i) => {
     if (m.version !== i + 1) problems.push(`migration versions must run 1, 2, 3, ... without gaps; position ${i + 1} has version ${m.version}`);
