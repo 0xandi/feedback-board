@@ -120,6 +120,18 @@ export const DELETE = board.handler;
 
 Server code can call `board.api.*` directly; it returns the same JSON as the routes.
 
+`getUser` returns `{ id, space?, operator? }` or `null`. `id` must be a non-empty string: a user without one (an Auth.js session whose callback does not copy `user.id`) gets 401 with `getUser returned no user id`, and the first such request of each board goes to `onError` (`where: "getUser"`), so it never looks like a plain "not signed in". `operator: true` makes the user an operator of their own space for that request, as if `isOperator` said so; either one is enough, and `isOperator` stays optional. Use it when the session already knows the role:
+
+```ts
+getUser: async () => {
+  const session = await auth();
+  if (!session?.user?.id) return null;
+  return { id: session.user.id, operator: session.user.role === "admin" };
+},
+```
+
+The flag is never stored; responses show it only as `info.operator`. `isOperator` gets the user with the space being read or changed and decides for other spaces.
+
 ### Driver recipes
 
 The board needs two functions from you: `sql(text, params)` runs one statement and returns its rows; `transaction(fn)` runs `fn` on one connection inside `BEGIN ... COMMIT`, rolls back when `fn` throws, and rethrows. The board never sends `BEGIN` through `sql`, because a pooled `sql` may use a different connection per call. Parameters are plain strings, numbers, booleans, null and string arrays; the board casts them in SQL, so drivers that send every string as text work too.
@@ -248,7 +260,7 @@ Errors: `{ error: { code, message, detail? } }`. `message` is English and safe t
 | Code | Status | When |
 |---|---|---|
 | `invalid` | 400 | bad input (`detail.field`, `detail.max`) |
-| `unauthorized` | 401 | no user, or an operator key that is unknown, malformed or expired |
+| `unauthorized` | 401 | no user, a user without an id, or an operator key that is unknown, malformed or expired |
 | `forbidden` | 403 | not an operator, the tracker owns the action, or not your card |
 | `not_found` | 404 | unknown route or card not visible in your space |
 | `conflict` | 409 | the card can no longer be changed; a merge the rules do not allow; a vote on a merged card (`detail.mergedInto`) |
@@ -273,7 +285,7 @@ import { parseOperatorKeys } from "feedback-board";
 createBoard({ ..., operatorKeys: parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS) });
 ```
 
-A request with `Authorization: Bearer fbk_...` then acts as operator `key:<name>` in the space of the `X-Feedback-Board-Space` header (default `default`), without `getUser` or `isOperator`. Without configured keys such a request gets 401. Read-only keys reach GET routes only (403 otherwise); no key reaches `DELETE /cards/:id` or `/sync`, and keys neither vote nor create user cards (`POST /cards` with a key needs `asTeam: true`, a team card), so an agent cannot raise the voter counts `top` ranks by, and `forgetUser`, `exportUser` and `importCards` have no route. Each key may send `limits.operatorKeyRequestsPerMinute` requests (default 120, then 429), and `onOperatorRequest({ key, method, path, cardId?, status })` logs every `Bearer fbk_` request, with `key: null` when the token matches no configured key (so guessed or revoked keys show up too). Remove a key from the list to revoke it; several keys may be valid at once for rotation.
+A request with `Authorization: Bearer fbk_...` then acts as operator `key:<name>` in the space of the `X-Feedback-Board-Space` header (default `default`), without `getUser` or `isOperator`. Without configured keys such a request gets 401. Read-only keys reach GET routes only (403 otherwise); no key reaches `DELETE /cards/:id` or `/sync`, and keys neither vote nor create user cards (`POST /cards` with a key needs `asTeam: true`, a team card), so an agent cannot raise the voter counts `top` ranks by, and `forgetUser`, `exportUser` and `importCards` have no route. Each key may send `limits.operatorKeyRequestsPerMinute` requests (default 120, then 429), and `onOperatorRequest({ key, method, path, cardId?, status })` logs every `Bearer fbk_` request, with `key: null` when the token matches no configured key (so guessed or revoked keys show up too). Remove a key from the list to revoke it; several keys may be valid at once for rotation. Every answer to a valid key carries `x-feedback-board-key-expires: YYYY-MM-DD`, the UTC date the key stops working (none for an invalid or expired key).
 
 ```sh
 export FEEDBACK_BOARD_URL=https://app.example.com/api/feedback   # or --url; https except localhost
@@ -288,7 +300,7 @@ npx feedback-board card edit 9d8e7f6a --title "Dark theme"                     #
 npx feedback-board merge 3f2a1b4c --into 9d8e7f6a   # the card follows 9d8e7f6a; unmerge 3f2a1b4c undoes it
 ```
 
-`GET /cards/:id` takes the same prefixes for operators (404 for none, 409 for several). `--expires 90d` rounds up to the next 00:00 UTC, so a key works at least that many full days. Global options such as `--json` may come before or after the command.
+`GET /cards/:id` takes the same prefixes for operators (404 for none, 409 for several). `--expires 90d` rounds up to the next 00:00 UTC, so a key works at least that many full days. When the key expires within 14 days, the CLI prints a warning on stderr after the command's output; with `--json` it adds a `warning` field to the JSON instead and prints nothing else. Global options such as `--json` may come before or after the command.
 
 User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Team cards (`author: "team"`) are the team's own text: printed without a block (the notice still comes first), and with `--json` in the same `untrustedTitle` and `untrustedBody` fields as every card, so `author` tells them apart. Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key), 3 not found, conflict or not allowed (a valid key that cannot do this, such as a read-only key writing or a stage the tracker decides), 4 rate limited, 5 network or server.
 
@@ -409,6 +421,7 @@ Every bug report carries what the team needs to reproduce it, without the user t
 | `error1`..`error3` | bug reports | up to three uncaught errors or unhandled rejections of the last 10 minutes, newest first: `TypeError: x is undefined at app.js:12, 8s before` |
 
 - Errors: the client listens once per page and keeps the last five: message (200 characters), file name and line. Never stack traces, console output or request data; errors from other origins' scripts ("Script error.") are skipped. `captureErrors: false` turns this off.
+- Each error line is scrubbed before the bug form shows it or a card carries it: URLs lose their query string and hash, email addresses become `[email]`, and token-like strings (JWT-like `a.b.c`, 24 or more base64 characters with a digit and a letter, or 24 or more hex characters) become `[token]`. Messages can still name things users typed: scrubbing is a net, not a guarantee.
 - The `context` option is the host hook: an object, or a function called for each card that may be async. Its values override the automatic ones; a hook that throws or takes over 500 ms is skipped, reported to the `onError` option (default `console.error`), and the card is still sent. `context: false` sends no automatic values.
 - The bug form of `<feedback-board>` shows a collapsed "Technical details" list of what will be sent; the user can remove any line and the card carries exactly the lines left. In your own UI, show `previewContext("bug")` and send it back: `create({ ..., shownContext: preview, omitContext: ["browser"] })`; nothing the user did not see is added.
 - The client fits the context into the server's limits (20 keys of `[a-zA-Z][a-zA-Z0-9_]{0,39}`, 500 characters per value, 4 KB): it drops empty values and keys the server would refuse, then automatic keys before yours.
@@ -471,8 +484,8 @@ createBoardClient({ baseUrl: "/api/feedback", locale: "de", messages: de });
 |---|---|---|
 | `sql` | required | Runs one parameterised statement, returns rows |
 | `transaction` | required | Runs a function in one transaction (recipes above) |
-| `getUser` | required | `(request) => { id, space? } \| null` |
-| `isOperator` | nobody | `(user) => boolean` |
+| `getUser` | required | `(request) => { id, space?, operator? } \| null`; `operator: true` makes the user an operator of their own space for the request |
+| `isOperator` | nobody | `(user) => boolean`; OR-ed with `operator` from `getUser` |
 | `schema` | `feedback_board` | Postgres schema for the board's tables |
 | `tracker` | none | Where cards go. Without one, operators also move cards (they publish either way) |
 | `changelog` | none | `fromJson(data)`, `fromRss(url)` or `fromTracker()`; without one the Changelog tab is off |
@@ -496,7 +509,7 @@ createBoardClient({ baseUrl: "/api/feedback", locale: "de", messages: de });
 | `onOperatorRequest` | none | `({ key, method, path, cardId?, status }) => void` after every `Bearer fbk_` request; `key` is null for an unknown key |
 | `onCardCreated` | none | `(card) => void`, after commit; gets `space`, `authorId` and `context` |
 | `onUpdate` | none | `(card, followers) => void`, once per update-worthy stage change and per merge or unmerge, after commit and never awaited by sync; `card` is the update plus `eventId` and `space`, `followers` are user ids. At most once: the feed is the reliable channel |
-| `onError` | `console.error` | `(error, { where, cardId? })` for hook, sync and changelog source failures |
+| `onError` | `console.error` | `(error, { where, cardId? })` for hook, sync and changelog source failures, and once per board for a `getUser` result without an id |
 | `settings` | none | `(space) => { visibility?, kinds?, tabs?, showAuthors?, updateStages?, limits?: { cardsPerSpacePerDay? } }` |
 
 `createBoard` checks the config at startup and throws a `feedback-board: ...` error for missing or unknown keys and bad values.
