@@ -1,0 +1,11 @@
+---
+"feedback-board": minor
+---
+
+`feedback-board init` detects more and writes code only where what it finds is unambiguous:
+
+- Prisma: the schema path from `prisma.config.ts` or package.json `"prisma.schema"`, and schema folders (`prisma/schema/*.prisma`); the migration goes next to the schema. Prisma installed but no schema found: manual steps naming the reason, no longer a fallback to `pg` or postgres.js.
+- getUser is written in for Clerk, for Auth.js / NextAuth v5 with exactly one `auth.ts` exporting `auth` from `NextAuth()`, and for Better Auth with exactly one file creating `betterAuth()`, imported through the tsconfig path alias. Otherwise the stub stays, with a NextAuth v4 recipe when next-auth 4 is installed.
+- A dynamic folder other than `[...path]` in `app/api/feedback/` stops init; an existing `app/api/feedback/route.ts` gets a note.
+- init writes a `FeedbackBoard` client component (`components/feedback-board.tsx`) and suggests a page for it (under `app/[locale]/` when the app has one top-level dynamic segment with a layout). In `--json` output, `page` is now that suggested page, and `component`, `notes` and `getUser` are new.
+- With exactly one existing PrismaClient in `lib/db.ts` and similar files, the config's comment names it.

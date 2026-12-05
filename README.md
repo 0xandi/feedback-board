@@ -50,23 +50,30 @@ init detects your Postgres client and writes:
 
 | File | What |
 |---|---|
-| `lib/feedback-board.ts` | `createBoard` with the tested `sql`/`transaction` recipe for your client, a `getUser` stub, `operatorKeys` and `syncSecret` from env |
+| `lib/feedback-board.ts` | `createBoard` with the tested `sql`/`transaction` recipe for your client, `getUser` (see below), `operatorKeys` and `syncSecret` from env |
 | `app/api/feedback/[...path]/route.ts` | the routes, exporting `GET`, `POST`, `PATCH`, `DELETE` |
-| Prisma: `prisma/migrations/<timestamp>_feedback_board/migration.sql` | the board's tables (`schemaSql()`), in their own schema |
+| `components/feedback-board.tsx` | a client component `FeedbackBoard` that renders `<feedback-board base-url="/api/feedback">` |
+| Prisma: `prisma/migrations/<timestamp>_feedback_board/migration.sql` | the board's tables (`schemaSql()`), in their own schema, in the migrations folder next to your schema |
 | pg, postgres.js: `instrumentation.ts` | `register()` runs `board.api.migrate()` once per server start, never during `next build` |
 | `.env.example` | `FEEDBACK_BOARD_KEYS=` and `FEEDBACK_BOARD_SYNC_SECRET=` placeholders (appended if the file exists) |
 
 With an `src/` folder the files go under `src/`. init never overwrites a file: if any of them exists, it writes nothing and lists them. An existing `instrumentation.ts` stops it too; it prints the lines to add, and once they are in, init goes on. Other frameworks get the manual steps printed (the rest of this README).
 
+init writes code only where what it finds is unambiguous; otherwise it leaves a stub with comments and says why:
+
+- **Prisma**: it reads the schema path from `prisma.config.ts` (`schema: "..."`) or package.json `"prisma.schema"`, else takes `prisma/schema.prisma`, `schema.prisma` or a `prisma/schema/` folder (the generator and datasource may be in any of its files). When Prisma is installed but init finds no schema, it prints manual steps: it never falls back to `pg` or postgres.js, whose `instrumentation.ts` would create the tables outside your Prisma migrations. If exactly one of `lib/db.ts`, `lib/prisma.ts`, `src/lib/db.ts`, `src/lib/prisma.ts`, `src/server/db.ts` or `server/db.ts` exports a PrismaClient, the config's comment names it, so you can use it instead of a second connection pool.
+- **getUser**: with exactly one auth library, init writes the recipe in. Clerk always; Auth.js / NextAuth v5 when exactly one `auth.ts` (root, `src/`, `lib/`, `src/lib/`, `src/server/`) exports `auth` from `NextAuth()`; Better Auth when exactly one such file creates `betterAuth()` and exports `auth`. It imports that file through your `tsconfig.json` path alias (e.g. `@/auth`), else by a relative path. Auth.js has no user id in the session by default: set `session.user.id` in your session callback. NextAuth v4, several libraries or no auth file: the stub, with the recipes in a comment.
+- **Routes**: a dynamic folder such as `app/api/feedback/[id]` next to `[...path]` stops init (Next.js refuses different slug names at the same level). An existing `app/api/feedback/route.ts` stays: it keeps serving `/api/feedback`, the board's routes go below it.
+
 Then follow the steps it prints:
 
 1. Set `DATABASE_URL` (Prisma: the variable your datasource reads). Prisma: `npx prisma migrate dev` (production: `npx prisma migrate deploy`); Prisma 7 also needs `npm install @prisma/adapter-pg`. pg and postgres.js: nothing to run, the tables are created on the next server start. Next.js 14: set `experimental: { instrumentationHook: true }` in `next.config`.
-2. Fill in `getUser` in `lib/feedback-board.ts`: return `{ id, space?, operator? }` of the signed-in user or `null`. The file has the lines for Auth.js / NextAuth, Clerk and Better Auth in a comment; they import the auth module inside `getUser`, which keeps `npx feedback-board migrate` working. For the people who triage in the board UI, either return `operator: true` from `getUser` when the session knows the role, or set `isOperator`.
-3. Add the board to a page, e.g. `app/feedback/page.tsx`:
+2. Check or fill in `getUser` in `lib/feedback-board.ts`: it returns `{ id, space?, operator? }` of the signed-in user or `null`. The stub has the lines for Auth.js / NextAuth, Clerk and Better Auth in a comment; they import the auth module inside `getUser`, which keeps `npx feedback-board migrate` working. For the people who triage in the board UI, either return `operator: true` from `getUser` when the session knows the role, or set `isOperator`.
+3. Put `<FeedbackBoard />` on any page. init suggests `app/feedback/page.tsx`, or `app/[locale]/feedback/page.tsx` when your app has one top-level dynamic segment with a layout; route groups and your own login gate decide where it really belongs. The component it writes:
 
    ```tsx
    "use client";
-   // The board's UI. Any page works; the element calls the routes under /api/feedback.
+   // The board's UI: put <FeedbackBoard /> on any page. The element calls the routes under /api/feedback.
    import "feedback-board/element";
    import type { FeedbackBoardProps } from "feedback-board/element";
 
@@ -78,12 +85,12 @@ Then follow the steps it prints:
      }
    }
 
-   export default function FeedbackPage() {
+   export function FeedbackBoard() {
      return <feedback-board base-url="/api/feedback"></feedback-board>;
    }
    ```
 
-4. `npm run dev` and open `/feedback`.
+4. `npm run dev` and open that page.
 5. `npx feedback-board doctor` checks the setup (see below).
 
 CI runs exactly this for pg, postgres.js and Prisma 7 in a fresh Next.js app on every change: init, `tsc`, `next build` with no database reachable, then the app served against Postgres (`scripts/init-apps.mjs`).
