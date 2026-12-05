@@ -53,6 +53,10 @@ export interface BoardApi {
     }>;
     refile(cardId: string): Promise<void>;
     remove(user: BoardUser, cardId: string): Promise<void>;
+    schemaStatus(): Promise<{
+        current: number;
+        required: number;
+    }>;
     setStage(user: BoardUser, cardId: string, stage: Stage): Promise<{
         card: Card;
     }>;

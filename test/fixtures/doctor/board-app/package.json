@@ -1,0 +1,5 @@
+{
+  "name": "fixture-doctor-board-app",
+  "private": true,
+  "dependencies": { "next": "15.5.0", "react": "^19.0.0", "pg": "^8.0.0" }
+}

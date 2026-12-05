@@ -210,7 +210,7 @@ ${driverCode(project)}
 export const board = createBoard({
   sql,
   transaction,
-  // Who is asking: { id, space? } of the signed-in user, or null (the board then answers 401).
+  // Who is asking: { id, space?, operator? } of the signed-in user, or null (the board then answers 401).
   // Recipes, inside this function. Import your auth module here with await import(),
   // not at the top of this file: \`npx feedback-board migrate\` loads this file in plain
   // Node.js, which resolves no path aliases such as "@/" and no Next.js-only modules.
@@ -224,11 +224,16 @@ export const board = createBoard({
   //                           const session = await auth.api.getSession({ headers: request.headers });
   //                           return session ? { id: session.user.id } : null;
   // \`space\` is optional: users only see cards of their own space (e.g. their organisation).
+  // \`operator\` is optional: true makes the user an operator of their own space (see isOperator), e.g.
+  //   Auth.js with a role of your own: return { id: session.user.id, operator: session.user.role === "admin" };
   getUser: async (request) => {
     void request;
     ${GET_USER_STUB}
   },
   // TODO(feedback-board): who may hide, publish and stage cards in the board UI, e.g. your admins.
+  // Two ways, either one is enough: getUser returns operator: true when the session knows the role
+  // (operator of the user's own space), or isOperator decides here, e.g. (user) => admins.has(user.id);
+  // it gets the user with the space being read or changed. Keep false to triage only with the CLI.
   isOperator: () => false,
   // Hashed operator keys for the feedback-board CLI: npx feedback-board key create --name agent
   operatorKeys: parseOperatorKeys(process.env.FEEDBACK_BOARD_KEYS),
@@ -379,6 +384,7 @@ function steps(project: Project, configPath: string, pagePath: string): string[]
     `Fill in getUser (and isOperator) in ${configPath}${project.auth ? `: you use ${project.auth}, its recipe is in the comment` : ""}.`,
     `Add the board to a page, e.g. ${pagePath}:\n\n${pageFile().replace(/^/gm, "    ").replace(/^ +$/gm, "")}`,
     "Run npm run dev and open that page.",
+    "Run npx feedback-board doctor to check the setup (with --url http://localhost:3000/api/feedback while the app runs, the routes too).",
   );
   return out;
 }
@@ -464,20 +470,21 @@ interface MigratableBoard {
   api: { migrate(): Promise<{ from: number; to: number }> };
 }
 
-/**
- * Runs `feedback-board migrate`: imports the host's board config (the file init
- * wrote, or --config) and calls its `board.api.migrate()`, under the same
- * advisory lock as instrumentation.ts, so both may run at once.
- */
-export async function runMigrate(
-  root: string,
-  options: { config?: string; json: boolean; env: Record<string, string | undefined> },
-): Promise<InitResult> {
-  const file = options.config ?? CONFIG_CANDIDATES.find((c) => existsSync(join(root, c)));
-  if (!file || !existsSync(resolve(root, file))) {
-    throw new UsageError(file ? `No such config file: ${file}` : "No board config found (lib/feedback-board.ts or src/lib/feedback-board.ts); pass --config <file>");
+/** The board config: `config` when given (it must exist), else the first of CONFIG_CANDIDATES; undefined when none. */
+export function findConfig(root: string, config?: string): string | undefined {
+  if (config !== undefined) {
+    if (!existsSync(resolve(root, config))) throw new UsageError(`No such config file: ${config}`);
+    return config;
   }
-  loadEnvFiles(root, options.env);
+  return CONFIG_CANDIDATES.find((c) => existsSync(join(root, c)));
+}
+
+/**
+ * Imports the board config `file` in plain Node.js and returns its board (the
+ * `board` or default export). Throws a UsageError with the fix for the usual
+ * failures: an old Node.js, a top-level path alias, no board exported.
+ */
+export async function loadBoard(root: string, file: string): Promise<Record<string, unknown>> {
   let mod: Record<string, unknown>;
   // A create-next-app package.json has no "type": Node then warns on every load of
   // an ESM .ts config (MODULE_TYPELESS_PACKAGE_JSON), noise in deploy logs.
@@ -502,8 +509,27 @@ export async function runMigrate(
   } finally {
     process.emitWarning = emitWarning;
   }
-  const board = (mod.board ?? mod.default) as Partial<MigratableBoard> | undefined;
-  if (typeof board?.api?.migrate !== "function") {
+  const board = (mod.board ?? mod.default) as { api?: unknown } | undefined;
+  if (typeof board?.api !== "object" || board.api === null) {
+    throw new UsageError(`${file} must export the board: export const board = createBoard({ ... })`);
+  }
+  return board as Record<string, unknown>;
+}
+
+/**
+ * Runs `feedback-board migrate`: imports the host's board config (the file init
+ * wrote, or --config) and calls its `board.api.migrate()`, under the same
+ * advisory lock as instrumentation.ts, so both may run at once.
+ */
+export async function runMigrate(
+  root: string,
+  options: { config?: string; json: boolean; env: Record<string, string | undefined> },
+): Promise<InitResult> {
+  const file = findConfig(root, options.config);
+  if (!file) throw new UsageError("No board config found (lib/feedback-board.ts or src/lib/feedback-board.ts); pass --config <file>");
+  loadEnvFiles(root, options.env);
+  const board = (await loadBoard(root, file)) as Partial<MigratableBoard>;
+  if (typeof board.api?.migrate !== "function") {
     throw new UsageError(`${file} must export the board: export const board = createBoard({ ... })`);
   }
   const { from, to } = await board.api.migrate();

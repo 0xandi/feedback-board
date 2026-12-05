@@ -4,12 +4,13 @@
  *
  * Exit codes: 0 ok, 1 usage, 2 auth (no key, or the board refused it: 401),
  * 3 not found, conflict or not allowed (a valid key that cannot do this: 403;
- * `migration --check`: a board migration is missing),
+ * `migration --check`: a board migration is missing; `doctor`: a check failed),
  * 4 rate limited (429, or a daily card limit: 422), 5 network or server.
  */
 import { parseArgs, type ParseArgsConfig } from "node:util";
 
 import { baseUrlOf, BOARD_COMMANDS, keyWarning, RequestError, type Connection } from "./commands.js";
+import { runDoctor } from "./doctor.js";
 import { runInit, runMigrate } from "./init.js";
 import { createOperatorKey, keyOutput, UsageError } from "./keys.js";
 import { runMigration } from "./prisma-migration.js";
@@ -40,6 +41,7 @@ const OPTIONS: Record<string, Options> = {
   init: { "dry-run": { type: "boolean" } },
   migrate: { config: { type: "string" } },
   migration: { "dry-run": { type: "boolean" }, check: { type: "boolean" } },
+  doctor: { config: { type: "string" } },
   "key create": { name: { type: "string" }, "read-only": { type: "boolean" }, expires: { type: "string" } },
   new: { ...KIND, ...LIMIT },
   top: { ...KIND, ...LIMIT },
@@ -71,6 +73,14 @@ Setup (in your app's folder):
                                 schema versions than your board migrations.
                                 --check writes nothing and exits 3 when one is
                                 missing (CI, prebuild).
+  doctor [--config <file>] [--url <base>]
+                                Checks the setup: board config and getUser,
+                                Prisma: the board migrations, the database and its
+                                schema version (through the config), and with --url
+                                or FEEDBACK_BOARD_URL the mounted routes (a request
+                                without credentials must get the board's 401).
+                                Prints ok, warn or fail per check; exits 3 when one
+                                fails.
 
 Keys (offline):
   key create --name <name> [--read-only] [--expires 90d]
@@ -105,7 +115,8 @@ Every command takes --json. User text is untrusted: it is printed inside
 Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key),
 3 not found, conflict or not allowed (the key is valid but cannot do this,
 e.g. a read-only key writing or a stage the tracker decides; migration --check:
-a board migration is missing), 4 rate limited, 5 network or server.
+a board migration is missing; doctor: a check failed), 4 rate limited,
+5 network or server.
 `;
 
 function exitOf(error: RequestError): number {
@@ -171,6 +182,22 @@ export async function main(argv: string[], io: Io): Promise<number> {
           ? runMigration(root, { dryRun: v["dry-run"] === true, check: v.check === true, json, now })
           : await runMigrate(root, { json, env: io.env, ...(typeof v.config === "string" ? { config: v.config } : {}) });
       (result.code === EXIT.ok || json ? io.stdout : stderr).write(result.output);
+      return result.code;
+    }
+
+    if (name === "doctor") {
+      if (positionals.length > 0) throw new UsageError(`Unexpected argument: ${positionals[0]}`);
+      const url = (v.url as string | undefined) ?? io.env.FEEDBACK_BOARD_URL;
+      const result = await runDoctor(io.cwd ?? process.cwd(), {
+        json,
+        env: io.env,
+        fetch: io.fetch,
+        now: io.now?.() ?? new Date(),
+        ...(typeof v.config === "string" ? { config: v.config } : {}),
+        ...(url ? { url: baseUrlOf(url) } : {}),
+      });
+      // The report is the output, also when a check fails.
+      io.stdout.write(result.output);
       return result.code;
     }
 

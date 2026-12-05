@@ -61,7 +61,7 @@ With an `src/` folder the files go under `src/`. init never overwrites a file: i
 Then follow the steps it prints:
 
 1. Set `DATABASE_URL` (Prisma: the variable your datasource reads). Prisma: `npx prisma migrate dev` (production: `npx prisma migrate deploy`); Prisma 7 also needs `npm install @prisma/adapter-pg`. pg and postgres.js: nothing to run, the tables are created on the next server start. Next.js 14: set `experimental: { instrumentationHook: true }` in `next.config`.
-2. Fill in `getUser` in `lib/feedback-board.ts`: return `{ id, space? }` of the signed-in user or `null`. The file has the lines for Auth.js / NextAuth, Clerk and Better Auth in a comment; they import the auth module inside `getUser`, which keeps `npx feedback-board migrate` working. Set `isOperator` for the people who triage in the board UI.
+2. Fill in `getUser` in `lib/feedback-board.ts`: return `{ id, space?, operator? }` of the signed-in user or `null`. The file has the lines for Auth.js / NextAuth, Clerk and Better Auth in a comment; they import the auth module inside `getUser`, which keeps `npx feedback-board migrate` working. For the people who triage in the board UI, either return `operator: true` from `getUser` when the session knows the role, or set `isOperator`.
 3. Add the board to a page, e.g. `app/feedback/page.tsx`:
 
    ```tsx
@@ -84,8 +84,25 @@ Then follow the steps it prints:
    ```
 
 4. `npm run dev` and open `/feedback`.
+5. `npx feedback-board doctor` checks the setup (see below).
 
 CI runs exactly this for pg, postgres.js and Prisma 7 in a fresh Next.js app on every change: init, `tsc`, `next build` with no database reachable, then the app served against Postgres (`scripts/init-apps.mjs`).
+
+**Checking the setup.** `npx feedback-board doctor` reads your app and reports each check as `ok`, `warn` or `fail`:
+
+```sh
+npx feedback-board doctor                                         # in your app's folder
+npx feedback-board doctor --url http://localhost:3000/api/feedback   # also the mounted routes (or FEEDBACK_BOARD_URL)
+```
+
+| Check | What it looks at |
+|---|---|
+| `config`, `getUser` | the board config (the same lookup as `migrate`, or `--config <file>`) and whether `getUser` is still init's stub, which answers 401 to everyone |
+| `migration` | Prisma apps: what `npx feedback-board migration --check` says, offline. No board migration in Prisma's folder is a warning, since the board may migrate itself |
+| `load`, `database` | loads the config in plain Node.js (with `.env.local` and `.env`, like `migrate`) and asks the database for its schema version through `board.api.schemaStatus()`: unreachable, no tables or an older version fail, a newer one is a warning. A config that does not load in plain Node.js (a Prisma 7 generated client, path aliases at the top) is a warning, and the database checks are skipped |
+| `routes` | with `--url`: `GET <base>/cards?kind=feature` without credentials must get the board's own 401 (`error.code` `unauthorized`). A redirect or HTML means a login redirect or middleware covers the route; 404 means the routes are not mounted there; 200 means `getUser` returns a user for a request without a session |
+
+It writes nothing. `--json` prints `{ ok, checks: [{ name, status, message }] }`. It exits 3 when a check fails; warnings alone exit 0, so it fits in CI or a `prebuild` script (without `--url`).
 
 **Migrating as a deploy step** instead of on server start: `npx feedback-board migrate` imports your board config (`lib/feedback-board.ts` or `src/lib/feedback-board.ts`, or `--config <file>`), reads `.env.local` and `.env` (variables already set win), and runs `board.api.migrate()`. It takes the same advisory lock as `instrumentation.ts`, so both may run at once. A `.ts` config needs Node 22.18 or later, which loads TypeScript. Its top-level imports must be packages or plain relative files, since Node resolves no path aliases such as `@/`: import your auth module inside `getUser` with `await import("@/auth")`, as the recipes in the generated file do.
 
@@ -295,7 +312,7 @@ Other errors are not caught: your framework logs them and answers 500.
 
 ### Operator keys and the CLI
 
-The `feedback-board` command sets the board up (`init`, `migrate`, `migration`: see the Quickstart) and lets a person or their coding agent triage over the routes above with an operator key, never the database (FB-0013).
+The `feedback-board` command sets the board up (`init`, `migrate`, `migration`, `doctor`: see the Quickstart) and lets a person or their coding agent triage over the routes above with an operator key, never the database (FB-0013).
 
 ```sh
 npx feedback-board key create --name agent [--read-only] [--expires 90d]
@@ -326,7 +343,7 @@ npx feedback-board merge 3f2a1b4c --into 9d8e7f6a   # the card follows 9d8e7f6a;
 
 `GET /cards/:id` takes the same prefixes for operators (404 for none, 409 for several). `--expires 90d` rounds up to the next 00:00 UTC, so a key works at least that many full days. When the key expires within 14 days, the CLI prints a warning on stderr after the command's output; with `--json` it adds a `warning` field to the JSON instead and prints nothing else. Global options such as `--json` may come before or after the command.
 
-User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Team cards (`author: "team"`) are the team's own text: printed without a block (the notice still comes first), and with `--json` in the same `untrustedTitle` and `untrustedBody` fields as every card, so `author` tells them apart. Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key), 3 not found, conflict or not allowed (a valid key that cannot do this, such as a read-only key writing or a stage the tracker decides; for `migration --check`: a board migration is missing), 4 rate limited, 5 network or server.
+User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Team cards (`author: "team"`) are the team's own text: printed without a block (the notice still comes first), and with `--json` in the same `untrustedTitle` and `untrustedBody` fields as every card, so `author` tells them apart. Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key), 3 not found, conflict or not allowed (a valid key that cannot do this, such as a read-only key writing or a stage the tracker decides; for `migration --check`: a board migration is missing; for `doctor`: a check failed), 4 rate limited, 5 network or server.
 
 **Expiry and rotation.** Every key expires (`--expires`, default 90 days, at most one year; `createBoard` refuses a later date). An expired key gets 401 and the CLI exits with 2; `onOperatorRequest` still reports its name with status 401, so you can alert on it. Every answer to a valid key carries `x-feedback-board-key-expires`, and the CLI warns on stderr (with `--json`, in a `warning` field) when its key expires within 14 days; an agent that runs the CLI rarely may miss that, so keep a reminder of the dates as well. To replace a key with no gap, as several keys can be valid at once:
 
@@ -352,6 +369,7 @@ Authors follow their cards, voters follow from their vote until they withdraw it
 - `api.exportUser(userId)`: the user's cards, votes and follows as JSON.
 - `api.importCards(rows, { file? })`: one-off import of old feedback as unpublished cards (keeps `createdAt`, an ISO 8601 time with `Z` or an offset; skips limits). Sync does not file them with the tracker unless `{ file: true }`; `api.refile(id)` files one later. Imported cards never count toward `openCardsPerUser`, also once filed.
 - `api.refile(cardId)`: files a card again that sync stopped (clears its attempts, error and backoff); the next sync sends it. No route. See "Filing failures" below.
+- `api.schemaStatus()`: `{ current, required }`, the schema version the database records (0 without the board's tables) and the one this release needs. Reads only; `npx feedback-board doctor` uses it.
 - `api.migrate()`: brings the schema to the latest version. Forward only (migrations only add, see "Prisma: after updating feedback-board" for a rollback); parallel calls are safe. Each migration waits at most 5 seconds for a table lock (`lock_timeout`), so it never queues your app's queries behind it; when a long transaction holds the lock, it throws an error naming the table: run it again when that transaction has ended.
 
 ## Browser
