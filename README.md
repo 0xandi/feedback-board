@@ -130,7 +130,7 @@ getUser: async () => {
 },
 ```
 
-The flag is never stored; responses show it only as `info.operator`. `isOperator` gets the user with the space being read or changed and decides for other spaces.
+Only `operator: true` counts: any other value is no operator, and a value that is not a boolean (such as `"true"` from a role claim) is reported once per board to `onError` (`where: "getUser"`). The flag is never stored; responses show it only as `info.operator`. `isOperator` gets the user with the space being read or changed and decides for other spaces.
 
 ### Driver recipes
 
@@ -338,7 +338,7 @@ if (!result.ok) show(result.error.message);         // or translate result.error
 ```
 
 - Create one client per page or per user, never at module level (on a server it would mix users). Creating a client never fetches.
-- Every mutation (`create`, `edit`, `remove`, `vote`, `markSeen`, `operator.*`) resolves `{ ok: true, value }` or `{ ok: false, error }` and never rejects. `error.code` is one of `invalid`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `limit`, `rate`, `network`, `server`; `error.detail` carries the server's field, max, limit and `retryAfter`.
+- Every mutation (`create`, `edit`, `remove`, `vote`, `markSeen`, `operator.*`) resolves `{ ok: true, value }` or `{ ok: false, error }` and never rejects. `error.code` is one of `invalid`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `limit`, `rate`, `network`, `server`; `error.detail` carries the server's field, max, limit and `retryAfter`. `error.message` is always the catalogue's text, safe to show users. An answer that is not JSON (an HTML login page from middleware, a proxy error page) gives `server`, or `unauthorized` for a 401, and a `console.warn` for whoever wires the board up, with the URL, the HTTP status and the likely causes: a login redirect or middleware on the board's base URL, a wrong base-url, or a server crash.
 - Votes: at most one request per card in flight; quick clicks end in the last click's state; a failure restores the server's last values. A vote on a merged card goes to the card it was merged into (`voteTarget(card)` names it), unless the user voted on the merged card itself: removing that vote stays on the merged card. When the server says a card was merged meanwhile (`conflict` with `detail.mergedInto`), the store votes on the target and reloads the list.
 - Operators: `operator.hide`, `publish`, `setStage`, `merge(cardId, into)`, `unmerge(cardId)`, `mergeTargets(cardId, text)` (similar search without the card itself and merged cards) and `createTeamCard({ kind, title, body? })` (a card written by the team: published at once, author `"team"`). `operatorActions(info)` lists what the server allows: `hide` and `merge` always, `publish` and `stage` only without a tracker.
 - `setHintText(kind, text)`: similar cards after 300 ms without typing (3 characters minimum), older requests aborted, a small cache.
@@ -420,8 +420,8 @@ Every bug report carries what the team needs to reproduce it, without the user t
 | `browser`, `viewport`, `language` | bug reports | user agent, `1280x720`, `navigator.language` |
 | `error1`..`error3` | bug reports | up to three uncaught errors or unhandled rejections of the last 10 minutes, newest first: `TypeError: x is undefined at app.js:12, 8s before` |
 
-- Errors: the client listens once per page and keeps the last five: message (200 characters), file name and line. Never stack traces, console output or request data; errors from other origins' scripts ("Script error.") are skipped. `captureErrors: false` turns this off.
-- Each error line is scrubbed before the bug form shows it or a card carries it: URLs lose their query string and hash, email addresses become `[email]`, and token-like strings (JWT-like `a.b.c`, 24 or more base64 characters with a digit and a letter, or 24 or more hex characters) become `[token]`. Messages can still name things users typed: scrubbing is a net, not a guarantee.
+- Errors: the client listens once per page and keeps the last five: message, file name and line. A card carries at most 200 characters of the message, cut after scrubbing. Never stack traces, console output or request data; errors from other origins' scripts ("Script error.") are skipped. `captureErrors: false` turns this off.
+- Each error message is scrubbed before the bug form shows it or a card carries it: query strings and the hash after a path go, email addresses become `[email]`, and token-like strings become `[token]`: JWTs (`eyJ...`), runs of 24 or more letters, digits and `+` with a letter after a digit, and 24 or more hex characters. `-`, `_`, `.` and `/` end a run, so chunk names such as `framework-2c79e2a64abdb08b.js` and long identifiers stay readable, but a base64 secret split by `/` or `-` into runs under 24 characters is kept. The file name is a build tool's and is kept as is. Messages can still name things users typed: scrubbing is a net, not a guarantee.
 - The `context` option is the host hook: an object, or a function called for each card that may be async. Its values override the automatic ones; a hook that throws or takes over 500 ms is skipped, reported to the `onError` option (default `console.error`), and the card is still sent. `context: false` sends no automatic values.
 - The bug form of `<feedback-board>` shows a collapsed "Technical details" list of what will be sent; the user can remove any line and the card carries exactly the lines left. In your own UI, show `previewContext("bug")` and send it back: `create({ ..., shownContext: preview, omitContext: ["browser"] })`; nothing the user did not see is added.
 - The client fits the context into the server's limits (20 keys of `[a-zA-Z][a-zA-Z0-9_]{0,39}`, 500 characters per value, 4 KB): it drops empty values and keys the server would refuse, then automatic keys before yours.
@@ -509,7 +509,7 @@ createBoardClient({ baseUrl: "/api/feedback", locale: "de", messages: de });
 | `onOperatorRequest` | none | `({ key, method, path, cardId?, status }) => void` after every `Bearer fbk_` request; `key` is null for an unknown key |
 | `onCardCreated` | none | `(card) => void`, after commit; gets `space`, `authorId` and `context` |
 | `onUpdate` | none | `(card, followers) => void`, once per update-worthy stage change and per merge or unmerge, after commit and never awaited by sync; `card` is the update plus `eventId` and `space`, `followers` are user ids. At most once: the feed is the reliable channel |
-| `onError` | `console.error` | `(error, { where, cardId? })` for hook, sync and changelog source failures, and once per board for a `getUser` result without an id |
+| `onError` | `console.error` | `(error, { where, cardId? })` for hook, sync and changelog source failures, and once per board each for a `getUser` result without an id and one whose `operator` is not a boolean |
 | `settings` | none | `(space) => { visibility?, kinds?, tabs?, showAuthors?, updateStages?, limits?: { cardsPerSpacePerDay? } }` |
 
 `createBoard` checks the config at startup and throws a `feedback-board: ...` error for missing or unknown keys and bad values.

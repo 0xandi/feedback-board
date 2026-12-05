@@ -214,6 +214,7 @@ const SPACE_HEADER = "x-feedback-board-space";
 /** On every answer to a valid key: the UTC date the key stops working, so the CLI can warn before it does. */
 export const KEY_EXPIRES_HEADER = "x-feedback-board-key-expires";
 const NO_ID = "feedback-board: getUser returned a user without an id; with Auth.js, set session.user.id in the session callback";
+const BAD_OPERATOR = "feedback-board: getUser returned an operator value that is not a boolean; only operator: true makes the user an operator";
 /** One answer for a missing, unknown, malformed or expired key, so none can be told apart. */
 const badKey = () => json(401, { error: { code: "unauthorized", message: "The operator key is not valid" } });
 
@@ -222,8 +223,9 @@ export function createHandler({ api, config, keys }: { api: BoardApi; config: Re
   const secret = config.raw.syncSecret;
   const operatorKeys = config.operatorKeys;
   const onOperatorRequest = config.raw.onOperatorRequest;
-  /** `getUser` returned a user without an id: reported once per board. */
+  /** `getUser` returned a user without an id, or a non-boolean `operator`: each reported once per board. */
   let reportedNoId = false;
+  let reportedOperator = false;
 
   /** The configured key with this hash, comparing against every key in constant time. */
   async function keyOf(token: string): Promise<OperatorKey | null> {
@@ -331,6 +333,11 @@ export function createHandler({ api, config, keys }: { api: BoardApi; config: Re
           safeReport(config.onError, new Error(NO_ID), "getUser");
         }
         throw new BoardError("unauthorized", "getUser returned no user id");
+      }
+      // A role claim such as operator: "true" would otherwise fail silently.
+      if (raw.operator !== undefined && typeof raw.operator !== "boolean" && !reportedOperator) {
+        reportedOperator = true;
+        safeReport(config.onError, new Error(BAD_OPERATOR), "getUser");
       }
       return {
         id: raw.id,

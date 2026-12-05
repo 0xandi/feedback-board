@@ -224,8 +224,7 @@ describe("failures", () => {
     await vi.waitFor(() => expect(f.calls.some((c) => c.url === "/fb/cards?kind=bug")).toBe(true));
     f.calls.find((c) => c.url === "/fb/cards?kind=bug")!.reply(500, "oops");
     await vi.waitFor(() => expect(button(el.shadowRoot!, "Try again")).not.toBeNull());
-    // A non-JSON answer: the store adds the status and the likely causes for whoever wires the board up.
-    expect(panel(el).querySelector("[part=empty]")!.textContent).toMatch(/^Something went wrong\. Please try again\. \(HTTP 500, not JSON: /);
+    expect(panel(el).querySelector("[part=empty]")!.textContent).toBe("Something went wrong. Please try again.");
     button(el.shadowRoot!, "Try again")!.click();
     await vi.waitFor(() => expect(f.calls.filter((c) => c.url === "/fb/cards?kind=bug").length).toBe(2));
   });

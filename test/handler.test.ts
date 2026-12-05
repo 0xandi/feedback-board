@@ -105,6 +105,23 @@ describe("handler", () => {
     expect((await request(b, "GET", "/triage", as("op", "0"))).status).toBe(200);
   });
 
+  it("a non-boolean operator from getUser is no operator, reported once per board through onError", async () => {
+    const errors: [unknown, { where: string }][] = [];
+    const flags: unknown[] = ["true", 1, "true", false, true];
+    let next = 0;
+    const b = await board({
+      getUser: () => ({ id: "dana", operator: flags[next++] }) as never,
+      isOperator: () => false,
+      onError: (error, where) => void errors.push([error, where]),
+    });
+    const statuses = [];
+    for (let i = 0; i < flags.length; i++) statuses.push((await request(b, "GET", "/triage")).status);
+    expect(statuses).toEqual([403, 403, 403, 403, 200]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]![1]).toEqual({ where: "getUser" });
+    expect(String(errors[0]![0])).toContain("getUser returned an operator value that is not a boolean; only operator: true makes the user an operator");
+  });
+
   it("operator: true covers only the user's own space when the api is called with another", async () => {
     const b = await board({ isOperator: () => false });
     const dana = { id: "dana", space: "acme", operator: true };

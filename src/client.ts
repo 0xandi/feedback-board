@@ -363,12 +363,9 @@ export function createBoardClient(options: BoardClientOptions): BoardClient {
     if (res.ok && json !== null) return { ok: true, value: json as T };
     const err = json?.error;
     if (!CODES.includes(err?.code)) {
-      const r = fail(res.status === 401 ? "unauthorized" : "server");
-      // For the developer wiring the board up: the code stays, the message says where to look.
-      if (json === null) {
-        r.error.message += ` (HTTP ${res.status}, not JSON: a login redirect or middleware covering the board's base URL, a wrong base-url, or a server crash)`;
-      }
-      return r;
+      // For the developer wiring the board up, not the user: `message` stays the catalogue's text.
+      json ?? console.warn(`feedback-board: ${base + path}: HTTP ${res.status}, not JSON: a login redirect or middleware on the board's base URL, a wrong base-url, or a server crash`);
+      return fail(res.status === 401 ? "unauthorized" : "server");
     }
     const detail: BoardErrorDetail | undefined = err.detail ? { ...err.detail } : undefined;
     const retry = Number(res.headers.get("retry-after"));
