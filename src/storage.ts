@@ -499,7 +499,7 @@ export function createStorage(options: { sql: Sql; transaction: Transaction; sch
 
     async cardsTodayIn(q: Sql, space: string): Promise<number> {
       const [row] = await q(
-        `SELECT count(*)::int AS n FROM ${s}.cards WHERE space = $1 AND created_at > now() - interval '1 day'`,
+        `SELECT count(*)::int AS n FROM ${s}.cards WHERE space = $1 AND NOT by_team AND created_at > now() - interval '1 day'`,
         [space],
       );
       return num(row?.n);

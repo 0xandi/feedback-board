@@ -261,6 +261,8 @@ export const transaction: Transaction = (fn) =>
 
 Prisma runs `transaction` as an interactive transaction, so its `timeout` (default 5 seconds) applies to each board transaction.
 
+**One PrismaClient, not two.** The config init writes opens its own PrismaClient, and with it a second connection pool next to your app's. If your app already has a PrismaClient (init names it in the config's comment when it finds exactly one), use that one in `sql` and `transaction` instead. If you keep both, they share the database's connection limit (`max_connections`, often small on hosted and serverless Postgres): size the pools so that together they stay below it.
+
 **Slow or cold databases with Prisma.** When the database is slow to answer (a serverless Postgres waking up, a database in another region, a busy server), a board transaction can pass the 5 seconds and fail with Prisma error `P2028`; the request answers 500. Raise the limits in the recipe's `transaction`:
 
 ```ts
@@ -558,7 +560,7 @@ createBoardClient({ baseUrl: "/api/feedback", locale: "de", messages: de });
 | `updateStages` | `["planned", "done", "closed"]` | Stages that count as updates for followers |
 | `limits.cardsPerDay` | 10 | Per user, across spaces, rolling 24 hours |
 | `limits.openCardsPerUser` | 20 | Cards not done, closed or hidden, across spaces; imported cards do not count |
-| `limits.cardsPerSpacePerDay` | 500 | Per space |
+| `limits.cardsPerSpacePerDay` | 500 | Per space, rolling 24 hours; user cards only (team cards neither count nor are blocked) |
 | `limits.votesPerMinute` | 30 | Vote toggles per user |
 | `limits.similarPerMinute` | 60 | Similar-card searches (`GET /similar`) per user; a backstop, as the client store debounces and starts at most one search a second |
 | `limits.titleMax` / `bodyMax` | 120 / 4000 | Characters |
@@ -574,7 +576,7 @@ createBoardClient({ baseUrl: "/api/feedback", locale: "de", messages: de });
 
 ### Limits and abuse
 
-The board trusts `getUser`: every id it returns is a user, with their own `cardsPerDay` and `openCardsPerUser`. `limits.cardsPerSpacePerDay` (default 500) is different: one count for everyone in the space, team cards included. In an app with one space (`getUser` returns no `space`), one person with many accounts can use it up. Then nobody, the team included, can add a card (`limit`, `detail.limit: "cardsPerSpacePerDay"`) until enough of those cards are older than 24 hours.
+The board trusts `getUser`: every id it returns is a user, with their own `cardsPerDay` and `openCardsPerUser`. `limits.cardsPerSpacePerDay` (default 500) is different: one count for all users in the space. Team cards (`asTeam`, from operators and operator keys) do not count and are never blocked by it; an operator's own user cards count like anyone's. In an app with one space (`getUser` returns no `space`), one person with many accounts can use it up. Then no user can add a card (`limit`, `detail.limit: "cardsPerSpacePerDay"`) until enough of those cards are older than 24 hours; the team can still write team cards, e.g. to say what is going on.
 
 - Stop mass accounts where they start: in your signup (email verification, a captcha, rate limits per IP). `getUser` may also return `null` for accounts you do not trust yet; the board answers them 401.
 - Set `limits.cardsPerDay` and `limits.cardsPerSpacePerDay` to what your app really gets, with room for a busy day.

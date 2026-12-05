@@ -10,6 +10,7 @@
 // Usage: node scripts/check-size.mjs [dir]   (needs a build; reads <dir>/dist/, default .)
 // Exits 1 and prints the measured size and the budget of every file over budget.
 import { build } from "esbuild";
+import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -29,8 +30,11 @@ export const BUDGETS = {
  * it imports statically), and the same for each lazily loaded chunk on top of that.
  */
 export async function measure(entry) {
+  // esbuild reports entry points by their real path, so compare real paths
+  // (on macOS the temp dir is under /var, a symlink to /private/var).
+  const real = realpathSync(entry);
   const result = await build({
-    entryPoints: [entry],
+    entryPoints: [real],
     bundle: true,
     splitting: true,
     outdir: "out",
@@ -54,7 +58,7 @@ export async function measure(entry) {
     gzip: [...keys].reduce((n, k) => n + gzips.get(resolve(k)), 0),
     inputs: [...new Set([...keys].flatMap((k) => Object.keys(outputs[k].inputs)))],
   });
-  const main = Object.keys(outputs).find((k) => outputs[k].entryPoint && resolve(outputs[k].entryPoint) === resolve(entry));
+  const main = Object.keys(outputs).find((k) => outputs[k].entryPoint && resolve(outputs[k].entryPoint) === real);
   const loaded = closure(main);
   const lazy = [...loaded]
     .flatMap((k) => outputs[k].imports.filter((i) => i.kind === "dynamic-import").map((i) => i.path))

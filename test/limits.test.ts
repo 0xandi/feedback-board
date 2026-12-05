@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { BoardError } from "../src/index.js";
-import { alice, bob, board, op, sql, S } from "./helpers.js";
+import { alice, bob, board, op, operatorKey, request, sql, S } from "./helpers.js";
 
 const card = (title: string) => ({ kind: "feature" as const, title });
 
@@ -129,6 +129,41 @@ describe("limits", () => {
       detail: { limit: "cardsPerSpacePerDay" },
     });
     await expect(b.api.create({ id: "carol", space: "other" }, card("Other space"))).resolves.toBeDefined();
+  });
+
+  it("cardsPerSpacePerDay never blocks team cards, from an operator or a key", async () => {
+    const { key, entry } = await operatorKey("agent");
+    const b = await board({ limits: { cardsPerSpacePerDay: 2 }, operatorKeys: [entry] });
+    await b.api.create(alice, card("One card"));
+    await b.api.create(bob, card("Two cards"));
+    await expect(b.api.create({ id: "carol" }, card("Three cards"))).rejects.toMatchObject({
+      detail: { limit: "cardsPerSpacePerDay" },
+    });
+    await expect(b.api.create(op, { ...card("From the team"), asTeam: true })).resolves.toBeDefined();
+    const res = await request(b, "POST", "/cards", {
+      headers: { authorization: `Bearer ${key}` },
+      body: { ...card("From a key"), asTeam: true },
+    });
+    expect(res.status).toBe(201);
+  });
+
+  it("team cards do not use up cardsPerSpacePerDay", async () => {
+    const b = await board({ limits: { cardsPerSpacePerDay: 2 } });
+    for (const title of ["Team one", "Team two", "Team three"]) await b.api.create(op, { ...card(title), asTeam: true });
+    await b.api.create(alice, card("One card"));
+    await b.api.create(bob, card("Two cards"));
+    await expect(b.api.create({ id: "carol" }, card("Three cards"))).rejects.toMatchObject({
+      detail: { limit: "cardsPerSpacePerDay" },
+    });
+  });
+
+  it("lets exactly the space cap of user cards through under parallel creates, and every team card", async () => {
+    const b = await board({ limits: { cardsPerSpacePerDay: 3 } });
+    const users = Array.from({ length: 6 }, (_, i) => b.api.create({ id: `user${i}` }, card(`User ${i}`)));
+    const team = Array.from({ length: 4 }, (_, i) => b.api.create(op, { ...card(`Team ${i}`), asTeam: true }));
+    const [userResults, teamResults] = await Promise.all([Promise.allSettled(users), Promise.allSettled(team)]);
+    expect(userResults.filter((r) => r.status === "fulfilled")).toHaveLength(3);
+    expect(teamResults.filter((r) => r.status === "fulfilled")).toHaveLength(4);
   });
 
   it("does not count rejected creates", async () => {
