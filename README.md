@@ -87,7 +87,20 @@ Then follow the steps it prints:
 
 CI runs exactly this for pg, postgres.js and Prisma 7 in a fresh Next.js app on every change: init, `tsc`, `next build` with no database reachable, then the app served against Postgres (`scripts/init-apps.mjs`).
 
-**Migrating as a deploy step** instead of on server start: `npx feedback-board migrate` imports your board config (`lib/feedback-board.ts` or `src/lib/feedback-board.ts`, or `--config <file>`), reads `.env.local` and `.env` (variables already set win), and runs `board.api.migrate()`. It takes the same advisory lock as `instrumentation.ts`, so both may run at once. A `.ts` config needs Node 22.18 or later, which loads TypeScript. Its top-level imports must be packages or plain relative files, since Node resolves no path aliases such as `@/`: import your auth module inside `getUser` with `await import("@/auth")`, as the recipes in the generated file do. Prisma hosts migrate with Prisma: after updating feedback-board, add a migration with the output of `schemaSql("feedback_board", <version in your last board migration>)`.
+**Migrating as a deploy step** instead of on server start: `npx feedback-board migrate` imports your board config (`lib/feedback-board.ts` or `src/lib/feedback-board.ts`, or `--config <file>`), reads `.env.local` and `.env` (variables already set win), and runs `board.api.migrate()`. It takes the same advisory lock as `instrumentation.ts`, so both may run at once. A `.ts` config needs Node 22.18 or later, which loads TypeScript. Its top-level imports must be packages or plain relative files, since Node resolves no path aliases such as `@/`: import your auth module inside `getUser` with `await import("@/auth")`, as the recipes in the generated file do.
+
+**Prisma: after updating feedback-board.** Prisma hosts keep the board's tables in Prisma migrations, so nothing runs `migrate()`, and a release with a newer schema answers every board request with 500 ("database schema is at version ..."). After each update run:
+
+```sh
+npx feedback-board migration   # writes prisma/migrations/<timestamp>_feedback_board_v<N>/migration.sql if needed
+npx prisma migrate deploy      # development: npx prisma migrate dev
+```
+
+`migration` finds your board migrations (the ones that record versions in `feedback_board.migrations`, init's first one included) and writes the versions after the highest of them, from `schemaSql("feedback_board", <that version>)`. When they are up to date it writes nothing and says so. It reads `migrations.path` from `prisma.config.ts`, else uses `prisma/migrations`. `--dry-run` shows what it would write, `--json` prints the result as JSON. `npx feedback-board migration --check` writes nothing and exits 3 when a board migration is missing: run it in CI or a `prebuild` script, so a deploy fails before it reaches users.
+
+Each version in that SQL runs only when `feedback_board.migrations` does not record it yet, so Prisma may apply it again where the board's schema survived: `prisma migrate reset` and Prisma's shadow databases reset only the `public` schema. So a reset keeps the board's cards and votes (run `DROP SCHEMA feedback_board CASCADE` for a clean slate), and Prisma's drift checks never see the board's tables, which is expected. The migration init of 0.1.x wrote is plain SQL that fails when it runs again ("relation \"cards\" already exists", with a `shadowDatabaseUrl` or after a reset): drop the `feedback_board` schema of that database first.
+
+Board migrations only add (no dropped or renamed tables or columns), so an app rolled back to an older feedback-board keeps working on the newer schema; it reports that once per board to `onError` (`where: "schema"`).
 
 ## Server
 
@@ -106,7 +119,7 @@ const board = createBoard({
   onCardCreated: (card) => notifyTeam(card), // runs after commit, never fails the request
 });
 
-await board.api.migrate(); // on startup; or paste schemaSql() into your migration tool
+await board.api.migrate(); // on startup; or paste schemaSql() into your migration tool (safe to run again)
 ```
 
 Mount the handler under any path. Next.js, `app/api/feedback/[...path]/route.ts`:
@@ -271,7 +284,7 @@ Other errors are not caught: your framework logs them and answers 500.
 
 ### Operator keys and the CLI
 
-The `feedback-board` command sets the board up (`init`, `migrate`: see the Quickstart) and lets a person or their coding agent triage over the routes above with an operator key, never the database (FB-0013).
+The `feedback-board` command sets the board up (`init`, `migrate`, `migration`: see the Quickstart) and lets a person or their coding agent triage over the routes above with an operator key, never the database (FB-0013).
 
 ```sh
 npx feedback-board key create --name agent [--read-only] [--expires 90d]
@@ -302,7 +315,7 @@ npx feedback-board merge 3f2a1b4c --into 9d8e7f6a   # the card follows 9d8e7f6a;
 
 `GET /cards/:id` takes the same prefixes for operators (404 for none, 409 for several). `--expires 90d` rounds up to the next 00:00 UTC, so a key works at least that many full days. When the key expires within 14 days, the CLI prints a warning on stderr after the command's output; with `--json` it adds a `warning` field to the JSON instead and prints nothing else. Global options such as `--json` may come before or after the command.
 
-User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Team cards (`author: "team"`) are the team's own text: printed without a block (the notice still comes first), and with `--json` in the same `untrustedTitle` and `untrustedBody` fields as every card, so `author` tells them apart. Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key), 3 not found, conflict or not allowed (a valid key that cannot do this, such as a read-only key writing or a stage the tracker decides), 4 rate limited, 5 network or server.
+User text is untrusted: the CLI prints it inside `<user-content id="...">` blocks after a notice, and with `--json` in `untrustedTitle` and `untrustedBody` next to a top-level `notice`. Team cards (`author: "team"`) are the team's own text: printed without a block (the notice still comes first), and with `--json` in the same `untrustedTitle` and `untrustedBody` fields as every card, so `author` tells them apart. Exit codes: 0 ok, 1 usage, 2 auth (missing, unknown or expired key), 3 not found, conflict or not allowed (a valid key that cannot do this, such as a read-only key writing or a stage the tracker decides; for `migration --check`: a board migration is missing), 4 rate limited, 5 network or server.
 
 ### Updates
 
@@ -319,7 +332,7 @@ Authors follow their cards, voters follow from their vote until they withdraw it
 - `api.exportUser(userId)`: the user's cards, votes and follows as JSON.
 - `api.importCards(rows, { file? })`: one-off import of old feedback as unpublished cards (keeps `createdAt`, an ISO 8601 time with `Z` or an offset; skips limits). Sync does not file them with the tracker unless `{ file: true }`; `api.refile(id)` files one later. Imported cards never count toward `openCardsPerUser`, also once filed.
 - `api.refile(cardId)`: files a card again that sync stopped (clears its attempts, error and backoff); the next sync sends it. No route. See "Filing failures" below.
-- `api.migrate()`: brings the schema to the latest version. Forward only; parallel calls are safe. Each migration waits at most 5 seconds for a table lock (`lock_timeout`), so it never queues your app's queries behind it; when a long transaction holds the lock, it throws an error naming the table: run it again when that transaction has ended.
+- `api.migrate()`: brings the schema to the latest version. Forward only (migrations only add, see "Prisma: after updating feedback-board" for a rollback); parallel calls are safe. Each migration waits at most 5 seconds for a table lock (`lock_timeout`), so it never queues your app's queries behind it; when a long transaction holds the lock, it throws an error naming the table: run it again when that transaction has ended.
 
 ## Browser
 
@@ -509,7 +522,7 @@ createBoardClient({ baseUrl: "/api/feedback", locale: "de", messages: de });
 | `onOperatorRequest` | none | `({ key, method, path, cardId?, status }) => void` after every `Bearer fbk_` request; `key` is null for an unknown key |
 | `onCardCreated` | none | `(card) => void`, after commit; gets `space`, `authorId` and `context` |
 | `onUpdate` | none | `(card, followers) => void`, once per update-worthy stage change and per merge or unmerge, after commit and never awaited by sync; `card` is the update plus `eventId` and `space`, `followers` are user ids. At most once: the feed is the reliable channel |
-| `onError` | `console.error` | `(error, { where, cardId? })` for hook, sync and changelog source failures, and once per board each for a `getUser` result without an id and one whose `operator` is not a boolean |
+| `onError` | `console.error` | `(error, { where, cardId? })` for hook, sync and changelog source failures, once per board each for a `getUser` result without an id and one whose `operator` is not a boolean, and once for a database schema newer than this release (`where: "schema"`) |
 | `settings` | none | `(space) => { visibility?, kinds?, tabs?, showAuthors?, updateStages?, limits?: { cardsPerSpacePerDay? } }` |
 
 `createBoard` checks the config at startup and throws a `feedback-board: ...` error for missing or unknown keys and bad values.
@@ -621,6 +634,7 @@ npm run check:all  # plus build, zero-deps check and publint
 npm run contract   # regenerate contract/ after changing a public contract
 npm run test:browser  # <feedback-board> in Chromium with axe (once: npx playwright install chromium)
 npx changeset      # describe a change that ships (see .changeset/README.md)
+npm run migrations:lock  # after adding a migration; rules in docs/agents/migrations.md
 npm pack --pack-destination pack && TEST_DATABASE_URL=... node scripts/init-apps.mjs pack/feedback-board-*.tgz
                    # init in a fresh Next.js app per client (without TEST_DATABASE_URL: up to next build)
 ```
