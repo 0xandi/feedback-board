@@ -67,7 +67,7 @@
     "@changesets/cli": "3.1.0",
     "@electric-sql/pglite": "0.6.1",
     "@microsoft/api-extractor": "7.60.2",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
     "@types/pg": "8.23.1",
     "@types/react": "19.3.3",
